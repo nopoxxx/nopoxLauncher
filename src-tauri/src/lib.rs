@@ -1,0 +1,137 @@
+mod achievements;
+mod backups;
+mod commands;
+mod db;
+mod discord_rpc;
+mod disks;
+mod downloads;
+mod git_sync;
+mod importers;
+mod mangohud;
+mod metadata;
+mod models;
+mod prefix_tools;
+mod proton_manager;
+mod runners;
+mod theme_sync;
+mod tray;
+mod vdf;
+
+use commands::AppState;
+use db::Database;
+use discord_rpc::DiscordRpc;
+use downloads::DownloadManager;
+use runners::RunningTracker;
+use std::sync::Arc;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let db = Arc::new(Database::open().expect("Failed to initialize SQLite database"));
+    let tracker = Arc::new(RunningTracker::default());
+    let discord = Arc::new(DiscordRpc::default());
+    let downloads = Arc::new(DownloadManager::default());
+    let settings = db.get_settings().unwrap_or_default();
+
+    let db_setup = db.clone();
+    let tracker_setup = tracker.clone();
+    let discord_setup = discord.clone();
+    let downloads_setup = downloads.clone();
+    let inir_path = settings.inir_colors_path.clone();
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .manage(AppState {
+            db,
+            tracker,
+            discord,
+            downloads,
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            theme_sync::spawn_inir_watcher(handle.clone(), Some(inir_path));
+            let _ = tray::setup_tray(&handle, db_setup, tracker_setup, discord_setup, downloads_setup);
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::get_inir_palette,
+            commands::get_settings,
+            commands::save_settings,
+            commands::list_games,
+            commands::sync_steam,
+            commands::add_local_game,
+            commands::launch_game,
+            commands::panic_kill_game,
+            commands::open_log_window,
+            commands::get_game_logs,
+            commands::clear_game_logs,
+            commands::build_ai_debug_prompt,
+            commands::update_launch_target,
+            commands::list_presets,
+            commands::save_preset,
+            commands::delete_preset,
+            commands::run_prefix_tool,
+            commands::get_prefix_status,
+            commands::create_prefix_snapshot,
+            commands::restore_prefix_snapshot,
+            commands::delete_prefix_snapshot,
+            commands::list_shader_caches,
+            commands::clear_shader_cache,
+            commands::list_installed_protons,
+            commands::fetch_proton_releases,
+            commands::install_ge_proton,
+            commands::remove_installed_proton,
+            commands::get_mangohud_config,
+            commands::save_mangohud_config,
+            commands::set_default_target,
+            commands::toggle_pin_game,
+            commands::toggle_hide_game,
+            commands::delete_game,
+            commands::update_game_art,
+            commands::update_hltb,
+            commands::list_collections,
+            commands::create_collection,
+            commands::delete_collection,
+            commands::toggle_game_collection,
+            commands::add_game_tag,
+            commands::remove_game_tag,
+            commands::list_play_sessions,
+            commands::list_prism_instances,
+            commands::launch_prism_instance,
+            commands::open_prism_settings,
+            commands::list_game_achievements,
+            commands::sync_game_achievements,
+            commands::set_achievement_manual,
+            commands::test_achievement_notification,
+            commands::list_save_backups,
+            commands::backup_game_saves,
+            commands::restore_save_backup,
+            commands::delete_save_backup,
+            commands::get_global_stats,
+            commands::get_aria2_status,
+            commands::add_download_uri,
+            commands::pause_download,
+            commands::resume_download,
+            commands::remove_download,
+            commands::set_download_speed_limits,
+            commands::list_download_sources,
+            commands::add_download_source,
+            commands::refresh_download_sources,
+            commands::delete_download_source,
+            commands::search_download_sources,
+            commands::extract_download_archive,
+            commands::scan_download_executables,
+            commands::list_library_disks,
+            commands::move_game_to_disk,
+            commands::get_git_sync_status,
+            commands::git_sync_init,
+            commands::git_sync_now,
+            commands::fetch_steam_news,
+            commands::fetch_protondb,
+            commands::search_steamgriddb,
+            commands::list_running_games,
+            commands::open_external,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running nopoxLauncher");
+}

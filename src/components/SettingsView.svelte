@@ -1,0 +1,629 @@
+<script lang="ts">
+  import {
+    Bell,
+    Check,
+    Database,
+    ExternalLink,
+    FolderOpen,
+    GitBranch,
+    HardDrive,
+    MessageSquare,
+    Palette,
+    Plus,
+    RefreshCw,
+    Save,
+    Trash2,
+    Trophy,
+    Volume2,
+  } from "lucide-svelte";
+  import { onMount } from "svelte";
+  import { api } from "../lib/api";
+  import { uiAudio } from "../lib/audio";
+  import { formatBytes } from "../lib/format";
+  import { t } from "../lib/i18n";
+  import type { AppSettings, DiskLibraryInfo, GitSyncStatus, InirPalette } from "../lib/types";
+  import GlassSelect from "./GlassSelect.svelte";
+
+  let {
+    settings,
+    palette,
+    onSave,
+    onPreviewOpacity,
+  }: {
+    settings: AppSettings;
+    palette: InirPalette;
+    onSave: (s: AppSettings) => Promise<void>;
+    onPreviewOpacity: (opacity: number) => void;
+  } = $props();
+
+  let draft = $state<AppSettings>({
+    language: "ru",
+    uiSoundsEnabled: true,
+    uiSoundsVolume: 0.45,
+    glassOpacity: 0.82,
+    inirColorsPath: "",
+    steamApiKey: "",
+    steamId: "",
+    steamPath: "",
+    steamgriddbApiKey: "",
+    prismBinaryPath: "",
+    prismDataDir: "",
+    defaultUseGamemode: true,
+    discordRpcEnabled: true,
+    achNotificationsEnabled: true,
+    achAutoScreenshot: true,
+    achSoundNormal: "",
+    achSoundRare: "",
+    achSoundPlatinum: "",
+    autoBackupSaves: true,
+    saveBackupKeepCount: 5,
+    autoPauseDownloadsInGame: true,
+    downloadMaxDownKbps: 0,
+    downloadMaxUpKbps: 0,
+    defaultDownloadDir: "",
+    libraryDisks: [],
+    gitSyncRepoUrl: "",
+    gitSyncIncludeSecrets: true,
+    gitSyncIncludeSaves: true,
+  });
+  let savedFlash = $state(false);
+  let disksInfo = $state<DiskLibraryInfo[]>([]);
+  let gitStatus = $state<GitSyncStatus | null>(null);
+  let gitBusy = $state(false);
+  let gitMessage = $state<string | null>(null);
+
+  $effect(() => {
+    draft = { ...settings, libraryDisks: [...(settings.libraryDisks ?? [])] };
+  });
+
+  onMount(async () => {
+    const [d, g] = await Promise.all([
+      api.listLibraryDisks().catch(() => []),
+      api.getGitSyncStatus().catch(() => null),
+    ]);
+    disksInfo = d;
+    gitStatus = g;
+  });
+
+  async function addDiskDir() {
+    const p = await api.pickDirectory("Choose Game Library Folder / Disk");
+    if (typeof p === "string" && !draft.libraryDisks.includes(p)) {
+      draft = { ...draft, libraryDisks: [...draft.libraryDisks, p] };
+      await onSave(draft);
+      disksInfo = await api.listLibraryDisks();
+      uiAudio.playSuccess();
+    }
+  }
+
+  async function removeDiskDir(path: string) {
+    draft = { ...draft, libraryDisks: draft.libraryDisks.filter((d) => d !== path) };
+    await onSave(draft);
+    disksInfo = await api.listLibraryDisks();
+    uiAudio.playClick();
+  }
+
+  async function handleGitInit() {
+    gitBusy = true;
+    gitMessage = null;
+    try {
+      gitStatus = await api.gitSyncInit(draft.gitSyncRepoUrl);
+      uiAudio.playSuccess();
+      gitMessage =
+        draft.language === "ru"
+          ? "Репозиторий инициализирован! Нажми «Синхронизировать сейчас»."
+          : "Repository initialized! Click 'Sync Now'.";
+    } catch (e) {
+      gitMessage = String(e);
+    } finally {
+      gitBusy = false;
+    }
+  }
+
+  async function handleGitSyncNow() {
+    gitBusy = true;
+    gitMessage = null;
+    try {
+      await onSave(draft);
+      gitStatus = await api.gitSyncNow();
+      uiAudio.playSuccess();
+      gitMessage =
+        draft.language === "ru"
+          ? "Синхронизация с приватным Git-репозиторием завершена!"
+          : "Git Sync completed successfully!";
+    } catch (e) {
+      gitMessage = String(e);
+    } finally {
+      gitBusy = false;
+    }
+  }
+
+  const langOptions = [
+    { value: "ru", label: "Русский (RU)" },
+    { value: "en", label: "English (EN)" },
+  ];
+
+  async function handleSave() {
+    await onSave(draft);
+    uiAudio.playSuccess();
+    savedFlash = true;
+    setTimeout(() => (savedFlash = false), 2000);
+  }
+</script>
+
+<div class="h-full overflow-y-auto px-8 py-6">
+  <div class="max-w-3xl mx-auto flex flex-col gap-6 pb-10">
+    <div class="flex items-center justify-between" data-tauri-drag-region>
+      <h1 class="text-2xl font-bold">{t(draft.language, "settingsTitle")}</h1>
+      <button
+        type="button"
+        class="btn-primary px-5 py-2.5 rounded-xl text-xs flex items-center gap-2 cursor-pointer"
+        onclick={handleSave}
+      >
+        {#if savedFlash}
+          <Check class="w-4 h-4" />
+          {t(draft.language, "saved")}
+        {:else}
+          <Save class="w-4 h-4" />
+          {t(draft.language, "saveSettings")}
+        {/if}
+      </button>
+    </div>
+
+    <!-- Appearance & iNiR -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold flex items-center gap-2">
+          <Palette class="w-4 h-4 text-[var(--accent)]" />
+          {t(draft.language, "appearance")}
+        </h2>
+        <span
+          class="text-[11px] px-2.5 py-1 rounded-full font-medium"
+          style={palette.source === "inir"
+            ? "background: rgba(94, 242, 165, 0.16); color: #5ef2a5;"
+            : "background: rgba(var(--rgb-primary), 0.16); color: var(--accent);"}
+        >
+          {palette.source === "inir" ? t(draft.language, "inirSynced") : t(draft.language, "inirFallback")}
+        </span>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div class="flex flex-col gap-1.5 text-xs">
+          <span class="text-[var(--text-secondary)]">{t(draft.language, "language")}</span>
+          <GlassSelect bind:value={draft.language} options={langOptions} fullWidth />
+        </div>
+
+        <label class="flex flex-col gap-1.5 text-xs">
+          <span class="text-[var(--text-secondary)]">
+            {t(draft.language, "glassOpacity")} ({Math.round(draft.glassOpacity * 100)}%)
+          </span>
+          <input
+            type="range"
+            min="0.45"
+            max="0.98"
+            step="0.02"
+            bind:value={draft.glassOpacity}
+            oninput={() => onPreviewOpacity(draft.glassOpacity)}
+            class="accent-[var(--accent)] mt-2"
+          />
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1.5 text-xs">
+        <span class="text-[var(--text-secondary)]">{t(draft.language, "inirPath")}</span>
+        <input
+          type="text"
+          bind:value={draft.inirColorsPath}
+          class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+        />
+      </label>
+
+      <!-- Audio -->
+      <div class="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
+        <label class="flex items-center gap-2.5 text-xs cursor-pointer">
+          <input type="checkbox" bind:checked={draft.uiSoundsEnabled} class="accent-[var(--accent)]" />
+          <Volume2 class="w-4 h-4 text-[var(--accent)]" />
+          <span>{t(draft.language, "uiSounds")}</span>
+        </label>
+
+        <div class="flex items-center gap-3">
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.05"
+            bind:value={draft.uiSoundsVolume}
+            oninput={() => {
+              uiAudio.enabled = draft.uiSoundsEnabled;
+              uiAudio.volume = draft.uiSoundsVolume;
+            }}
+            class="w-28 accent-[var(--accent)]"
+          />
+          <button
+            type="button"
+            class="glass-pill px-3 py-1 rounded-lg text-[11px] cursor-pointer"
+            onclick={() => {
+              uiAudio.enabled = true;
+              uiAudio.volume = draft.uiSoundsVolume;
+              uiAudio.playLaunch();
+            }}
+          >
+            Test
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Steam -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold">{t(draft.language, "steamSection")}</h2>
+        <button
+          type="button"
+          class="text-[11px] text-[var(--accent)] flex items-center gap-1 hover:underline cursor-pointer"
+          onclick={() => api.openExternalUrl("https://steamcommunity.com/dev/apikey")}
+        >
+          steamcommunity.com/dev/apikey <ExternalLink class="w-3 h-3" />
+        </button>
+      </div>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <label class="flex flex-col gap-1.5 text-xs">
+          <span class="text-[var(--text-secondary)]">{t(draft.language, "steamApiKey")}</span>
+          <input
+            type="password"
+            bind:value={draft.steamApiKey}
+            placeholder="XXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX"
+            class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+          />
+        </label>
+
+        <label class="flex flex-col gap-1.5 text-xs">
+          <span class="text-[var(--text-secondary)]">{t(draft.language, "steamId")}</span>
+          <input
+            type="text"
+            bind:value={draft.steamId}
+            placeholder="76561198XXXXXXXXX"
+            class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+          />
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1.5 text-xs">
+        <span class="text-[var(--text-secondary)]">{t(draft.language, "steamCustomPath")}</span>
+        <input
+          type="text"
+          bind:value={draft.steamPath}
+          placeholder="~/.local/share/Steam"
+          class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+        />
+      </label>
+    </section>
+
+    <!-- SteamGridDB -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-3">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold">{t(draft.language, "sgdbSection")}</h2>
+        <button
+          type="button"
+          class="text-[11px] text-[var(--accent)] flex items-center gap-1 hover:underline cursor-pointer"
+          onclick={() => api.openExternalUrl("https://www.steamgriddb.com/profile/preferences/api")}
+        >
+          SteamGridDB API <ExternalLink class="w-3 h-3" />
+        </button>
+      </div>
+      <label class="flex flex-col gap-1.5 text-xs">
+        <span class="text-[var(--text-secondary)]">{t(draft.language, "sgdbApiKey")}</span>
+        <input
+          type="password"
+          bind:value={draft.steamgriddbApiKey}
+          class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+        />
+      </label>
+    </section>
+
+    <!-- PrismLauncher -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4">
+      <h2 class="text-sm font-bold">{t(draft.language, "prismSection")}</h2>
+
+      <div class="flex flex-col gap-1.5 text-xs">
+        <span class="text-[var(--text-secondary)]">{t(draft.language, "prismBinPath")}</span>
+        <div class="flex gap-2">
+          <input
+            type="text"
+            bind:value={draft.prismBinaryPath}
+            placeholder="/usr/bin/prismlauncher или ~/Applications/PrismLauncher.AppImage"
+            class="flex-1 px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+          />
+          <button
+            type="button"
+            class="glass-pill px-3 rounded-xl flex items-center gap-1 cursor-pointer"
+            onclick={async () => {
+              const p = await api.pickFile("PrismLauncher binary / AppImage");
+              if (typeof p === "string") draft.prismBinaryPath = p;
+            }}
+          >
+            <FolderOpen class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1.5 text-xs">
+        <span class="text-[var(--text-secondary)]">{t(draft.language, "prismDataPath")}</span>
+        <div class="flex gap-2">
+          <input
+            type="text"
+            bind:value={draft.prismDataDir}
+            placeholder="~/.local/share/PrismLauncher"
+            class="flex-1 px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+          />
+          <button
+            type="button"
+            class="glass-pill px-3 rounded-xl flex items-center gap-1 cursor-pointer"
+            onclick={async () => {
+              const p = await api.pickDirectory("PrismLauncher data folder");
+              if (typeof p === "string") draft.prismDataDir = p;
+            }}
+          >
+            <FolderOpen class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Achievements, Sounds, Discord RPC & Save Backups -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4 text-xs">
+      <h2 class="text-sm font-bold flex items-center gap-2">
+        <Trophy class="w-4 h-4 text-[var(--accent)]" />
+        <span>
+          {draft.language === "ru"
+            ? "Ачивки, Уведомления, Discord RPC и Бэкап сейвов"
+            : "Achievements, Notifications, Discord RPC & Save Backups"}
+        </span>
+      </h2>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.achNotificationsEnabled} class="accent-[var(--accent)]" />
+          <Bell class="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <span>{draft.language === "ru" ? "Нативные уведомления Linux (D-Bus)" : "Native Linux notifications (D-Bus)"}</span>
+        </label>
+
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.achAutoScreenshot} class="accent-[var(--accent)]" />
+          <span>{draft.language === "ru" ? "Авто-скриншот при ачивке (grim)" : "Auto-screenshot on unlock (grim)"}</span>
+        </label>
+
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.discordRpcEnabled} class="accent-[var(--accent)]" />
+          <MessageSquare class="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <span>Discord Rich Presence</span>
+        </label>
+
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.autoBackupSaves} class="accent-[var(--accent)]" />
+          <Database class="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <span>
+            {draft.language === "ru" ? "Авто-бэкап сейвов после игры (Ludusavi)" : "Auto backup saves on exit (Ludusavi)"}
+          </span>
+        </label>
+      </div>
+
+      <label class="flex flex-col gap-1">
+        <span class="text-[var(--text-secondary)]">
+          {draft.language === "ru" ? "Хранить последних версий сейвов:" : "Keep last save backup versions:"} {draft.saveBackupKeepCount}
+        </span>
+        <input
+          type="range"
+          min="1"
+          max="15"
+          step="1"
+          bind:value={draft.saveBackupKeepCount}
+          class="w-56 accent-[var(--accent)]"
+        />
+      </label>
+
+      <!-- Custom Achievement Sounds -->
+      <div class="pt-3 border-t border-white/10 flex flex-col gap-3">
+        <div class="font-semibold text-[var(--text-secondary)]">
+          {draft.language === "ru"
+            ? "Кастомные звуки ачивок (.wav / .ogg / .mp3 — оставь пустым для встроенных PS-звуков)"
+            : "Custom achievement sounds (.wav / .ogg / .mp3 — leave blank for built-in PS chimes)"}
+        </div>
+
+        {#each [
+          { key: "achSoundNormal", kind: "normal", label: draft.language === "ru" ? "Обычная ачивка" : "Normal Achievement" },
+          { key: "achSoundRare", kind: "rare", label: draft.language === "ru" ? "Редкая ачивка (< 10%)" : "Rare Achievement (< 10%)" },
+          { key: "achSoundPlatinum", kind: "platinum", label: draft.language === "ru" ? "100% Платина" : "100% Platinum" },
+        ] as item}
+          <div class="flex items-center gap-2">
+            <span class="w-36 shrink-0 text-[var(--text-secondary)]">{item.label}</span>
+            <input
+              type="text"
+              value={String(draft[item.key as keyof AppSettings] ?? "")}
+              oninput={(e) => {
+                draft = { ...draft, [item.key]: (e.currentTarget as HTMLInputElement).value };
+              }}
+              placeholder="Built-in PlayStation Trophy SFX"
+              class="flex-1 px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+            />
+            <button
+              type="button"
+              class="glass-pill p-2 rounded-xl cursor-pointer"
+              onclick={async () => {
+                const p = await api.pickFile(item.label, ["wav", "ogg", "mp3", "flac"]);
+                if (typeof p === "string") {
+                  draft = { ...draft, [item.key]: p };
+                }
+              }}
+            >
+              <FolderOpen class="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              class="glass-pill px-3 py-1.5 rounded-xl cursor-pointer"
+              onclick={() => api.testAchievementNotification(item.kind as "normal" | "rare" | "platinum")}
+            >
+              Test
+            </button>
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <!-- Multi-Disk Libraries & Downloads -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4 text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold flex items-center gap-2">
+          <HardDrive class="w-4 h-4 text-[var(--accent)]" />
+          <span>{draft.language === "ru" ? "Диски библиотек и загрузки" : "Library Disks & Downloads"}</span>
+        </h2>
+        <button
+          type="button"
+          class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+          onclick={addDiskDir}
+        >
+          <Plus class="w-3.5 h-3.5" />
+          <span>{draft.language === "ru" ? "Добавить диск / папку" : "Add Disk / Folder"}</span>
+        </button>
+      </div>
+
+      <label class="flex items-center gap-2.5 cursor-pointer">
+        <input type="checkbox" bind:checked={draft.autoPauseDownloadsInGame} class="accent-[var(--accent)]" />
+        <span>
+          {draft.language === "ru"
+            ? "Автопауза загрузок aria2c во время запуска любой игры"
+            : "Auto-pause aria2c downloads while playing a game"}
+        </span>
+      </label>
+
+      <div class="flex flex-col gap-1.5">
+        <span class="text-[var(--text-secondary)]">
+          {draft.language === "ru" ? "Папка загрузок по умолчанию" : "Default download folder"}
+        </span>
+        <div class="flex gap-2">
+          <input
+            type="text"
+            bind:value={draft.defaultDownloadDir}
+            class="flex-1 px-3 py-2 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            class="glass-pill px-3 rounded-xl cursor-pointer"
+            onclick={async () => {
+              const p = await api.pickDirectory("Default Download Dir");
+              if (typeof p === "string") draft.defaultDownloadDir = p;
+            }}
+          >
+            <FolderOpen class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-2">
+        {#each disksInfo as disk (disk.path)}
+          <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex flex-col gap-1.5">
+            <div class="flex items-center justify-between gap-2">
+              <span class="font-mono text-[11px] truncate">{disk.path}</span>
+              <div class="flex items-center gap-3 shrink-0">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {formatBytes(disk.freeBytes, draft.language)} / {formatBytes(disk.totalBytes, draft.language)}
+                </span>
+                <button
+                  type="button"
+                  class="text-red-400 hover:text-red-300 cursor-pointer"
+                  onclick={() => removeDiskDir(disk.path)}
+                >
+                  <Trash2 class="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+            {#if disk.totalBytes > 0}
+              <div class="w-full h-1.5 rounded-full bg-black/45 overflow-hidden">
+                <div
+                  class="h-full"
+                  style="width: {Math.round(((disk.totalBytes - disk.freeBytes) / disk.totalBytes) * 100)}%; background: rgb(var(--rgb-primary));"
+                ></div>
+              </div>
+            {/if}
+          </div>
+        {/each}
+      </div>
+    </section>
+
+    <!-- Git Sync (Private Repo) -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4 text-xs">
+      <div class="flex items-center justify-between">
+        <h2 class="text-sm font-bold flex items-center gap-2">
+          <GitBranch class="w-4 h-4 text-[var(--accent)]" />
+          <span>Git Sync ({draft.language === "ru" ? "Приватный репозиторий" : "Private Repo"})</span>
+        </h2>
+        {#if gitStatus?.initialized}
+          <span class="text-[10px] px-2.5 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-semibold">
+            {draft.language === "ru" ? "Подключено" : "Connected"}
+          </span>
+        {/if}
+      </div>
+
+      <p class="text-[11px] text-[var(--text-secondary)] leading-relaxed">
+        {draft.language === "ru"
+          ? "Синхронизирует настройки, пресеты WINEDLLOVERRIDES, коллекции, манифест игр, статистику, ачивки и (опционально) последние бэкапы сейвов через ~/.config/nopox-launcher/sync/."
+          : "Syncs settings, presets, collections, game metadata, playtime, achievements, and (optionally) latest save backups via ~/.config/nopox-launcher/sync/."}
+      </p>
+
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.gitSyncIncludeSecrets} class="accent-[var(--accent)]" />
+          <span>
+            {draft.language === "ru"
+              ? "Включать API-ключи (Steam / SteamGridDB — только для приватного репо)"
+              : "Include API keys (Steam / SteamGridDB — private repo only)"}
+          </span>
+        </label>
+
+        <label class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.gitSyncIncludeSaves} class="accent-[var(--accent)]" />
+          <span>
+            {draft.language === "ru"
+              ? "Синхронизировать последние бэкапы сейвов (до 45 МБ / игра)"
+              : "Sync latest save backups (up to 45 MB / game)"}
+          </span>
+        </label>
+      </div>
+
+      <div class="flex flex-wrap gap-2">
+        <input
+          type="text"
+          bind:value={draft.gitSyncRepoUrl}
+          placeholder="git@github.com:username/nopox-launcher-sync.git"
+          class="flex-1 min-w-[240px] px-3 py-2 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+        />
+        <button
+          type="button"
+          disabled={gitBusy || !draft.gitSyncRepoUrl.trim()}
+          class="glass-pill px-3.5 py-2 rounded-xl font-medium cursor-pointer disabled:opacity-45"
+          onclick={handleGitInit}
+        >
+          {draft.language === "ru" ? "Инициализировать" : "Init"}
+        </button>
+        <button
+          type="button"
+          disabled={gitBusy || !draft.gitSyncRepoUrl.trim()}
+          class="btn-primary px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          onclick={handleGitSyncNow}
+        >
+          <RefreshCw class="w-3.5 h-3.5 {gitBusy ? 'animate-spin' : ''}" />
+          <span>{draft.language === "ru" ? "Синхронизировать" : "Sync Now"}</span>
+        </button>
+      </div>
+
+      {#if gitStatus?.lastCommit}
+        <div class="text-[11px] font-mono text-[var(--text-secondary)]">
+          Last commit: {gitStatus.lastCommit}
+        </div>
+      {/if}
+      {#if gitMessage}
+        <div class="text-[11px] text-[var(--accent)]">{gitMessage}</div>
+      {/if}
+    </section>
+  </div>
+</div>

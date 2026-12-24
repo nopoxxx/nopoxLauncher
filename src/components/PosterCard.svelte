@@ -1,0 +1,185 @@
+<script lang="ts">
+  import { Layers, Pin, Play, Trophy } from "lucide-svelte";
+  import { resolveMediaSrc } from "../lib/api";
+  import { uiAudio } from "../lib/audio";
+  import { formatPlaytime } from "../lib/format";
+  import type { Lang } from "../lib/i18n";
+  import type { Game } from "../lib/types";
+
+  let {
+    game,
+    lang,
+    isRunning = false,
+    compact = false,
+    onOpen,
+    onQuickPlay,
+  }: {
+    game: Game;
+    lang: Lang;
+    isRunning?: boolean;
+    compact?: boolean;
+    onOpen: (g: Game) => void;
+    onQuickPlay: (g: Game) => void;
+  } = $props();
+
+  let imgFailed = $state(false);
+  let tiltX = $state(0);
+  let tiltY = $state(0);
+  let foilX = $state(50);
+  let foilY = $state(50);
+  let hovering = $state(false);
+
+  const isPrism = $derived(game.id === "prism-minecraft" || game.targets.some((t) => t.runnerType === "prism"));
+  const isPlatinum = $derived(
+    game.achievementTotal > 0 && game.achievementUnlocked >= game.achievementTotal
+  );
+  const coverSrc = $derived(
+    resolveMediaSrc(game.coverPath) ?? (isPrism ? "/assets/minecraft-poster.jpg" : null)
+  );
+  const isInstalled = $derived(game.targets.some((t) => t.isInstalled));
+  const runnerLabel = $derived(
+    game.targets.length > 1
+      ? `${game.targets.length}×`
+      : isPrism
+        ? "Prism"
+        : game.targets[0]?.runnerType === "steam"
+          ? "Steam"
+          : game.targets[0]?.runnerType === "umu"
+            ? "Proton"
+            : "Linux"
+  );
+
+  function handlePointerMove(e: MouseEvent) {
+    if (!isPlatinum) return;
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
+    const px = (e.clientX - rect.left) / rect.width;
+    const py = (e.clientY - rect.top) / rect.height;
+    tiltY = (px - 0.5) * 18;
+    tiltX = (0.5 - py) * 18;
+    foilX = Math.round(px * 100);
+    foilY = Math.round(py * 100);
+  }
+
+  function resetTilt() {
+    hovering = false;
+    tiltX = 0;
+    tiltY = 0;
+    foilX = 50;
+    foilY = 50;
+  }
+</script>
+
+<div
+  role="button"
+  tabindex="0"
+  data-poster-game-id={game.id}
+  class="group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/30 {isPlatinum
+    ? 'holo-card'
+    : 'poster-card'} {compact ? 'w-40 shrink-0' : 'w-full'}"
+  style="aspect-ratio: 2 / 3;{isPlatinum
+    ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '60ms' : '320ms'} ease;`
+    : ''}"
+  onmouseenter={() => {
+    hovering = true;
+    uiAudio.playHover();
+  }}
+  onmousemove={handlePointerMove}
+  onmouseleave={resetTilt}
+  onclick={() => {
+    uiAudio.playClick();
+    onOpen(game);
+  }}
+  onkeydown={(e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      uiAudio.playClick();
+      onOpen(game);
+    }
+  }}
+>
+  {#if coverSrc && !imgFailed}
+    <img
+      src={coverSrc}
+      alt={game.title}
+      loading="lazy"
+      onerror={() => (imgFailed = true)}
+      class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 {!isInstalled ? 'opacity-55 grayscale-[40%]' : ''}"
+    />
+  {:else}
+    <div
+      class="w-full h-full flex flex-col items-center justify-center p-4 text-center"
+      style={isPrism
+        ? "background: radial-gradient(circle at 30% 20%, rgba(52, 211, 153, 0.42), transparent 60%), linear-gradient(155deg, #132c22 0%, #0d161b 100%);"
+        : "background: linear-gradient(155deg, rgba(var(--rgb-primary-container), 0.7), rgba(var(--rgb-surface), 0.95));"}
+    >
+      <span class="text-base font-extrabold tracking-wide leading-snug text-white/95 line-clamp-3">{game.title}</span>
+      {#if isPrism}
+        <span class="text-[10px] uppercase tracking-widest text-emerald-300/80 mt-1.5">PrismLauncher</span>
+      {/if}
+    </div>
+  {/if}
+
+  {#if isPlatinum}
+    <!-- Iridescent Holographic Foil Sheen -->
+    <div
+      class="holo-foil absolute inset-0"
+      style="background-position: {foilX}% {foilY}%;"
+    ></div>
+  {/if}
+
+  <!-- Top badges -->
+  <div class="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
+    <div class="flex items-center gap-1">
+      <span
+        class="text-[10px] font-semibold px-2 py-0.5 rounded-md backdrop-blur-md border border-white/15 flex items-center gap-1"
+        style="background: rgba(10, 12, 18, 0.72);"
+      >
+        {#if game.targets.length > 1}
+          <Layers class="w-2.5 h-2.5 text-[var(--accent)]" />
+        {/if}
+        {runnerLabel}
+      </span>
+      {#if isPlatinum}
+        <span
+          class="text-[10px] font-extrabold px-2 py-0.5 rounded-md border border-cyan-200/60 text-cyan-100 flex items-center gap-1 shadow-lg"
+          style="background: linear-gradient(135deg, rgba(56, 189, 248, 0.65), rgba(192, 132, 252, 0.65));"
+        >
+          <Trophy class="w-2.5 h-2.5" /> 100%
+        </span>
+      {/if}
+      {#if isRunning}
+        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/85 text-black animate-pulse">
+          LIVE
+        </span>
+      {/if}
+    </div>
+    {#if game.isPinned}
+      <span class="p-1 rounded-md bg-black/65 backdrop-blur-md text-[var(--accent)]">
+        <Pin class="w-3 h-3" />
+      </span>
+    {/if}
+  </div>
+
+  <!-- Bottom gradient + hover play button -->
+  <div
+    class="absolute inset-x-0 bottom-0 p-3 pt-10 bg-gradient-to-t from-black/95 via-black/60 to-transparent flex flex-col gap-1.5"
+  >
+    <div class="text-xs font-semibold text-white truncate drop-shadow">{game.title}</div>
+    <div class="flex items-center justify-between text-[11px] text-white/70">
+      <span>{game.totalPlaytimeSec > 0 ? formatPlaytime(game.totalPlaytimeSec, lang) : ""}</span>
+      {#if isInstalled}
+        <button
+          type="button"
+          class="opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all duration-200 btn-primary w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
+          onclick={(e) => {
+            e.stopPropagation();
+            uiAudio.playLaunch();
+            onQuickPlay(game);
+          }}
+        >
+          <Play class="w-3.5 h-3.5 fill-current ml-0.5" />
+        </button>
+      {/if}
+    </div>
+  </div>
+</div>

@@ -1,0 +1,584 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Game {
+    pub id: String,
+    pub title: String,
+    pub steam_app_id: Option<String>,
+    pub cover_path: Option<String>,
+    pub hero_path: Option<String>,
+    pub logo_path: Option<String>,
+    pub hltb_main_min: Option<i64>,
+    pub hltb_extra_min: Option<i64>,
+    pub protondb_tier: Option<String>,
+    pub is_pinned: bool,
+    pub is_hidden: bool,
+    pub total_playtime_sec: i64,
+    pub last_played_at: Option<i64>,
+    pub default_target_id: Option<String>,
+    pub targets: Vec<GameLaunchTarget>,
+    pub collections: Vec<String>,
+    pub tags: Vec<String>,
+    pub achievement_total: i64,
+    pub achievement_unlocked: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLaunchTarget {
+    pub id: String,
+    pub game_id: String,
+    pub label: String,
+    pub runner_type: String, // "steam" | "umu" | "native"
+    pub exe_path: Option<String>,
+    pub install_dir: Option<String>,
+    pub disk_size_bytes: Option<i64>,
+    pub wine_prefix: Option<String>,
+    pub proton_version: Option<String>,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub use_gamemode: bool,
+    pub is_installed: bool,
+    pub custom_ach_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateTargetInput {
+    pub target_id: String,
+    pub label: String,
+    pub exe_path: Option<String>,
+    pub wine_prefix: Option<String>,
+    pub proton_version: Option<String>,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub use_gamemode: bool,
+    pub custom_ach_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LaunchPreset {
+    pub id: String,
+    pub name: String,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub use_gamemode: bool,
+    pub proton_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavePresetInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub use_gamemode: bool,
+    pub proton_version: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaySession {
+    pub id: String,
+    pub game_id: String,
+    pub target_id: Option<String>,
+    pub started_at: i64,
+    pub ended_at: i64,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Collection {
+    pub id: String,
+    pub name: String,
+    pub icon: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrismInstance {
+    pub id: String,
+    pub name: String,
+    pub path: String,
+    pub icon_path: Option<String>,
+    pub icon_key: Option<String>,
+    pub mc_version: Option<String>,
+    pub loader_name: Option<String>,
+    pub loader_version: Option<String>,
+    pub mod_count: usize,
+    pub total_time_played_sec: i64,
+    pub last_launch_time: Option<i64>,
+    pub disk_size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InirPalette {
+    pub source: String, // "inir" | "default"
+    pub source_path: Option<String>,
+    pub primary: String,
+    pub on_primary: String,
+    pub primary_container: String,
+    pub secondary: String,
+    pub tertiary: String,
+    pub surface: String,
+    pub surface_dim: String,
+    pub surface_container_low: String,
+    pub surface_container: String,
+    pub surface_container_high: String,
+    pub surface_container_highest: String,
+    pub on_surface: String,
+    pub on_surface_variant: String,
+    pub outline: String,
+    pub outline_variant: String,
+    pub error: String,
+}
+
+impl Default for InirPalette {
+    fn default() -> Self {
+        Self {
+            source: "default".to_string(),
+            source_path: None,
+            primary: "#b497ff".to_string(),
+            on_primary: "#1a112e".to_string(),
+            primary_container: "#3c2b6b".to_string(),
+            secondary: "#8ab4f8".to_string(),
+            tertiary: "#f28b82".to_string(),
+            surface: "#0d0e14".to_string(),
+            surface_dim: "#090a0f".to_string(),
+            surface_container_low: "#12141d".to_string(),
+            surface_container: "#181b26".to_string(),
+            surface_container_high: "#202433".to_string(),
+            surface_container_highest: "#2a2f42".to_string(),
+            on_surface: "#eceef7".to_string(),
+            on_surface_variant: "#9ea5bd".to_string(),
+            outline: "#49506a".to_string(),
+            outline_variant: "#2b3044".to_string(),
+            error: "#ff6b7a".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppSettings {
+    pub language: String, // "ru" | "en"
+    pub ui_sounds_enabled: bool,
+    pub ui_sounds_volume: f32,
+    pub glass_opacity: f32,
+    pub inir_colors_path: String,
+    pub steam_api_key: String,
+    pub steam_id: String,
+    pub steam_path: String,
+    pub steamgriddb_api_key: String,
+    pub prism_binary_path: String,
+    pub prism_data_dir: String,
+    pub default_use_gamemode: bool,
+    #[serde(default = "default_true")]
+    pub discord_rpc_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ach_notifications_enabled: bool,
+    #[serde(default = "default_true")]
+    pub ach_auto_screenshot: bool,
+    #[serde(default)]
+    pub ach_sound_normal: String,
+    #[serde(default)]
+    pub ach_sound_rare: String,
+    #[serde(default)]
+    pub ach_sound_platinum: String,
+    #[serde(default = "default_true")]
+    pub auto_backup_saves: bool,
+    #[serde(default = "default_backup_keep")]
+    pub save_backup_keep_count: usize,
+    #[serde(default = "default_true")]
+    pub auto_pause_downloads_in_game: bool,
+    #[serde(default)]
+    pub download_max_down_kbps: u64,
+    #[serde(default)]
+    pub download_max_up_kbps: u64,
+    #[serde(default = "default_download_dir")]
+    pub default_download_dir: String,
+    #[serde(default)]
+    pub library_disks: Vec<String>,
+    #[serde(default)]
+    pub git_sync_repo_url: String,
+    #[serde(default = "default_true")]
+    pub git_sync_include_secrets: bool,
+    #[serde(default = "default_true")]
+    pub git_sync_include_saves: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_backup_keep() -> usize {
+    5
+}
+
+fn default_download_dir() -> String {
+    let home = dirs::home_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default();
+    format!("{home}/Games/Downloads")
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        let home = dirs::home_dir()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or_default();
+        Self {
+            language: "ru".to_string(),
+            ui_sounds_enabled: true,
+            ui_sounds_volume: 0.45,
+            glass_opacity: 0.82,
+            inir_colors_path: format!("{home}/.local/state/quickshell/user/generated/colors.json"),
+            steam_api_key: String::new(),
+            steam_id: String::new(),
+            steam_path: String::new(),
+            steamgriddb_api_key: String::new(),
+            prism_binary_path: String::new(),
+            prism_data_dir: String::new(),
+            default_use_gamemode: true,
+            discord_rpc_enabled: true,
+            ach_notifications_enabled: true,
+            ach_auto_screenshot: true,
+            ach_sound_normal: String::new(),
+            ach_sound_rare: String::new(),
+            ach_sound_platinum: String::new(),
+            auto_backup_saves: true,
+            save_backup_keep_count: 5,
+            auto_pause_downloads_in_game: true,
+            download_max_down_kbps: 0,
+            download_max_up_kbps: 0,
+            default_download_dir: format!("{home}/Games/Downloads"),
+            library_disks: vec![format!("{home}/Games")],
+            git_sync_repo_url: String::new(),
+            git_sync_include_secrets: true,
+            git_sync_include_saves: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamNewsItem {
+    pub gid: String,
+    pub title: String,
+    pub url: String,
+    pub author: String,
+    pub contents: String,
+    pub date: i64,
+    pub feed_label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtonDbSummary {
+    pub tier: String,
+    pub best_reported_tier: Option<String>,
+    pub confidence: Option<String>,
+    pub score: Option<f64>,
+    pub total: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SteamGridAsset {
+    pub id: i64,
+    pub url: String,
+    pub thumb: String,
+    pub width: i32,
+    pub height: i32,
+    pub mime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddLocalGameInput {
+    pub title: String,
+    pub steam_app_id: Option<String>,
+    pub runner_type: String, // "umu" | "native"
+    pub exe_path: String,
+    pub install_dir: Option<String>,
+    pub wine_prefix: Option<String>,
+    pub proton_version: Option<String>,
+    pub use_gamemode: bool,
+    pub label: Option<String>,
+    pub cover_path: Option<String>,
+    pub hero_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStateEvent {
+    pub game_id: String,
+    pub target_id: Option<String>,
+    pub state: String, // "starting" | "running" | "crashed" | "stopped"
+    pub pid: Option<u32>,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameLogLine {
+    pub game_id: String,
+    pub stream: String, // "stdout" | "stderr" | "system"
+    pub level: String,  // "info" | "warn" | "error"
+    pub line: String,
+    pub ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSteamResult {
+    pub imported: usize,
+    pub updated: usize,
+    pub total_steam_games: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledProton {
+    pub name: String,
+    pub path: String,
+    pub source: String, // "compatibilitytools" | "steam" | "custom"
+    pub removable: bool,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtonRelease {
+    pub tag_name: String,
+    pub name: String,
+    pub published_at: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtonDownloadProgress {
+    pub tag_name: String,
+    pub stage: String, // "downloading" | "extracting" | "done" | "error"
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefixSnapshot {
+    pub id: String,
+    pub label: String,
+    pub created_at: i64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PrefixStatus {
+    pub exists: bool,
+    pub is_btrfs: bool,
+    pub fs_type: String,
+    pub snapshots: Vec<PrefixSnapshot>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShaderCacheEntry {
+    pub game_id: String,
+    pub game_title: String,
+    pub dxvk_bytes: u64,
+    pub vkd3d_bytes: u64,
+    pub steam_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MangoHudConfig {
+    pub fps: bool,
+    pub frametime: bool,
+    pub frame_timing: bool,
+    pub cpu_stats: bool,
+    pub cpu_temp: bool,
+    pub gpu_stats: bool,
+    pub gpu_temp: bool,
+    pub vram: bool,
+    pub ram: bool,
+    pub gamemode: bool,
+    pub vulkan_driver: bool,
+    pub wine: bool,
+    pub horizontal: bool,
+    pub fps_limit: u32,
+    pub position: String, // "top-left" | "top-right" | "bottom-left" | "bottom-right"
+    pub font_size: u32,
+    pub background_alpha: f32,
+    pub round_corners: u32,
+}
+
+impl Default for MangoHudConfig {
+    fn default() -> Self {
+        Self {
+            fps: true,
+            frametime: true,
+            frame_timing: true,
+            cpu_stats: true,
+            cpu_temp: true,
+            gpu_stats: true,
+            gpu_temp: true,
+            vram: true,
+            ram: true,
+            gamemode: true,
+            vulkan_driver: false,
+            wine: true,
+            horizontal: false,
+            fps_limit: 0,
+            position: "top-left".to_string(),
+            font_size: 20,
+            background_alpha: 0.45,
+            round_corners: 10,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementItem {
+    pub game_id: String,
+    pub api_name: String,
+    pub display_name: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub icon_gray_url: Option<String>,
+    pub global_percent: Option<f64>,
+    pub hidden: bool,
+    pub unlocked: bool,
+    pub unlocked_at: Option<i64>,
+    pub source: Option<String>, // "steam_api" | "local_file" | "manual"
+    pub screenshot_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AchievementUnlockedEvent {
+    pub game_id: String,
+    pub game_title: String,
+    pub api_name: String,
+    pub display_name: String,
+    pub description: String,
+    pub icon_url: Option<String>,
+    pub global_percent: Option<f64>,
+    pub is_rare: bool,
+    pub is_platinum: bool,
+    pub screenshot_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveBackupEntry {
+    pub id: String,
+    pub game_id: String,
+    pub created_at: i64,
+    pub method: String, // "ludusavi" | "prefix_tar"
+    pub size_bytes: u64,
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentAchievementFeedItem {
+    pub game_id: String,
+    pub game_title: String,
+    pub api_name: String,
+    pub display_name: String,
+    pub icon_url: Option<String>,
+    pub global_percent: Option<f64>,
+    pub unlocked_at: i64,
+    pub screenshot_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalStats {
+    pub total_playtime_sec: i64,
+    pub total_games: usize,
+    pub total_sessions: usize,
+    pub total_achievements_unlocked: i64,
+    pub total_achievements_possible: i64,
+    pub platinum_games: usize,
+    pub recent_achievements: Vec<RecentAchievementFeedItem>,
+    pub sessions: Vec<PlaySession>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadSource {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub item_count: usize,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HydraDownloadEntry {
+    pub source_id: String,
+    pub source_name: String,
+    pub title: String,
+    pub uris: Vec<String>,
+    pub file_size: Option<String>,
+    pub upload_date: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTask {
+    pub gid: String,
+    pub name: String,
+    pub status: String, // "active" | "waiting" | "paused" | "complete" | "error" | "removed"
+    pub total_length: u64,
+    pub completed_length: u64,
+    pub download_speed: u64,
+    pub upload_speed: u64,
+    pub dir: String,
+    pub error_message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Aria2Status {
+    pub installed: bool,
+    pub running: bool,
+    pub auto_paused_for_game: bool,
+    pub downloads: Vec<DownloadTask>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiskLibraryInfo {
+    pub path: String,
+    pub exists: bool,
+    pub total_bytes: u64,
+    pub free_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitSyncStatus {
+    pub initialized: bool,
+    pub sync_dir: String,
+    pub remote_url: String,
+    pub last_commit: Option<String>,
+    pub dirty: bool,
+}

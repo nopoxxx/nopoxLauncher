@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=nopoxLauncher
+GenericName=Game Launcher
+Comment=Unified dark-glass Linux game launcher for niri + iNiR
+Exec=nopox-launcher
+Icon=nopox-launcher
+Terminal=false
+Categories=Game;
+Keywords=game;launcher;steam;proton;wine;prism;minecraft;lutris;
+StartupNotify=true
+StartupWMClass=nopox-launcher

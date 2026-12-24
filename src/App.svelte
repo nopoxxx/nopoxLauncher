@@ -1,0 +1,401 @@
+<script lang="ts">
+  import { onMount } from "svelte";
+  import AddGameModal from "./components/AddGameModal.svelte";
+  import ArtModal from "./components/ArtModal.svelte";
+  import DownloadsView from "./components/DownloadsView.svelte";
+  import GameDetailView from "./components/GameDetailView.svelte";
+  import LibraryView from "./components/LibraryView.svelte";
+  import LogWindow from "./components/LogWindow.svelte";
+  import SettingsView from "./components/SettingsView.svelte";
+  import Sidebar from "./components/Sidebar.svelte";
+  import StatsView from "./components/StatsView.svelte";
+  import ToolsView from "./components/ToolsView.svelte";
+  import { api, resolveMediaSrc } from "./lib/api";
+  import { uiAudio } from "./lib/audio";
+  import { applyInirPalette } from "./lib/theme";
+  import type {
+    AddLocalGameInput,
+    AppSettings,
+    Collection,
+    Game,
+    InirPalette,
+    NavSection,
+    PrismInstance,
+  } from "./lib/types";
+
+  // Check if this WebviewWindow was spawned as a dedicated Debug Log Window
+  const urlParams =
+    typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+  const isLogWindow = urlParams?.get("window") === "logs";
+  const logWindowGameId = urlParams?.get("gameId") ?? "";
+  const logWindowTitle = urlParams?.get("title") ?? logWindowGameId;
+
+  let activeSection = $state<NavSection>("library");
+  let selectedCollectionId = $state<string | null>(null);
+  let selectedGameId = $state<string | null>(null);
+
+  let games = $state<Game[]>([]);
+  let collections = $state<Collection[]>([]);
+  let prismInstances = $state<PrismInstance[]>([]);
+  let runningGameIds = $state<Set<string>>(new Set());
+  let syncing = $state(false);
+  let showAddModal = $state(false);
+  let addPrefillTitle = $state("");
+  let addPrefillExe = $state("");
+  let artModalGame = $state<Game | null>(null);
+  let toast = $state<string | null>(null);
+
+  let palette = $state<InirPalette>({
+    source: "default",
+    sourcePath: null,
+    primary: "#b497ff",
+    onPrimary: "#1a112e",
+    primaryContainer: "#3c2b6b",
+    secondary: "#8ab4f8",
+    tertiary: "#f28b82",
+    surface: "#0d0e14",
+    surfaceDim: "#090a0f",
+    surfaceContainerLow: "#12141d",
+    surfaceContainer: "#181b26",
+    surfaceContainerHigh: "#202433",
+    surfaceContainerHighest: "#2a2f42",
+    onSurface: "#eceef7",
+    onSurfaceVariant: "#9ea5bd",
+    outline: "#49506a",
+    outlineVariant: "#2b3044",
+    error: "#ff6b7a",
+  });
+
+  let settings = $state<AppSettings>({
+    language: "ru",
+    uiSoundsEnabled: true,
+    uiSoundsVolume: 0.45,
+    glassOpacity: 0.82,
+    inirColorsPath: "",
+    steamApiKey: "",
+    steamId: "",
+    steamPath: "",
+    steamgriddbApiKey: "",
+    prismBinaryPath: "",
+    prismDataDir: "",
+    defaultUseGamemode: true,
+    discordRpcEnabled: true,
+    achNotificationsEnabled: true,
+    achAutoScreenshot: true,
+    achSoundNormal: "",
+    achSoundRare: "",
+    achSoundPlatinum: "",
+    autoBackupSaves: true,
+    saveBackupKeepCount: 5,
+    autoPauseDownloadsInGame: true,
+    downloadMaxDownKbps: 0,
+    downloadMaxUpKbps: 0,
+    defaultDownloadDir: "",
+    libraryDisks: [],
+    gitSyncRepoUrl: "",
+    gitSyncIncludeSecrets: true,
+    gitSyncIncludeSaves: true,
+  });
+
+  const selectedGame = $derived(
+    selectedGameId ? games.find((g) => g.id === selectedGameId) ?? null : null
+  );
+
+  function showToast(msg: string) {
+    toast = msg;
+    setTimeout(() => {
+      if (toast === msg) toast = null;
+    }, 3600);
+  }
+
+  async function refreshAll() {
+    // Sync Prism instances first so the Minecraft Library card is always up-to-date
+    const p = await api.listPrismInstances();
+    const [g, c, r] = await Promise.all([
+      api.listGames(),
+      api.listCollections(),
+      api.listRunningGames(),
+    ]);
+    prismInstances = p;
+    games = g;
+    collections = c;
+    runningGameIds = new Set(r);
+  }
+
+  async function handleSyncSteam() {
+    syncing = true;
+    try {
+      const res = await api.syncSteam();
+      await refreshAll();
+      uiAudio.playSuccess();
+      showToast(
+        settings.language === "ru"
+          ? `Steam: +${res.imported} новых, ${res.updated} обновлено (всего ${res.totalSteamGames})`
+          : `Steam: +${res.imported} imported, ${res.updated} updated (${res.totalSteamGames} total)`
+      );
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      syncing = false;
+    }
+  }
+
+  async function handleLaunchGame(gameId: string, targetId?: string | null, debugMode = false) {
+    try {
+      await api.launchGame(gameId, targetId, debugMode);
+      await refreshAll();
+    } catch (e) {
+      showToast(String(e));
+    }
+  }
+
+  async function handlePanicKill(gameId: string) {
+    try {
+      const count = await api.panicKillGame(gameId);
+      await refreshAll();
+      showToast(
+        settings.language === "ru"
+          ? `Panic Kill: завершено процессов ${count} + wineserver -k`
+          : `Panic Kill: terminated ${count} processes + wineserver -k`
+      );
+    } catch (e) {
+      showToast(String(e));
+    }
+  }
+
+  async function handleAddLocal(input: AddLocalGameInput) {
+    const id = await api.addLocalGame(input);
+    await refreshAll();
+    selectedGameId = id;
+    activeSection = "library";
+  }
+
+  async function handleSaveSettings(next: AppSettings) {
+    const newPalette = await api.saveSettings(next);
+    settings = next;
+    palette = newPalette;
+    uiAudio.enabled = next.uiSoundsEnabled;
+    uiAudio.volume = next.uiSoundsVolume;
+    applyInirPalette(palette, settings.glassOpacity);
+    await refreshAll();
+  }
+
+  onMount(() => {
+    let unlistenTheme: (() => void) | null = null;
+    let unlistenState: (() => void) | null = null;
+    let unlistenAch: (() => void) | null = null;
+
+    (async () => {
+      try {
+        const [s, pal] = await Promise.all([api.getSettings(), api.getInirPalette()]);
+        settings = s;
+        palette = pal;
+        uiAudio.enabled = s.uiSoundsEnabled;
+        uiAudio.volume = s.uiSoundsVolume;
+        applyInirPalette(pal, s.glassOpacity);
+
+        unlistenTheme = await api.onInirThemeUpdated((updated) => {
+          palette = updated;
+          applyInirPalette(updated, settings.glassOpacity);
+        });
+
+        if (isLogWindow) return;
+
+        await refreshAll();
+        if (games.length === 0) {
+          handleSyncSteam();
+        }
+
+        unlistenState = await api.onGameState((evt) => {
+          const next = new Set(runningGameIds);
+          if (evt.state === "running") next.add(evt.gameId);
+          if (evt.state === "stopped" || evt.state === "crashed") next.delete(evt.gameId);
+          runningGameIds = next;
+          if (evt.state === "crashed") {
+            showToast(
+              settings.language === "ru"
+                ? "Игра быстро вылетела — открыто окно логов!"
+                : "Game crashed quickly — Log Window opened!"
+            );
+          }
+          if (evt.state === "stopped" || evt.state === "crashed") {
+            refreshAll();
+          }
+        });
+
+        unlistenAch = await api.onAchievementUnlocked((evt) => {
+          const kind = evt.isPlatinum ? "platinum" : evt.isRare ? "rare" : "normal";
+          const customPath =
+            kind === "platinum"
+              ? settings.achSoundPlatinum
+              : kind === "rare"
+                ? settings.achSoundRare
+                : settings.achSoundNormal;
+          uiAudio.playAchievement(kind, customPath ? resolveMediaSrc(customPath) : null);
+          showToast(
+            `${evt.isPlatinum ? "🏆 100% " : evt.isRare ? "✨ " : "🏅 "}${evt.displayName}`
+          );
+          if (evt.gameId !== "test") {
+            refreshAll();
+          }
+        });
+      } catch (e) {
+        showToast(String(e));
+      }
+    })();
+
+    return () => {
+      unlistenTheme?.();
+      unlistenState?.();
+      unlistenAch?.();
+    };
+  });
+</script>
+
+{#if isLogWindow}
+  <LogWindow gameId={logWindowGameId} gameTitle={logWindowTitle} lang={settings.language} />
+{:else}
+  <div class="app-shell w-screen h-screen flex overflow-hidden">
+    <Sidebar
+      {activeSection}
+      {selectedCollectionId}
+      {collections}
+      {palette}
+      lang={settings.language}
+      gamesCount={games.filter((g) => !g.isHidden).length}
+      {syncing}
+      onSelectSection={(sec) => {
+        activeSection = sec;
+        selectedGameId = null;
+      }}
+      onSelectCollection={(cid) => {
+        selectedCollectionId = cid;
+        selectedGameId = null;
+      }}
+      onCreateCollection={async (name) => {
+        await api.createCollection(name);
+        await refreshAll();
+      }}
+      onDeleteCollection={async (cid) => {
+        await api.deleteCollection(cid);
+        if (selectedCollectionId === cid) selectedCollectionId = null;
+        await refreshAll();
+      }}
+      onSyncSteam={handleSyncSteam}
+    />
+
+    <main class="flex-1 h-full overflow-hidden relative">
+      {#if activeSection === "library"}
+        {#if selectedGame}
+          <GameDetailView
+            game={selectedGame}
+            {collections}
+            {prismInstances}
+            isRunning={runningGameIds.has(selectedGame.id)}
+            lang={settings.language}
+            onBack={() => (selectedGameId = null)}
+            onLaunch={(gid, tid) => handleLaunchGame(gid, tid, false)}
+            onDebugLaunch={(gid, tid) => handleLaunchGame(gid, tid, true)}
+            onPanicKill={handlePanicKill}
+            onOpenLogs={(gid) => api.openLogWindow(gid).catch((e) => showToast(String(e)))}
+            onLaunchPrism={async (id) => {
+              try {
+                await api.launchPrismInstance(id);
+                await refreshAll();
+              } catch (e) {
+                showToast(String(e));
+              }
+            }}
+            onOpenPrismSettings={async (id) => {
+              try {
+                await api.openPrismSettings(id);
+              } catch (e) {
+                showToast(String(e));
+              }
+            }}
+            onGoToSettings={() => {
+              selectedGameId = null;
+              activeSection = "settings";
+            }}
+            onRefresh={refreshAll}
+            onOpenArtModal={(g) => (artModalGame = g)}
+            onNotify={showToast}
+          />
+        {:else}
+          <LibraryView
+            {games}
+            {collections}
+            {selectedCollectionId}
+            {runningGameIds}
+            lang={settings.language}
+            onOpenGame={(g) => (selectedGameId = g.id)}
+            onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
+            onOpenAddModal={() => (showAddModal = true)}
+            onSyncSteam={handleSyncSteam}
+          />
+        {/if}
+      {:else if activeSection === "stats"}
+        <StatsView
+          {games}
+          {prismInstances}
+          lang={settings.language}
+          onOpenGame={(gid) => {
+            selectedGameId = gid;
+            activeSection = "library";
+          }}
+        />
+      {:else if activeSection === "downloads"}
+        <DownloadsView
+          {settings}
+          lang={settings.language}
+          onNotify={showToast}
+          onOpenAddWithPrefill={(title, exePath) => {
+            addPrefillTitle = title;
+            addPrefillExe = exePath;
+            showAddModal = true;
+          }}
+        />
+      {:else if activeSection === "tools"}
+        <ToolsView lang={settings.language} onNotify={showToast} />
+      {:else}
+        <SettingsView
+          {settings}
+          {palette}
+          onSave={handleSaveSettings}
+          onPreviewOpacity={(op) => applyInirPalette(palette, op)}
+        />
+      {/if}
+
+      {#if toast}
+        <div
+          class="fixed bottom-6 right-6 z-50 glass-panel-strong px-4 py-3 rounded-2xl text-xs font-medium shadow-2xl border border-[var(--accent)]/40 max-w-md"
+        >
+          {toast}
+        </div>
+      {/if}
+    </main>
+  </div>
+
+  {#if showAddModal}
+    <AddGameModal
+      lang={settings.language}
+      initialTitle={addPrefillTitle}
+      initialExePath={addPrefillExe}
+      onClose={() => {
+        showAddModal = false;
+        addPrefillTitle = "";
+        addPrefillExe = "";
+      }}
+      onSubmit={handleAddLocal}
+    />
+  {/if}
+
+  {#if artModalGame}
+    <ArtModal
+      game={artModalGame}
+      lang={settings.language}
+      onClose={() => (artModalGame = null)}
+      onUpdated={refreshAll}
+    />
+  {/if}
+{/if}

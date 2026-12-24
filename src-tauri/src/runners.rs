@@ -1,0 +1,810 @@
+use crate::achievements;
+use crate::backups;
+use crate::db::Database;
+use crate::discord_rpc::DiscordRpc;
+use crate::downloads::DownloadManager;
+use crate::models::{Game, GameLaunchTarget, GameLogLine, GameStateEvent};
+use std::collections::HashMap;
+use std::io::{BufRead, BufReader};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+
+const MAX_LOG_LINES_PER_GAME: usize = 3000;
+
+#[derive(Debug, Clone)]
+pub struct LastRunMeta {
+    pub game_title: String,
+    pub runner_type: String,
+    pub proton_version: Option<String>,
+    pub exe_path: Option<String>,
+    pub wine_prefix: Option<String>,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub use_gamemode: bool,
+    pub debug_mode: bool,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub exit_code: Option<i32>,
+}
+
+#[derive(Default)]
+pub struct RunningTracker {
+    pub active_pids: Mutex<HashMap<String, u32>>,
+    pub logs: Mutex<HashMap<String, Vec<GameLogLine>>>,
+    pub last_runs: Mutex<HashMap<String, LastRunMeta>>,
+}
+
+impl RunningTracker {
+    pub fn clear_logs(&self, game_id: &str) {
+        if let Ok(mut map) = self.logs.lock() {
+            map.insert(game_id.to_string(), Vec::new());
+        }
+    }
+
+    pub fn push_log(&self, app: &AppHandle, entry: GameLogLine) {
+        if let Ok(mut map) = self.logs.lock() {
+            let buf = map.entry(entry.game_id.clone()).or_default();
+            buf.push(entry.clone());
+            if buf.len() > MAX_LOG_LINES_PER_GAME {
+                let overflow = buf.len() - MAX_LOG_LINES_PER_GAME;
+                buf.drain(0..overflow);
+            }
+        }
+        let _ = app.emit("game:log", entry);
+    }
+
+    pub fn get_logs(&self, game_id: &str) -> Vec<GameLogLine> {
+        self.logs
+            .lock()
+            .ok()
+            .and_then(|m| m.get(game_id).cloned())
+            .unwrap_or_default()
+    }
+}
+
+pub fn classify_log_level(line: &str, stream: &str) -> String {
+    let lower = line.to_ascii_lowercase();
+    if lower.contains("err:")
+        || lower.contains("vk_error")
+        || lower.contains("error:")
+        || lower.contains("fatal")
+        || lower.contains("segfault")
+        || lower.contains("unhandled exception")
+        || lower.contains("import_dll")
+        || lower.contains("crash")
+        || lower.contains("failed to initialize")
+        || lower.contains("panic")
+    {
+        return "error".to_string();
+    }
+    if lower.contains("fixme:") || lower.contains("warn:") || lower.contains("warning:") {
+        return "warn".to_string();
+    }
+    if stream == "stderr" && lower.contains("error") {
+        return "error".to_string();
+    }
+    "info".to_string()
+}
+
+pub fn open_log_window(app: &AppHandle, game_id: &str, game_title: &str) -> Result<(), String> {
+    let safe_id: String = game_id
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let label = format!("logs-{safe_id}");
+
+    if let Some(existing) = app.get_webview_window(&label) {
+        let _ = existing.show();
+        let _ = existing.unminimize();
+        let _ = existing.set_focus();
+        return Ok(());
+    }
+
+    let encoded_title = url_encode(game_title);
+    let url = format!("index.html?window=logs&gameId={game_id}&title={encoded_title}");
+    WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
+        .title(format!("Logs — {game_title}"))
+        .inner_size(980.0, 620.0)
+        .min_inner_size(640.0, 420.0)
+        .decorations(false)
+        .transparent(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| format!("Не удалось открыть окно логов: {e}"))?;
+    Ok(())
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.as_bytes() {
+        match *b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(*b as char);
+            }
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+pub fn shader_cache_dirs(game_id: &str) -> (PathBuf, PathBuf) {
+    let base = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher")
+        .join("shaders")
+        .join(game_id);
+    (base.join("dxvk"), base.join("vkd3d"))
+}
+
+pub fn launch_game_target(
+    app: AppHandle,
+    db: Arc<Database>,
+    tracker: Arc<RunningTracker>,
+    discord: Arc<DiscordRpc>,
+    downloads: Arc<DownloadManager>,
+    game: &Game,
+    target: &GameLaunchTarget,
+    debug_mode: bool,
+) -> Result<u32, String> {
+    let settings = db.get_settings().unwrap_or_default();
+    let game_id = game.id.clone();
+    let game_title = game.title.clone();
+    let target_id = target.id.clone();
+    db.mark_game_launched(&game_id)?;
+
+    if settings.auto_pause_downloads_in_game {
+        downloads.pause_all_for_game_blocking();
+    }
+
+    if settings.discord_rpc_enabled {
+        let d_clone = discord.clone();
+        let t_clone = game_title.clone();
+        let detail = format!("nopoxLauncher ({})", target.runner_type);
+        std::thread::spawn(move || d_clone.set_playing(&t_clone, &detail));
+    }
+
+    tracker.clear_logs(&game_id);
+    let started_now = chrono::Utc::now().timestamp();
+    if let Ok(mut map) = tracker.last_runs.lock() {
+        map.insert(
+            game_id.clone(),
+            LastRunMeta {
+                game_title: game_title.clone(),
+                runner_type: target.runner_type.clone(),
+                proton_version: target.proton_version.clone(),
+                exe_path: target.exe_path.clone(),
+                wine_prefix: target.wine_prefix.clone(),
+                env_vars: target.env_vars.clone(),
+                dll_overrides: target.dll_overrides.clone(),
+                use_gamemode: target.use_gamemode,
+                debug_mode,
+                started_at: started_now,
+                ended_at: None,
+                exit_code: None,
+            },
+        );
+    }
+
+    if debug_mode {
+        let _ = open_log_window(&app, &game_id, &game_title);
+    }
+
+    tracker.push_log(
+        &app,
+        GameLogLine {
+            game_id: game_id.clone(),
+            stream: "system".to_string(),
+            level: "info".to_string(),
+            line: format!(
+                "=== Launching '{}' via {} (debug={}, gamemode={}) ===",
+                game_title, target.runner_type, debug_mode, target.use_gamemode
+            ),
+            ts: started_now,
+        },
+    );
+
+    match target.runner_type.as_str() {
+        "steam" => {
+            let app_id = game
+                .steam_app_id
+                .as_deref()
+                .ok_or_else(|| "Steam AppID отсутствует".to_string())?;
+            let child = Command::new("steam")
+                .args(["-applaunch", app_id])
+                .spawn()
+                .map_err(|e| format!("Не удалось запустить Steam: {e}"))?;
+            let pid = child.id();
+
+            let _ = app.emit(
+                "game:state",
+                GameStateEvent {
+                    game_id: game_id.clone(),
+                    target_id: Some(target_id.clone()),
+                    state: "running".to_string(),
+                    pid: Some(pid),
+                    exit_code: None,
+                },
+            );
+
+            let install_dir = target.install_dir.clone();
+            let app_c = app.clone();
+            let db_c = db.clone();
+            let tracker_c = tracker.clone();
+            let discord_c = discord.clone();
+            let downloads_c = downloads.clone();
+            let game_c = game.clone();
+            let settings_c = settings.clone();
+            std::thread::spawn(move || {
+                let started = chrono::Utc::now().timestamp();
+                if let Some(dir) = install_dir {
+                    track_steam_process_loop(&dir);
+                    let ended = chrono::Utc::now().timestamp();
+                    if ended - started >= 3 {
+                        let _ = db_c.record_play_session(
+                            &game_id,
+                            Some(&target_id),
+                            started,
+                            ended,
+                            Some(0),
+                        );
+                        if settings_c.auto_backup_saves {
+                            let _ = backups::backup_game_saves(&game_c, settings_c.save_backup_keep_count);
+                        }
+                    }
+                    if let Ok(mut map) = tracker_c.last_runs.lock() {
+                        if let Some(m) = map.get_mut(&game_id) {
+                            m.ended_at = Some(ended);
+                            m.exit_code = Some(0);
+                        }
+                    }
+                }
+                discord_c.clear();
+                if tracker_c.active_pids.lock().map(|m| m.is_empty()).unwrap_or(true) {
+                    downloads_c.resume_all_after_game_blocking();
+                }
+                let _ = app_c.emit(
+                    "game:state",
+                    GameStateEvent {
+                        game_id,
+                        target_id: Some(target_id),
+                        state: "stopped".to_string(),
+                        pid: None,
+                        exit_code: Some(0),
+                    },
+                );
+            });
+            Ok(pid)
+        }
+        "umu" | "native" => {
+            let exe = target
+                .exe_path
+                .as_deref()
+                .ok_or_else(|| "Не указан путь к исполняемому файлу".to_string())?;
+
+            let mut cmd = if target.use_gamemode && has_binary("gamemoderun") {
+                let mut c = Command::new("gamemoderun");
+                if target.runner_type == "umu" {
+                    c.arg("umu-run").arg(exe);
+                } else {
+                    c.arg(exe);
+                }
+                c
+            } else if target.runner_type == "umu" {
+                let mut c = Command::new("umu-run");
+                c.arg(exe);
+                c
+            } else {
+                Command::new(exe)
+            };
+
+            if let Some(dir) = target
+                .install_dir
+                .as_deref()
+                .or_else(|| Path::new(exe).parent().and_then(|p| p.to_str()))
+            {
+                cmd.current_dir(dir);
+            }
+
+            if target.runner_type == "umu" {
+                if let Some(ref prefix) = target.wine_prefix {
+                    let _ = std::fs::create_dir_all(prefix);
+                    cmd.env("WINEPREFIX", prefix);
+                }
+                if let Some(ref proton) = target.proton_version {
+                    if !proton.trim().is_empty() {
+                        cmd.env("PROTONPATH", proton);
+                    }
+                }
+                if let Some(ref app_id) = game.steam_app_id {
+                    cmd.env("GAMEID", format!("umu-{app_id}"));
+                }
+                if !target.dll_overrides.is_empty() {
+                    let overrides: Vec<String> = target
+                        .dll_overrides
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect();
+                    let ov_str = overrides.join(";");
+                    tracker.push_log(
+                        &app,
+                        GameLogLine {
+                            game_id: game_id.clone(),
+                            stream: "system".to_string(),
+                            level: "info".to_string(),
+                            line: format!("WINEDLLOVERRIDES={ov_str}"),
+                            ts: started_now,
+                        },
+                    );
+                    cmd.env("WINEDLLOVERRIDES", ov_str);
+                }
+
+                // Per-game managed shader cache
+                let (dxvk_dir, vkd3d_dir) = shader_cache_dirs(&game_id);
+                let _ = std::fs::create_dir_all(&dxvk_dir);
+                let _ = std::fs::create_dir_all(&vkd3d_dir);
+                cmd.env("DXVK_STATE_CACHE_PATH", &dxvk_dir);
+                cmd.env("VKD3D_SHADER_CACHE_PATH", &vkd3d_dir);
+
+                if debug_mode {
+                    let log_dir = dirs::cache_dir()
+                        .unwrap_or_else(|| PathBuf::from("."))
+                        .join("nopox-launcher")
+                        .join("logs");
+                    let _ = std::fs::create_dir_all(&log_dir);
+                    cmd.env("PROTON_LOG", "1");
+                    cmd.env("PROTON_LOG_DIR", &log_dir);
+                    cmd.env("DXVK_LOG_LEVEL", "info");
+                }
+            }
+
+            for (k, v) in &target.env_vars {
+                cmd.env(k, v);
+            }
+
+            cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+
+            let mut child = cmd
+                .spawn()
+                .map_err(|e| format!("Ошибка запуска ({}): {e}", target.runner_type))?;
+            let pid = child.id();
+            if let Ok(mut map) = tracker.active_pids.lock() {
+                map.insert(game_id.clone(), pid);
+            }
+
+            // Stream stdout
+            if let Some(stdout) = child.stdout.take() {
+                let app_s = app.clone();
+                let tracker_s = tracker.clone();
+                let gid_s = game_id.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let level = classify_log_level(&line, "stdout");
+                        tracker_s.push_log(
+                            &app_s,
+                            GameLogLine {
+                                game_id: gid_s.clone(),
+                                stream: "stdout".to_string(),
+                                level,
+                                line,
+                                ts: chrono::Utc::now().timestamp(),
+                            },
+                        );
+                    }
+                });
+            }
+
+            // Stream stderr
+            if let Some(stderr) = child.stderr.take() {
+                let app_s = app.clone();
+                let tracker_s = tracker.clone();
+                let gid_s = game_id.clone();
+                std::thread::spawn(move || {
+                    let reader = BufReader::new(stderr);
+                    for line in reader.lines().map_while(Result::ok) {
+                        let level = classify_log_level(&line, "stderr");
+                        tracker_s.push_log(
+                            &app_s,
+                            GameLogLine {
+                                game_id: gid_s.clone(),
+                                stream: "stderr".to_string(),
+                                level,
+                                line,
+                                ts: chrono::Utc::now().timestamp(),
+                            },
+                        );
+                    }
+                });
+            }
+
+            let _ = app.emit(
+                "game:state",
+                GameStateEvent {
+                    game_id: game_id.clone(),
+                    target_id: Some(target_id.clone()),
+                    state: "running".to_string(),
+                    pid: Some(pid),
+                    exit_code: None,
+                },
+            );
+
+            let stop_watcher = Arc::new(AtomicBool::new(false));
+            if target.runner_type == "umu" {
+                achievements::spawn_live_ach_watcher(
+                    app.clone(),
+                    db.clone(),
+                    settings.clone(),
+                    game.clone(),
+                    target.clone(),
+                    stop_watcher.clone(),
+                );
+            }
+
+            let app_c = app.clone();
+            let db_c = db.clone();
+            let tracker_c = tracker.clone();
+            let discord_c = discord.clone();
+            let downloads_c = downloads.clone();
+            let game_c = game.clone();
+            let settings_c = settings.clone();
+            std::thread::spawn(move || {
+                let started = chrono::Utc::now().timestamp();
+                let exit_code = child.wait().ok().and_then(|s| s.code());
+                let ended = chrono::Utc::now().timestamp();
+                let duration = (ended - started).max(0);
+                stop_watcher.store(true, Ordering::Relaxed);
+                discord_c.clear();
+
+                let no_more_running = if let Ok(mut map) = tracker_c.active_pids.lock() {
+                    map.remove(&game_id);
+                    map.is_empty()
+                } else {
+                    true
+                };
+                if no_more_running {
+                    downloads_c.resume_all_after_game_blocking();
+                }
+                if let Ok(mut map) = tracker_c.last_runs.lock() {
+                    if let Some(m) = map.get_mut(&game_id) {
+                        m.ended_at = Some(ended);
+                        m.exit_code = exit_code;
+                    }
+                }
+
+                let quick_crash = duration < 15 && exit_code.map(|c| c != 0).unwrap_or(false);
+                tracker_c.push_log(
+                    &app_c,
+                    GameLogLine {
+                        game_id: game_id.clone(),
+                        stream: "system".to_string(),
+                        level: if quick_crash { "error" } else { "info" }.to_string(),
+                        line: format!(
+                            "=== Process exited after {}s (exit_code={:?}) ===",
+                            duration, exit_code
+                        ),
+                        ts: ended,
+                    },
+                );
+
+                let _ = db_c.record_play_session(
+                    &game_id,
+                    Some(&target_id),
+                    started,
+                    ended,
+                    exit_code,
+                );
+
+                if !quick_crash && duration >= 10 && settings_c.auto_backup_saves {
+                    let _ = backups::backup_game_saves(&game_c, settings_c.save_backup_keep_count);
+                }
+
+                if quick_crash {
+                    let _ = open_log_window(&app_c, &game_id, &game_title);
+                }
+
+                let _ = app_c.emit(
+                    "game:state",
+                    GameStateEvent {
+                        game_id,
+                        target_id: Some(target_id),
+                        state: if quick_crash { "crashed" } else { "stopped" }.to_string(),
+                        pid: None,
+                        exit_code,
+                    },
+                );
+            });
+
+            Ok(pid)
+        }
+        "prism" => {
+            let settings = db.get_settings()?;
+            let instances = crate::importers::prism::list_prism_instances(&settings);
+            let first = instances
+                .first()
+                .ok_or_else(|| "Сборки PrismLauncher не найдены — настрой путь в Настройках".to_string())?;
+            let pid = crate::importers::prism::launch_prism_instance(&settings, &first.id)?;
+            Ok(pid)
+        }
+        other => Err(format!("Неизвестный тип раннера: {other}")),
+    }
+}
+
+/// Panic Kill: aggressively terminates the game process tree, matching install_dir processes,
+/// and invokes `wineserver -k` for the game's Wine prefix.
+pub fn panic_kill_game(
+    app: &AppHandle,
+    db: &Database,
+    tracker: &RunningTracker,
+    game_id: &str,
+) -> Result<usize, String> {
+    use sysinfo::{Pid, ProcessesToUpdate, Signal, System};
+
+    let game = db
+        .get_game(game_id)?
+        .ok_or_else(|| "Игра не найдена".to_string())?;
+
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut killed = 0usize;
+
+    // 1. Kill tracked root PID and all descendants
+    if let Some(root_pid) = tracker
+        .active_pids
+        .lock()
+        .ok()
+        .and_then(|mut m| m.remove(game_id))
+    {
+        let mut to_kill = vec![Pid::from_u32(root_pid)];
+        let mut idx = 0;
+        while idx < to_kill.len() {
+            let parent = to_kill[idx];
+            for (pid, proc) in sys.processes() {
+                if proc.parent() == Some(parent) && !to_kill.contains(pid) {
+                    to_kill.push(*pid);
+                }
+            }
+            idx += 1;
+        }
+        for pid in to_kill.into_iter().rev() {
+            if let Some(proc) = sys.process(pid) {
+                if proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill() {
+                    killed += 1;
+                }
+            }
+        }
+    }
+
+    // 2. Kill any lingering processes from install_dir or referencing wine_prefix
+    for target in &game.targets {
+        if let Some(ref dir) = target.install_dir {
+            let needle = dir.to_lowercase();
+            for proc in sys.processes().values() {
+                let hit_exe = proc
+                    .exe()
+                    .map(|p| p.to_string_lossy().to_lowercase().contains(&needle))
+                    .unwrap_or(false);
+                let hit_cmd = proc
+                    .cmd()
+                    .iter()
+                    .any(|a| a.to_string_lossy().to_lowercase().contains(&needle));
+                if (hit_exe || hit_cmd)
+                    && (proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill())
+                {
+                    killed += 1;
+                }
+            }
+        }
+
+        // 3. Kill wineserver for prefix
+        if let Some(ref prefix) = target.wine_prefix {
+            let _ = crate::prefix_tools::kill_wineserver(prefix, target.proton_version.as_deref());
+        }
+    }
+
+    tracker.push_log(
+        app,
+        GameLogLine {
+            game_id: game_id.to_string(),
+            stream: "system".to_string(),
+            level: "warn".to_string(),
+            line: format!("=== PANIC KILL executed (killed {killed} processes + wineserver -k) ==="),
+            ts: chrono::Utc::now().timestamp(),
+        },
+    );
+
+    let _ = app.emit(
+        "game:state",
+        GameStateEvent {
+            game_id: game_id.to_string(),
+            target_id: None,
+            state: "stopped".to_string(),
+            pid: None,
+            exit_code: Some(-9),
+        },
+    );
+
+    Ok(killed)
+}
+
+pub fn build_ai_debug_prompt(tracker: &RunningTracker, game_id: &str, lang: &str) -> String {
+    let logs = tracker.get_logs(game_id);
+    let meta = tracker
+        .last_runs
+        .lock()
+        .ok()
+        .and_then(|m| m.get(game_id).cloned());
+
+    let os_pretty = std::fs::read_to_string("/etc/os-release")
+        .ok()
+        .and_then(|c| {
+            c.lines()
+                .find(|l| l.starts_with("PRETTY_NAME="))
+                .map(|l| l.trim_start_matches("PRETTY_NAME=").trim_matches('"').to_string())
+        })
+        .unwrap_or_else(|| "Linux".to_string());
+
+    let kernel = Command::new("uname")
+        .arg("-r")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
+
+    let gpu = Command::new("lspci")
+        .output()
+        .ok()
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .filter(|l| l.contains("VGA") || l.contains("3D controller"))
+                .collect::<Vec<_>>()
+                .join(" | ")
+        })
+        .unwrap_or_default();
+
+    let errors: Vec<&str> = logs
+        .iter()
+        .filter(|l| l.level == "error")
+        .map(|l| l.line.as_str())
+        .rev()
+        .take(35)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect();
+
+    let tail: Vec<String> = logs
+        .iter()
+        .rev()
+        .take(140)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .map(|l| format!("[{}] {}", l.stream, l.line))
+        .collect();
+
+    let header = if lang == "en" {
+        "Help me diagnose why this game crashed or misbehaved on Linux (Wayland / niri). Give concrete fixes (winetricks verbs, WINEDLLOVERRIDES, env vars, or Proton version)."
+    } else {
+        "Помоги диагностировать, почему эта игра крашнулась или не запускается на Linux (Wayland / niri). Подскажи конкретные шаги исправления (winetricks, WINEDLLOVERRIDES, переменные окружения или версию Proton)."
+    };
+
+    let mut out = String::new();
+    out.push_str(header);
+    out.push_str("\n\n### System\n");
+    out.push_str(&format!("- OS: {os_pretty}\n"));
+    if !kernel.is_empty() {
+        out.push_str(&format!("- Kernel: {kernel}\n"));
+    }
+    if !gpu.is_empty() {
+        out.push_str(&format!("- GPU: {gpu}\n"));
+    }
+    if let Ok(de) = std::env::var("XDG_CURRENT_DESKTOP") {
+        out.push_str(&format!("- Compositor/DE: {de}\n"));
+    }
+
+    if let Some(m) = meta {
+        out.push_str("\n### Launch Config\n");
+        out.push_str(&format!("- Game: {}\n", m.game_title));
+        out.push_str(&format!("- Runner: {}\n", m.runner_type));
+        if let Some(p) = m.proton_version {
+            out.push_str(&format!("- Proton: {p}\n"));
+        }
+        if let Some(e) = m.exe_path {
+            out.push_str(&format!("- Executable: `{e}`\n"));
+        }
+        if let Some(pfx) = m.wine_prefix {
+            out.push_str(&format!("- WINEPREFIX: `{pfx}`\n"));
+        }
+        out.push_str(&format!("- GameMode: {}\n", m.use_gamemode));
+        out.push_str(&format!("- Debug mode (PROTON_LOG): {}\n", m.debug_mode));
+        if !m.dll_overrides.is_empty() {
+            let ov: Vec<String> = m
+                .dll_overrides
+                .iter()
+                .map(|(k, v)| format!("{k}={v}"))
+                .collect();
+            out.push_str(&format!("- WINEDLLOVERRIDES: `{}`\n", ov.join(";")));
+        }
+        if !m.env_vars.is_empty() {
+            let envs: Vec<String> = m.env_vars.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            out.push_str(&format!("- Env vars: `{}`\n", envs.join(" ")));
+        }
+        if let Some(code) = m.exit_code {
+            out.push_str(&format!("- Exit code: {code}\n"));
+        }
+        if let Some(end) = m.ended_at {
+            out.push_str(&format!("- Run duration: {}s\n", (end - m.started_at).max(0)));
+        }
+    }
+
+    if !errors.is_empty() {
+        out.push_str("\n### Highlighted Errors\n```text\n");
+        for e in errors {
+            out.push_str(e);
+            out.push('\n');
+        }
+        out.push_str("```\n");
+    }
+
+    out.push_str("\n### Last Log Output\n```text\n");
+    for line in tail {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str("```\n");
+    out
+}
+
+fn has_binary(name: &str) -> bool {
+    Command::new("which")
+        .arg(name)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn track_steam_process_loop(install_dir: &str) {
+    use sysinfo::{ProcessesToUpdate, System};
+    let needle = install_dir.to_lowercase();
+    let mut sys = System::new();
+    let mut detected = false;
+
+    for _ in 0..30 {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        if is_dir_running(&sys, &needle) {
+            detected = true;
+            break;
+        }
+    }
+    if !detected {
+        return;
+    }
+    loop {
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        sys.refresh_processes(ProcessesToUpdate::All, true);
+        if !is_dir_running(&sys, &needle) {
+            break;
+        }
+    }
+}
+
+fn is_dir_running(sys: &sysinfo::System, needle_lower: &str) -> bool {
+    for proc in sys.processes().values() {
+        if let Some(exe) = proc.exe() {
+            if exe.to_string_lossy().to_lowercase().contains(needle_lower) {
+                return true;
+            }
+        }
+        for arg in proc.cmd() {
+            if arg.to_string_lossy().to_lowercase().contains(needle_lower) {
+                return true;
+            }
+        }
+    }
+    false
+}
