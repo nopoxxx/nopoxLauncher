@@ -8,5 +8,5 @@ Icon=nopox-launcher
 Terminal=false
 Categories=Game;
 Keywords=game;launcher;steam;proton;wine;prism;minecraft;lutris;
-StartupNotify=true
+StartupNotify=false
 StartupWMClass=nopox-launcher

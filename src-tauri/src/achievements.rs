@@ -1,6 +1,6 @@
 use crate::db::Database;
 use crate::models::{AchievementItem, AchievementUnlockedEvent, AppSettings, Game, GameLaunchTarget};
-use notify::{Event, RecursiveMode, Watcher};
+use notify::{Event, EventKind, RecursiveMode, Watcher};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -529,26 +529,30 @@ pub fn spawn_live_ach_watcher(
         let target_c = target.clone();
 
         let watcher_res = notify::recommended_watcher(move |res: Result<Event, notify::Error>| {
-            if let Ok(event) = res {
-                let relevant = event.paths.iter().any(|p| {
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .map(|n| {
-                            let l = n.to_ascii_lowercase();
-                            l.contains("achiev") || l == "stats.json"
-                        })
-                        .unwrap_or(false)
-                });
-                if relevant {
-                    scan_local_target_achievements(
-                        &app_c,
-                        &db_c,
-                        &settings_c,
-                        &game_c,
-                        &target_c,
-                        true,
-                    );
-                }
+            let Ok(event) = res else {
+                return;
+            };
+            if !matches!(event.kind, EventKind::Modify(_) | EventKind::Create(_)) {
+                return;
+            }
+            let relevant = event.paths.iter().any(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| {
+                        let l = n.to_ascii_lowercase();
+                        l.contains("achiev") || l == "stats.json"
+                    })
+                    .unwrap_or(false)
+            });
+            if relevant {
+                scan_local_target_achievements(
+                    &app_c,
+                    &db_c,
+                    &settings_c,
+                    &game_c,
+                    &target_c,
+                    true,
+                );
             }
         });
 

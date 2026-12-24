@@ -156,7 +156,6 @@
 <div class="h-full flex flex-col overflow-hidden">
   <header
     class="px-8 pt-6 pb-5 border-b border-white/10 flex flex-wrap items-center justify-between gap-4"
-    data-tauri-drag-region
   >
     <div class="flex items-center gap-2.5">
       <BarChart3 class="w-6 h-6 text-[var(--accent)]" />

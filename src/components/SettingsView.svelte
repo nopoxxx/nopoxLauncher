@@ -152,7 +152,7 @@
 
 <div class="h-full overflow-y-auto px-8 py-6">
   <div class="max-w-3xl mx-auto flex flex-col gap-6 pb-10">
-    <div class="flex items-center justify-between" data-tauri-drag-region>
+    <div class="flex items-center justify-between">
       <h1 class="text-2xl font-bold">{t(draft.language, "settingsTitle")}</h1>
       <button
         type="button"

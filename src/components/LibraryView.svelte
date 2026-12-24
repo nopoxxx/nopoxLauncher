@@ -271,7 +271,6 @@
   <!-- Spacious GOG-style top bar (draggable for niri/Wayland) -->
   <header
     class="px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4 border-b border-white/10"
-    data-tauri-drag-region
   >
     <div class="flex items-center gap-3 flex-1 min-w-[260px] max-w-xl">
       <div class="relative flex-1">

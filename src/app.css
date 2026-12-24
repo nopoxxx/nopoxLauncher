@@ -56,35 +56,29 @@ body,
       transparent 55%
     ),
     rgba(var(--rgb-surface-dim), var(--glass-opacity));
-  backdrop-filter: blur(26px) saturate(140%);
-  -webkit-backdrop-filter: blur(26px) saturate(140%);
-  transition: background 450ms ease, border-color 300ms ease;
 }
 
 .glass-sidebar {
-  background: rgba(var(--rgb-surface-low), calc(var(--glass-opacity) * 0.78));
+  background: rgba(var(--rgb-surface-low), calc(var(--glass-opacity) * 0.84));
   border-right: 1px solid var(--border-subtle);
-  backdrop-filter: blur(20px);
 }
 
 .glass-panel {
-  background: rgba(var(--rgb-surface-container), 0.62);
+  background: rgba(var(--rgb-surface-container), 0.72);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(18px);
-  transition: border-color 220ms ease, background 220ms ease, transform 220ms ease;
+  transition: border-color 180ms ease, background 180ms ease;
 }
 
 .glass-panel-strong {
-  background: rgba(var(--rgb-surface-high), 0.88);
+  background: rgba(var(--rgb-surface-high), 0.94);
   border: 1px solid var(--border-strong);
-  backdrop-filter: blur(24px);
+  backdrop-filter: blur(12px);
 }
 
 .glass-pill {
-  background: rgba(var(--rgb-surface-highest), 0.56);
+  background: rgba(var(--rgb-surface-highest), 0.62);
   border: 1px solid var(--border-subtle);
-  backdrop-filter: blur(12px);
-  transition: all 180ms ease;
+  transition: background 150ms ease, border-color 150ms ease;
 }
 
 .glass-pill:hover {

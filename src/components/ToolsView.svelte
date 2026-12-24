@@ -206,7 +206,6 @@
   <!-- Header + Tool Switcher -->
   <header
     class="px-8 pt-6 pb-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4"
-    data-tauri-drag-region
   >
     <div class="flex items-center gap-2.5">
       <Wrench class="w-6 h-6 text-[var(--accent)]" />

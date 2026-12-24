@@ -380,7 +380,7 @@
     ></div>
 
     <!-- Top bar inside hero -->
-    <div class="absolute top-5 left-8 right-8 flex items-center justify-between" data-tauri-drag-region>
+    <div class="absolute top-5 left-8 right-8 flex items-center justify-between">
       <button
         type="button"
         class="glass-pill px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer"

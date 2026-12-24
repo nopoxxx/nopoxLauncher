@@ -116,7 +116,7 @@ pub struct PrismInstance {
     pub disk_size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct InirPalette {
     pub source: String, // "inir" | "default"
