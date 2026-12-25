@@ -107,7 +107,6 @@ impl AddGameForm {
 
 #[derive(Debug, Clone)]
 pub struct GameConfigForm {
-    pub game_id: String,
     pub game_title: String,
     pub target_id: String,
     pub runner_type: String,
@@ -123,6 +122,8 @@ pub struct GameConfigForm {
     pub gamescope_w: u32,
     pub gamescope_h: u32,
     pub gamescope_fps: u32,
+    pub gamescope_fsr: bool,
+    pub gamescope_hdr: bool,
     pub custom_ach_path: Option<String>,
     pub focused_field: usize, // 0=label, 1=exe_path, 2=wine_prefix, 3=env_vars, 4=dll_overrides
 }
@@ -142,7 +143,6 @@ impl GameConfigForm {
             .collect();
         dll_pairs.sort();
         Self {
-            game_id: game.id.clone(),
             game_title: game.title.clone(),
             target_id: t.id.clone(),
             runner_type: t.runner_type.clone(),
@@ -158,6 +158,8 @@ impl GameConfigForm {
             gamescope_w: t.gamescope.out_width.unwrap_or(1920),
             gamescope_h: t.gamescope.out_height.unwrap_or(1080),
             gamescope_fps: t.gamescope.fps_limit.unwrap_or(0),
+            gamescope_fsr: t.gamescope.fsr,
+            gamescope_hdr: t.gamescope.hdr,
             custom_ach_path: t.custom_ach_path.clone(),
             focused_field: 3,
         }
@@ -191,13 +193,21 @@ impl GameConfigForm {
                 } else {
                     None
                 },
-                hdr: false,
-                fsr: false,
+                hdr: self.gamescope_hdr,
+                fsr: self.gamescope_fsr,
                 ..Default::default()
             },
             custom_ach_path: self.custom_ach_path.clone(),
         }
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct RouletteState {
+    pub strip: Vec<Game>,
+    pub winner_index: usize,
+    pub started_at: std::time::Instant,
+    pub duration_secs: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -212,6 +222,12 @@ pub enum ActiveModal {
         id: String,
         name: String,
     },
+    AddGamesToCollection {
+        col_id: String,
+        col_name: String,
+        query: String,
+    },
+    Roulette(RouletteState),
 }
 
 fn opt_trimmed(s: &str) -> Option<String> {

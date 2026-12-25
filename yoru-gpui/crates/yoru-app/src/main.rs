@@ -11,7 +11,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 use mascot::{render_math_cat, CatAnimState};
-use modals::{ActiveModal, AddGameForm, GameConfigForm, SmartFilter};
+use modals::{ActiveModal, AddGameForm, GameConfigForm, RouletteState, SmartFilter};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -53,23 +53,6 @@ enum SortMode {
     Size,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum CardScale {
-    S,
-    M,
-    L,
-}
-
-impl CardScale {
-    fn dims(self) -> (f32, f32) {
-        match self {
-            CardScale::S => (152.0, 228.0),
-            CardScale::M => (186.0, 279.0),
-            CardScale::L => (224.0, 336.0),
-        }
-    }
-}
-
 struct YoruApp {
     db: Arc<Database>,
     tracker: Arc<RunningTracker>,
@@ -97,7 +80,7 @@ struct YoruApp {
     installed_only: bool,
     show_hidden: bool,
     sort_mode: SortMode,
-    card_scale: CardScale,
+    card_width: f32,
 
     // 240Hz Physical Spring Smooth Scroll
     scroll_handle: ScrollHandle,
@@ -127,10 +110,14 @@ struct YoruApp {
     // Card Right-Click Context Menu
     ctx_menu: Option<(String, f32, f32)>, // (game_id, x, y)
 
-    // Batch 1 Modals & Smart Filters
+    // Batch 1 Modals, Filters & Sort Dropdown
     installed_protons: Vec<InstalledProton>,
     active_modal: Option<ActiveModal>,
+    modal_opened_at: Option<Instant>,
     show_smart_filters: bool,
+    filters_anim_t: f32,
+    show_sort_menu: bool,
+    sort_anim_t: f32,
     smart_filter: SmartFilter,
 
     // Downloads Screen Data (aria2c + SQLite FTS5)
@@ -273,7 +260,7 @@ impl YoruApp {
             installed_only: true,
             show_hidden: false,
             sort_mode: SortMode::Recent,
-            card_scale: CardScale::M,
+            card_width: 186.0,
             scroll_handle: ScrollHandle::new(),
             scroll_target_y: 0.0,
             scroll_current_y: 0.0,
@@ -296,7 +283,11 @@ impl YoruApp {
             ctx_menu: None,
             installed_protons: list_installed_protons(),
             active_modal: None,
+            modal_opened_at: None,
             show_smart_filters: false,
+            filters_anim_t: 0.0,
+            show_sort_menu: false,
+            sort_anim_t: 0.0,
             smart_filter: SmartFilter::default(),
             aria2_status: None,
             dl_sources,
@@ -388,7 +379,20 @@ impl YoruApp {
         self.ambient_op_a += (self.ambient_target_a - self.ambient_op_a) * amb_alpha;
         self.ambient_op_b += (self.ambient_target_b - self.ambient_op_b) * amb_alpha;
 
-        // 5. Mathematical cat continuous morphing (pet_t, panic_t)
+        // 5. Filters & Sort dropdown smooth animations
+        let ui_alpha = 1.0 - (-dt * 12.0).exp();
+        let f_target = if self.show_smart_filters { 1.0 } else { 0.0 };
+        self.filters_anim_t += (f_target - self.filters_anim_t) * ui_alpha;
+        if (self.filters_anim_t - f_target).abs() < 0.002 {
+            self.filters_anim_t = f_target;
+        }
+        let s_target = if self.show_sort_menu { 1.0 } else { 0.0 };
+        self.sort_anim_t += (s_target - self.sort_anim_t) * ui_alpha;
+        if (self.sort_anim_t - s_target).abs() < 0.002 {
+            self.sort_anim_t = s_target;
+        }
+
+        // 6. Mathematical cat continuous morphing (pet_t, panic_t)
         let want_pet = self
             .pet_until
             .map(|u| now < u)
@@ -500,6 +504,13 @@ impl YoruApp {
         self.status_toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
     }
 
+    fn open_modal(&mut self, modal: ActiveModal) {
+        self.active_modal = Some(modal);
+        self.modal_opened_at = Some(Instant::now());
+        self.show_sort_menu = false;
+        self.ctx_menu = None;
+    }
+
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         // Modal keyboard handling takes priority
@@ -583,6 +594,21 @@ impl YoruApp {
                         }
                     }
                 }
+                ActiveModal::AddGamesToCollection { query, .. } => {
+                    if let Some(p) = paste_str {
+                        query.push_str(p.trim());
+                        cx.notify();
+                    } else if key == "backspace" {
+                        query.pop();
+                        cx.notify();
+                    } else if let Some(ref ch) = event.keystroke.key_char {
+                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                            query.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+                ActiveModal::Roulette(_) => {}
                 ActiveModal::ConfirmDeleteCollection { id, name } => {
                     if key == "enter" {
                         let cid = id.clone();
@@ -931,15 +957,25 @@ impl YoruApp {
             cx.notify();
             return;
         }
-        let nanos = std::time::SystemTime::now()
+        let mut seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.subsec_nanos() as usize)
-            .unwrap_or(0);
-        let picked = pool[nanos % pool.len()].clone();
-        self.open_game(&picked, cx);
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9);
+        let mut strip = Vec::with_capacity(34);
+        for _ in 0..34 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let idx = ((seed >> 33) as usize) % pool.len();
+            strip.push(pool[idx].clone());
+        }
+        let winner_index = 26;
+        self.open_modal(ActiveModal::Roulette(RouletteState {
+            strip,
+            winner_index,
+            started_at: Instant::now(),
+            duration_secs: 4.2,
+        }));
         self.pet_until = Some(Instant::now() + Duration::from_secs(4));
-        self.set_bubble(format!("Выпало: {}!", picked.title), 4);
-        self.toast(format!("Рулетка выбрала: {}", picked.title));
+        self.set_bubble("Крутим барабан!", 4);
         cx.notify();
     }
 
@@ -1326,7 +1362,7 @@ impl YoruApp {
                         .cursor_pointer()
                         .hover(|s| s.bg(t.primary_alpha(0.18)))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.active_modal = Some(ActiveModal::CreateCollection {
+                            this.open_modal(ActiveModal::CreateCollection {
                                 name: String::new(),
                                 from_smart_filter: false,
                             });
@@ -1396,7 +1432,7 @@ impl YoruApp {
                             .opacity(0.45)
                             .hover(|s| s.opacity(1.0).bg(t.error_alpha(0.2)))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_modal = Some(ActiveModal::ConfirmDeleteCollection {
+                                this.open_modal(ActiveModal::ConfirmDeleteCollection {
                                     id: cid_del.clone(),
                                     name: cname_del.clone(),
                                 });
@@ -1545,7 +1581,8 @@ impl YoruApp {
     fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let games = self.filtered_games();
-        let (cw, ch) = self.card_scale.dims();
+        let cw = self.card_width;
+        let ch = (cw * 1.5).round();
 
         let show_recent_row = self.search_query.trim().is_empty()
             && self.selected_collection_id.is_none()
@@ -1660,81 +1697,6 @@ impl YoruApp {
                     .gap_2()
                     .child(
                         div()
-                            .id("toggle-installed")
-                            .px_3()
-                            .py_2()
-                            .rounded_xl()
-                            .cursor_pointer()
-                            .text_xs()
-                            .bg(if self.installed_only {
-                                t.primary_alpha(0.22)
-                            } else {
-                                t.surface_container
-                            })
-                            .border_1()
-                            .border_color(if self.installed_only {
-                                t.primary_alpha(0.5)
-                            } else {
-                                t.border_subtle
-                            })
-                            .text_color(if self.installed_only {
-                                t.text_primary
-                            } else {
-                                t.text_secondary
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.installed_only = !this.installed_only;
-                                this.scroll_target_y = 0.0;
-                                cx.notify();
-                            }))
-                            .child("Только установленные"),
-                    )
-                    .child(
-                        div()
-                            .id("toggle-hidden")
-                            .px_3()
-                            .py_2()
-                            .rounded_xl()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_xs()
-                            .bg(if self.show_hidden {
-                                t.primary_alpha(0.22)
-                            } else {
-                                t.surface_container
-                            })
-                            .border_1()
-                            .border_color(if self.show_hidden {
-                                t.primary_alpha(0.5)
-                            } else {
-                                t.border_subtle
-                            })
-                            .text_color(if self.show_hidden {
-                                t.text_primary
-                            } else {
-                                t.text_secondary
-                            })
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.show_hidden = !this.show_hidden;
-                                this.scroll_target_y = 0.0;
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/eye-off.svg")
-                                    .size(px(14.0))
-                                    .text_color(if self.show_hidden {
-                                        t.text_primary
-                                    } else {
-                                        t.text_secondary
-                                    }),
-                            )
-                            .child("Скрытые"),
-                    )
-                    .child(
-                        div()
                             .id("btn-smart-filters")
                             .px_3()
                             .py_2()
@@ -1744,13 +1706,20 @@ impl YoruApp {
                             .items_center()
                             .gap_1()
                             .text_xs()
-                            .bg(if self.show_smart_filters || self.smart_filter.is_active() {
+                            .bg(if self.show_smart_filters
+                                || self.smart_filter.is_active()
+                                || !self.installed_only
+                                || self.show_hidden
+                            {
                                 t.primary_alpha(0.22)
                             } else {
                                 t.surface_container
                             })
                             .border_1()
-                            .border_color(if self.smart_filter.is_active() {
+                            .border_color(if self.smart_filter.is_active()
+                                || !self.installed_only
+                                || self.show_hidden
+                            {
                                 t.primary
                             } else {
                                 t.border_subtle
@@ -1759,19 +1728,23 @@ impl YoruApp {
                             .hover(|s| s.border_color(t.primary_alpha(0.5)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_smart_filters = !this.show_smart_filters;
+                                this.show_sort_menu = false;
                                 cx.notify();
                             }))
                             .child(
                                 svg()
                                     .path("icons/sliders.svg")
                                     .size(px(13.0))
-                                    .text_color(if self.smart_filter.is_active() {
+                                    .text_color(if self.smart_filter.is_active()
+                                        || !self.installed_only
+                                        || self.show_hidden
+                                    {
                                         t.primary
                                     } else {
                                         t.text_secondary
                                     }),
                             )
-                            .child("Умные фильтры"),
+                            .child("Фильтры"),
                     )
                     .child(
                         div()
@@ -1782,29 +1755,35 @@ impl YoruApp {
                             .cursor_pointer()
                             .flex()
                             .items_center()
-                            .gap_1()
+                            .gap_1p5()
                             .text_xs()
-                            .bg(t.surface_container)
+                            .bg(if self.show_sort_menu {
+                                t.primary_alpha(0.22)
+                            } else {
+                                t.surface_container
+                            })
                             .border_1()
-                            .border_color(t.border_subtle)
+                            .border_color(if self.show_sort_menu {
+                                t.primary
+                            } else {
+                                t.border_subtle
+                            })
                             .text_color(t.text_primary)
                             .hover(|s| s.border_color(t.primary_alpha(0.45)))
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                cx.stop_propagation();
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.sort_mode = match this.sort_mode {
-                                    SortMode::Recent => SortMode::Title,
-                                    SortMode::Title => SortMode::Playtime,
-                                    SortMode::Playtime => SortMode::Size,
-                                    SortMode::Size => SortMode::Recent,
-                                };
+                                this.show_sort_menu = !this.show_sort_menu;
                                 cx.notify();
                             }))
+                            .child(sort_label)
                             .child(
-                                svg()
-                                    .path("icons/sliders.svg")
-                                    .size(px(13.0))
-                                    .text_color(t.text_secondary),
-                            )
-                            .child(sort_label),
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(if self.show_sort_menu { "▴" } else { "▾" }),
+                            ),
                     )
                     .child(
                         div()
@@ -1849,7 +1828,7 @@ impl YoruApp {
                             .text_color(t.on_primary)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.installed_protons = list_installed_protons();
-                                this.active_modal = Some(ActiveModal::AddGame(AddGameForm::default()));
+                                this.open_modal(ActiveModal::AddGame(AddGameForm::default()));
                                 cx.notify();
                             }))
                             .child(
@@ -1862,55 +1841,8 @@ impl YoruApp {
                     ),
             );
 
-        // Sub-bar: S / M / L Poster Scale Selector
-        let subbar = div()
-            .px_8()
-            .py_2()
-            .flex()
-            .items_center()
-            .justify_end()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .p(px(3.0))
-                    .rounded_xl()
-                    .bg(t.surface_container)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .children([(CardScale::S, "S"), (CardScale::M, "M"), (CardScale::L, "L")].map(
-                        |(sc, lbl)| {
-                            let active = self.card_scale == sc;
-                            div()
-                                .id(SharedString::from(format!("scale-{lbl}")))
-                                .px_2()
-                                .py(px(2.0))
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .bg(if active {
-                                    t.primary_alpha(0.28)
-                                } else {
-                                    rgba(0x00000000).into()
-                                })
-                                .text_color(if active {
-                                    t.text_primary
-                                } else {
-                                    t.text_secondary
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.card_scale = sc;
-                                    cx.notify();
-                                }))
-                                .child(lbl)
-                        },
-                    )),
-            );
-
         // Scrollable Body with exact v0.2.5 card proportions
-        let mut body = div().flex().flex_col().gap_6().px_8().pt_1().pb_12();
+        let mut body = div().flex().flex_col().gap_6().px_8().pt_4().pb_12();
 
         if !recent_games.is_empty() {
             let mut row = div().flex().flex_wrap().gap_3();
@@ -1939,6 +1871,17 @@ impl YoruApp {
             all_grid = all_grid.child(self.render_poster_card(g, "all", cw, ch, cx));
         }
 
+        let active_col = self
+            .selected_collection_id
+            .as_deref()
+            .and_then(|cid| self.collections.iter().find(|c| c.id == cid))
+            .cloned();
+        let section_heading = match &active_col {
+            Some(c) if c.filter_json.is_some() => format!("⚡ {} ({})", c.name.to_uppercase(), games.len()),
+            Some(c) => format!("# {} ({})", c.name.to_uppercase(), games.len()),
+            None => format!("ВСЯ БИБЛИОТЕКА ({})", games.len()),
+        };
+
         body = body.child(
             div()
                 .flex()
@@ -1946,10 +1889,56 @@ impl YoruApp {
                 .gap_2()
                 .child(
                     div()
-                        .text_xs()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(t.text_secondary)
-                        .child(format!("ВСЯ БИБЛИОТЕКА ({})", games.len())),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_secondary)
+                                .child(section_heading),
+                        )
+                        .when_some(
+                            active_col.filter(|c| c.filter_json.is_none()),
+                            |el, col| {
+                                let col_id = col.id.clone();
+                                let col_name = col.name.clone();
+                                el.child(
+                                    div()
+                                        .id("btn-col-add-games")
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .bg(t.primary_alpha(0.22))
+                                        .border_1()
+                                        .border_color(t.primary_alpha(0.55))
+                                        .hover(|s| s.bg(t.primary_alpha(0.35)))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_modal(ActiveModal::AddGamesToCollection {
+                                                col_id: col_id.clone(),
+                                                col_name: col_name.clone(),
+                                                query: String::new(),
+                                            });
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/plus.svg")
+                                                .size(px(13.0))
+                                                .text_color(t.primary),
+                                        )
+                                        .child("Добавить игры в коллекцию"),
+                                )
+                            },
+                        ),
                 )
                 .child(all_grid),
         );
@@ -1962,7 +1951,8 @@ impl YoruApp {
             .on_scroll(cx.listener(Self::handle_library_wheel))
             .child(body);
 
-        let smart_panel = if self.show_smart_filters {
+        let f_anim = self.filters_anim_t;
+        let smart_panel = if f_anim > 0.01 {
             let sf = &self.smart_filter;
             let runner_opts: [(Option<&str>, &str); 5] = [
                 (None, "Все"),
@@ -1979,162 +1969,241 @@ impl YoruApp {
             ];
             Some(
                 div()
-                    .mx_8()
-                    .mb_2()
-                    .p_4()
-                    .rounded_2xl()
-                    .bg(t.surface_container)
-                    .border_1()
-                    .border_color(t.border_strong)
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap_4()
+                    .overflow_hidden()
+                    .max_h(px(f_anim * 190.0))
+                    .opacity(f_anim)
                     .child(
                         div()
+                            .relative()
+                            .top(px((1.0 - f_anim) * -10.0))
+                            .mx_8()
+                            .mt_2()
+                            .p_4()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_strong)
                             .flex()
                             .flex_wrap()
                             .items_center()
-                            .gap_4()
+                            .justify_between()
+                            .gap_3p5()
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
-                                    .gap_1p5()
-                                    .child(div().text_xs().text_color(t.text_secondary).child("Раннер:"))
-                                    .children(runner_opts.into_iter().map(|(val, lbl)| {
-                                        let active = sf.runner.as_deref() == val;
-                                        let v_owned = val.map(str::to_string);
+                                    .gap_3p5()
+                                    .child(
                                         div()
-                                            .id(SharedString::from(format!("sf-run-{lbl}")))
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(
+                                                div()
+                                                    .id("sf-installed")
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .bg(if self.installed_only {
+                                                        t.primary_alpha(0.25)
+                                                    } else {
+                                                        t.surface_high
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if self.installed_only {
+                                                        t.primary
+                                                    } else {
+                                                        t.border_subtle
+                                                    })
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.installed_only = !this.installed_only;
+                                                        this.scroll_target_y = 0.0;
+                                                        cx.notify();
+                                                    }))
+                                                    .child("Только установленные"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("sf-hidden")
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_1()
+                                                    .text_xs()
+                                                    .bg(if self.show_hidden {
+                                                        t.primary_alpha(0.25)
+                                                    } else {
+                                                        t.surface_high
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if self.show_hidden {
+                                                        t.primary
+                                                    } else {
+                                                        t.border_subtle
+                                                    })
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.show_hidden = !this.show_hidden;
+                                                        this.scroll_target_y = 0.0;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(
+                                                        svg()
+                                                            .path("icons/eye-off.svg")
+                                                            .size(px(12.0))
+                                                            .text_color(t.text_primary),
+                                                    )
+                                                    .child("Скрытые"),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(div().text_xs().text_color(t.text_secondary).child("Раннер:"))
+                                            .children(runner_opts.into_iter().map(|(val, lbl)| {
+                                                let active = sf.runner.as_deref() == val;
+                                                let v_owned = val.map(str::to_string);
+                                                div()
+                                                    .id(SharedString::from(format!("sf-run-{lbl}")))
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .bg(if active {
+                                                        t.primary_alpha(0.25)
+                                                    } else {
+                                                        t.surface_high
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if active {
+                                                        t.primary
+                                                    } else {
+                                                        t.border_subtle
+                                                    })
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.smart_filter.runner = v_owned.clone();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(lbl)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1p5()
+                                            .child(div().text_xs().text_color(t.text_secondary).child("Время:"))
+                                            .children(play_opts.into_iter().map(|(val, lbl)| {
+                                                let active = sf.playtime.as_deref() == val;
+                                                let v_owned = val.map(str::to_string);
+                                                div()
+                                                    .id(SharedString::from(format!("sf-pt-{lbl}")))
+                                                    .px_2p5()
+                                                    .py_1()
+                                                    .rounded_lg()
+                                                    .cursor_pointer()
+                                                    .text_xs()
+                                                    .bg(if active {
+                                                        t.primary_alpha(0.25)
+                                                    } else {
+                                                        t.surface_high
+                                                    })
+                                                    .border_1()
+                                                    .border_color(if active {
+                                                        t.primary
+                                                    } else {
+                                                        t.border_subtle
+                                                    })
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.smart_filter.playtime = v_owned.clone();
+                                                        cx.notify();
+                                                    }))
+                                                    .child(lbl)
+                                            })),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sf-pinned")
                                             .px_2p5()
                                             .py_1()
                                             .rounded_lg()
                                             .cursor_pointer()
                                             .text_xs()
-                                            .bg(if active {
+                                            .bg(if sf.pinned_only {
                                                 t.primary_alpha(0.25)
                                             } else {
                                                 t.surface_high
                                             })
                                             .border_1()
-                                            .border_color(if active {
+                                            .border_color(if sf.pinned_only {
                                                 t.primary
                                             } else {
                                                 t.border_subtle
                                             })
                                             .text_color(t.text_primary)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.smart_filter.runner = v_owned.clone();
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.smart_filter.pinned_only = !this.smart_filter.pinned_only;
                                                 cx.notify();
                                             }))
-                                            .child(lbl)
-                                    })),
+                                            .child("Закреплённые"),
+                                    ),
                             )
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap_1p5()
-                                    .child(div().text_xs().text_color(t.text_secondary).child("Время:"))
-                                    .children(play_opts.into_iter().map(|(val, lbl)| {
-                                        let active = sf.playtime.as_deref() == val;
-                                        let v_owned = val.map(str::to_string);
+                                    .gap_2()
+                                    .child(
                                         div()
-                                            .id(SharedString::from(format!("sf-pt-{lbl}")))
-                                            .px_2p5()
-                                            .py_1()
-                                            .rounded_lg()
+                                            .id("sf-reset")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_xl()
                                             .cursor_pointer()
                                             .text_xs()
-                                            .bg(if active {
-                                                t.primary_alpha(0.25)
-                                            } else {
-                                                t.surface_high
-                                            })
-                                            .border_1()
-                                            .border_color(if active {
-                                                t.primary
-                                            } else {
-                                                t.border_subtle
-                                            })
-                                            .text_color(t.text_primary)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.smart_filter.playtime = v_owned.clone();
+                                            .bg(t.surface_high)
+                                            .text_color(t.text_secondary)
+                                            .hover(|s| s.text_color(t.text_primary))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.smart_filter = SmartFilter::default();
+                                                this.installed_only = true;
+                                                this.show_hidden = false;
                                                 cx.notify();
                                             }))
-                                            .child(lbl)
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .id("sf-pinned")
-                                    .px_2p5()
-                                    .py_1()
-                                    .rounded_lg()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if sf.pinned_only {
-                                        t.primary_alpha(0.25)
-                                    } else {
-                                        t.surface_high
-                                    })
-                                    .border_1()
-                                    .border_color(if sf.pinned_only {
-                                        t.primary
-                                    } else {
-                                        t.border_subtle
-                                    })
-                                    .text_color(t.text_primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.smart_filter.pinned_only = !this.smart_filter.pinned_only;
-                                        cx.notify();
-                                    }))
-                                    .child("Закреплённые"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .id("sf-reset")
-                                    .px_3()
-                                    .py_1p5()
-                                    .rounded_xl()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(t.surface_high)
-                                    .text_color(t.text_secondary)
-                                    .hover(|s| s.text_color(t.text_primary))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.smart_filter = SmartFilter::default();
-                                        cx.notify();
-                                    }))
-                                    .child("Сбросить"),
-                            )
-                            .child(
-                                div()
-                                    .id("sf-save-col")
-                                    .px_3()
-                                    .py_1p5()
-                                    .rounded_xl()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .bg(t.primary)
-                                    .text_color(t.on_primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = Some(ActiveModal::CreateCollection {
-                                            name: String::new(),
-                                            from_smart_filter: true,
-                                        });
-                                        cx.notify();
-                                    }))
-                                    .child("⚡ В авто-коллекцию"),
+                                            .child("Сбросить"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("sf-save-col")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .bg(t.primary)
+                                            .text_color(t.on_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.open_modal(ActiveModal::CreateCollection {
+                                                    name: String::new(),
+                                                    from_smart_filter: true,
+                                                });
+                                                cx.notify();
+                                            }))
+                                            .child("⚡ В авто-коллекцию"),
+                                    ),
                             ),
                     ),
             )
@@ -2142,7 +2211,66 @@ impl YoruApp {
             None
         };
 
+        let s_anim = self.sort_anim_t;
+        let sort_dropdown = if s_anim > 0.01 {
+            let opts = [
+                (SortMode::Recent, "По последнему запуску"),
+                (SortMode::Title, "По алфавиту"),
+                (SortMode::Playtime, "По часам"),
+                (SortMode::Size, "По размеру"),
+            ];
+            Some(
+                div()
+                    .absolute()
+                    .top(px(64.0 + (1.0 - s_anim) * -8.0))
+                    .right(px(236.0))
+                    .w(px(210.0))
+                    .p_1p5()
+                    .rounded_2xl()
+                    .bg(rgb(0x161926))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .opacity(s_anim)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
+                    .children(opts.into_iter().map(|(mode, lbl)| {
+                        let active = self.sort_mode == mode;
+                        div()
+                            .id(SharedString::from(format!("sort-opt-{lbl}")))
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .bg(if active {
+                                t.primary_alpha(0.22)
+                            } else {
+                                rgba(0x00000000).into()
+                            })
+                            .text_color(if active { t.primary } else { t.text_primary })
+                            .hover(|s| s.bg(t.surface_high))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sort_mode = mode;
+                                this.show_sort_menu = false;
+                                cx.notify();
+                            }))
+                            .child(lbl)
+                            .when(active, |el| el.child("✓"))
+                    })),
+            )
+        } else {
+            None
+        };
+
         div()
+            .relative()
             .flex_1()
             .h_full()
             .flex()
@@ -2150,8 +2278,8 @@ impl YoruApp {
             .overflow_hidden()
             .child(header)
             .when_some(smart_panel, |el, p| el.child(p))
-            .child(subbar)
             .child(scroll_area)
+            .when_some(sort_dropdown, |el, d| el.child(d))
     }
 
     fn render_game_detail(&self, game: Game, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2317,7 +2445,7 @@ impl YoruApp {
                                         .hover(|s| s.border_color(t.primary))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.installed_protons = list_installed_protons();
-                                            this.active_modal = Some(ActiveModal::GameConfig(
+                                            this.open_modal(ActiveModal::GameConfig(
                                                 GameConfigForm::from_target(&g_cfg, &tgt_cfg),
                                             ));
                                             cx.notify();
@@ -3465,7 +3593,7 @@ impl YoruApp {
                                     .text_color(t.primary)
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.installed_protons = list_installed_protons();
-                                        this.active_modal = Some(ActiveModal::GameConfig(
+                                        this.open_modal(ActiveModal::GameConfig(
                                             GameConfigForm::from_target(&g_cfg2, &tgt_cfg2),
                                         ));
                                         cx.notify();
@@ -4553,6 +4681,116 @@ impl YoruApp {
                     .text_color(t.text_primary)
                     .child("Настройки Yoru"),
             )
+            .child({
+                const CARD_STOPS: [f32; 11] = [
+                    120.0, 134.0, 148.0, 162.0, 174.0, 186.0, 200.0, 214.0, 228.0, 244.0, 260.0,
+                ];
+                let cur_w = self.card_width;
+                let cur_h = (cur_w * 1.5).round();
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Размер карточек в библиотеке"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.primary)
+                                    .child(format!("{:.0} × {:.0} px", cur_w, cur_h)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("card-size-minus")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.card_width = (this.card_width - 14.0).clamp(120.0, 260.0);
+                                        cx.notify();
+                                    }))
+                                    .child("−"),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .children(CARD_STOPS.into_iter().enumerate().map(|(i, w)| {
+                                        let filled = w <= cur_w + 1.0;
+                                        let is_cur = (w - cur_w).abs() < 8.0;
+                                        div()
+                                            .id(SharedString::from(format!("card-stop-{i}")))
+                                            .flex_1()
+                                            .h(px(if is_cur { 16.0 } else { 10.0 }))
+                                            .rounded_full()
+                                            .cursor_pointer()
+                                            .bg(if is_cur {
+                                                t.primary
+                                            } else if filled {
+                                                t.primary_alpha(0.5)
+                                            } else {
+                                                t.surface_high
+                                            })
+                                            .border_1()
+                                            .border_color(if is_cur {
+                                                rgba(0xffffff80).into()
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.card_width = w;
+                                                cx.notify();
+                                            }))
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("card-size-plus")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.card_width = (this.card_width + 14.0).clamp(120.0, 260.0);
+                                        cx.notify();
+                                    }))
+                                    .child("+"),
+                            ),
+                    )
+            })
             .child(
                 div()
                     .p_5()
@@ -4894,7 +5132,7 @@ impl YoruApp {
                         "add-f-title",
                         "Название игры",
                         &form.title,
-                        "Например: Balatro",
+                        "Введите название игры...",
                         form.focused_field == 0,
                         cx.listener(|this, _, _, cx| {
                             if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
@@ -5288,6 +5526,189 @@ impl YoruApp {
                                     }),
                             ),
                     )
+                    .when(form.gamescope_enabled, |el| {
+                        let res_presets: [(u32, u32, &str); 5] = [
+                            (1280, 720, "720p"),
+                            (1920, 1080, "1080p"),
+                            (2560, 1440, "1440p"),
+                            (3440, 1440, "3440×1440"),
+                            (3840, 2160, "4K"),
+                        ];
+                        let fps_presets: [(u32, &str); 6] = [
+                            (0, "Без лимита"),
+                            (60, "60"),
+                            (120, "120"),
+                            (144, "144"),
+                            (165, "165"),
+                            (240, "240"),
+                        ];
+                        el.child(
+                            div()
+                                .p_3p5()
+                                .rounded_xl()
+                                .bg(rgba(0x00000038))
+                                .border_1()
+                                .border_color(t.primary_alpha(0.35))
+                                .flex()
+                                .flex_col()
+                                .gap_2p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Разрешение:"),
+                                        )
+                                        .children(res_presets.into_iter().map(|(w, h, lbl)| {
+                                            let active = form.gamescope_w == w && form.gamescope_h == h;
+                                            div()
+                                                .id(SharedString::from(format!("gs-res-{lbl}")))
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_lg()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if active {
+                                                    t.primary_alpha(0.28)
+                                                } else {
+                                                    t.surface_high
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    t.primary
+                                                } else {
+                                                    t.border_subtle
+                                                })
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                                        this.active_modal
+                                                    {
+                                                        f.gamescope_w = w;
+                                                        f.gamescope_h = h;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Лимит FPS:"),
+                                        )
+                                        .children(fps_presets.into_iter().map(|(fps, lbl)| {
+                                            let active = form.gamescope_fps == fps;
+                                            div()
+                                                .id(SharedString::from(format!("gs-fps-{fps}")))
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_lg()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if active {
+                                                    t.primary_alpha(0.28)
+                                                } else {
+                                                    t.surface_high
+                                                })
+                                                .border_1()
+                                                .border_color(if active {
+                                                    t.primary
+                                                } else {
+                                                    t.border_subtle
+                                                })
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                                        this.active_modal
+                                                    {
+                                                        f.gamescope_fps = fps;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(lbl)
+                                        })),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id("gs-fsr")
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_lg()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if form.gamescope_fsr {
+                                                    t.emerald_alpha(0.22)
+                                                } else {
+                                                    t.surface_high
+                                                })
+                                                .border_1()
+                                                .border_color(if form.gamescope_fsr {
+                                                    t.emerald
+                                                } else {
+                                                    t.border_subtle
+                                                })
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                                        this.active_modal
+                                                    {
+                                                        f.gamescope_fsr = !f.gamescope_fsr;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(if form.gamescope_fsr { "✓ FSR" } else { "FSR" }),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("gs-hdr")
+                                                .px_2p5()
+                                                .py_1()
+                                                .rounded_lg()
+                                                .cursor_pointer()
+                                                .text_xs()
+                                                .bg(if form.gamescope_hdr {
+                                                    t.emerald_alpha(0.22)
+                                                } else {
+                                                    t.surface_high
+                                                })
+                                                .border_1()
+                                                .border_color(if form.gamescope_hdr {
+                                                    t.emerald
+                                                } else {
+                                                    t.border_subtle
+                                                })
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                                        this.active_modal
+                                                    {
+                                                        f.gamescope_hdr = !f.gamescope_hdr;
+                                                    }
+                                                    cx.notify();
+                                                }))
+                                                .child(if form.gamescope_hdr { "✓ HDR" } else { "HDR" }),
+                                        ),
+                                ),
+                        )
+                    })
                     .when(form.runner_type != "steam", |el| {
                         el.child(
                             div()
@@ -5400,7 +5821,367 @@ impl YoruApp {
                             ),
                     )
             }
+
+            ActiveModal::AddGamesToCollection {
+                col_id,
+                col_name,
+                query,
+            } => {
+                let q = query.trim().to_lowercase();
+                let mut rows = div().flex().flex_col().gap_1p5();
+                for g in self
+                    .games
+                    .iter()
+                    .filter(|g| !g.is_hidden)
+                    .filter(|g| q.is_empty() || g.title.to_lowercase().contains(&q))
+                    .take(40)
+                {
+                    let in_col = g.collections.contains(&col_id);
+                    let gid = g.id.clone();
+                    let cid = col_id.clone();
+                    rows = rows.child(
+                        div()
+                            .id(SharedString::from(format!("pick-g-{}", g.id)))
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .bg(if in_col {
+                                t.primary_alpha(0.22)
+                            } else {
+                                t.surface_high
+                            })
+                            .border_1()
+                            .border_color(if in_col { t.primary } else { t.border_subtle })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .text_xs()
+                            .text_color(t.text_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.db.toggle_game_collection(&gid, &cid);
+                                this.refresh_data();
+                                cx.notify();
+                            }))
+                            .child(g.title.clone())
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(if in_col { t.primary } else { t.text_secondary })
+                                    .child(if in_col { "✓ В коллекции" } else { "+ Добавить" }),
+                            ),
+                    );
+                }
+
+                div()
+                    .w(px(520.0))
+                    .p_6()
+                    .rounded_2xl()
+                    .bg(rgb(0x141724))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(format!("Добавить игры в «{col_name}»")),
+                    )
+                    .child(
+                        div()
+                            .px_3p5()
+                            .py_2()
+                            .rounded_xl()
+                            .bg(t.surface_high)
+                            .border_1()
+                            .border_color(t.primary)
+                            .text_xs()
+                            .text_color(if query.is_empty() {
+                                t.text_secondary
+                            } else {
+                                t.text_primary
+                            })
+                            .child(if query.is_empty() {
+                                "Поиск игры по названию...|".to_string()
+                            } else {
+                                format!("{query}|")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id("pick-games-scroll")
+                            .max_h(px(360.0))
+                            .overflow_y_scroll()
+                            .child(rows),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .child(
+                                div()
+                                    .id("pick-games-done")
+                                    .px_5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Готово"),
+                            ),
+                    )
+            }
+
+            ActiveModal::Roulette(rs) => {
+                let elapsed = rs.started_at.elapsed().as_secs_f32();
+                let prog = (elapsed / rs.duration_secs).clamp(0.0, 1.0);
+                // Smooth quartic ease-out deceleration (real case-opening feel!)
+                let ease = 1.0 - (1.0 - prog).powi(4);
+                let finished = prog >= 1.0;
+
+                let card_w = 132.0_f32;
+                let card_h = 198.0_f32;
+                let gap = 12.0_f32;
+                let step = card_w + gap;
+                let viewport_w = 720.0_f32;
+                let target_x = rs.winner_index as f32 * step + card_w * 0.5 - viewport_w * 0.5;
+                let cur_x = ease * target_x;
+
+                let winner = rs.strip.get(rs.winner_index).cloned();
+                let mut strip_row = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(gap))
+                    .ml(px(-cur_x));
+                for (i, g) in rs.strip.iter().enumerate() {
+                    let is_win = finished && i == rs.winner_index;
+                    let cover = art_cache::resolve_local_cover(g);
+                    let is_mc = g.id == "prism-minecraft";
+                    let mut c = div()
+                        .w(px(card_w))
+                        .h(px(card_h))
+                        .flex_shrink_0()
+                        .rounded_2xl()
+                        .overflow_hidden()
+                        .relative()
+                        .bg(t.surface_container)
+                        .border_2()
+                        .border_color(if is_win {
+                            t.primary
+                        } else {
+                            t.border_subtle
+                        });
+                    if let Some(p) = cover {
+                        c = c.child(
+                            img(p)
+                                .w_full()
+                                .h_full()
+                                .rounded_2xl()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        );
+                    } else if is_mc {
+                        c = c.child(
+                            img(self.sprites.mc_poster.clone())
+                                .w_full()
+                                .h_full()
+                                .rounded_2xl()
+                                .object_fit(gpui::ObjectFit::Cover),
+                        );
+                    }
+                    c = c.child(
+                        div()
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .px_2()
+                            .py_1p5()
+                            .bg(rgba(0x090a0fcc))
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .truncate()
+                            .child(g.title.clone()),
+                    );
+                    strip_row = strip_row.child(c);
+                }
+
+                div()
+                    .w(px(768.0))
+                    .p_6()
+                    .rounded_2xl()
+                    .bg(rgb(0x141724))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child(
+                                        svg()
+                                            .path("icons/dices.svg")
+                                            .size(px(18.0))
+                                            .text_color(t.primary),
+                                    )
+                                    .child("Игровая рулетка"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(if finished {
+                                        winner
+                                            .as_ref()
+                                            .map(|w| format!("Выпало: {}", w.title))
+                                            .unwrap_or_default()
+                                    } else {
+                                        "Выбираем во что поиграть...".to_string()
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(viewport_w))
+                            .h(px(card_h + 24.0))
+                            .rounded_2xl()
+                            .overflow_hidden()
+                            .bg(rgba(0x090a0fb0))
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .items_center()
+                            .child(strip_row)
+                            // Center golden pointer line
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .left(px(viewport_w * 0.5 - 1.5))
+                                    .w(px(3.0))
+                                    .bg(t.primary),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .id("roulette-respin")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.spin_roulette(cx);
+                                    }))
+                                    .child("Крутить ещё"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when_some(
+                                        winner.filter(|_| finished),
+                                        |el, w_game| {
+                                            let w_open = w_game.clone();
+                                            let w_play = w_game.clone();
+                                            el.child(
+                                                div()
+                                                    .id("roulette-open")
+                                                    .px_4()
+                                                    .py_2()
+                                                    .rounded_xl()
+                                                    .cursor_pointer()
+                                                    .bg(t.surface_high)
+                                                    .border_1()
+                                                    .border_color(t.primary_alpha(0.5))
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.active_modal = None;
+                                                        this.open_game(&w_open, cx);
+                                                    }))
+                                                    .child("Открыть карточку"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .id("roulette-play")
+                                                    .px_5()
+                                                    .py_2()
+                                                    .rounded_xl()
+                                                    .cursor_pointer()
+                                                    .bg(t.primary)
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.on_primary)
+                                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                                        this.active_modal = None;
+                                                        this.launch_game(&w_play, cx);
+                                                    }))
+                                                    .child("▶ Играть сейчас"),
+                                            )
+                                        },
+                                    )
+                                    .child(
+                                        div()
+                                            .id("roulette-close")
+                                            .px_4()
+                                            .py_2()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.surface_high)
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.active_modal = None;
+                                                cx.notify();
+                                            }))
+                                            .child("Закрыть"),
+                                    ),
+                            ),
+                    )
+            }
         };
+
+        let m_elapsed = self
+            .modal_opened_at
+            .map(|t0| t0.elapsed().as_secs_f32())
+            .unwrap_or(1.0);
+        let m_prog = (m_elapsed / 0.24).clamp(0.0, 1.0);
+        let m_ease = 1.0 - (1.0 - m_prog).powi(3);
+        let m_slide_y = (1.0 - m_ease) * 18.0;
 
         Some(
             div()
@@ -5408,6 +6189,7 @@ impl YoruApp {
                 .absolute()
                 .inset_0()
                 .bg(rgba(0x06070cb8))
+                .opacity(m_ease)
                 .flex()
                 .items_center()
                 .justify_center()
@@ -5420,6 +6202,9 @@ impl YoruApp {
                 )
                 .child(
                     div()
+                        .relative()
+                        .top(px(m_slide_y))
+                        .opacity(m_ease)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| {
                             cx.stop_propagation();
                         })
@@ -5524,8 +6309,16 @@ impl Render for YoruApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    let mut changed = false;
                     if this.ctx_menu.is_some() {
                         this.ctx_menu = None;
+                        changed = true;
+                    }
+                    if this.show_sort_menu {
+                        this.show_sort_menu = false;
+                        changed = true;
+                    }
+                    if changed {
                         cx.notify();
                     }
                 }),
@@ -5606,10 +6399,13 @@ impl Render for YoruApp {
                     .filter(|c| c.filter_json.is_none())
                     .cloned()
                     .collect();
+                let vp = window.viewport_size();
+                let max_x = (f32::from(vp.width) - 224.0).max(20.0);
+                let max_y = (f32::from(vp.height) - 260.0).max(20.0);
                 let mut menu_box = div()
                     .absolute()
-                    .left(px(mx.min(1140.0)))
-                    .top(px(my.min(620.0)))
+                    .left(px(mx.clamp(8.0, max_x)))
+                    .top(px(my.clamp(8.0, max_y)))
                     .w(px(212.0))
                     .p_2()
                     .rounded_2xl()
@@ -5619,6 +6415,9 @@ impl Render for YoruApp {
                     .flex()
                     .flex_col()
                     .gap_1()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                        cx.stop_propagation();
+                    })
                     .child(
                         div()
                             .id("ctx-play")
