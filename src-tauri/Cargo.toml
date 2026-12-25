@@ -1,6 +1,6 @@
 [package]
 name = "nopox-launcher"
-version = "0.1.0"
+version = "0.2.1"
 description = "Unified dark-glass Linux game launcher for niri + iNiR"
 authors = ["nopox"]
 edition = "2021"

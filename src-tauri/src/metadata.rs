@@ -1,6 +1,13 @@
-use crate::models::{ProtonDbSummary, SteamGridAsset, SteamNewsItem};
+use crate::db::Database;
+use crate::models::{
+    BulkArtProgress, BulkArtResult, GameMetadataResult, ProtonDbSummary, SteamGridAsset,
+    SteamNewsItem,
+};
 use serde::Deserialize;
 use serde_json::Value;
+use std::path::Path;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
 
 #[derive(Deserialize)]
 struct SteamNewsEnvelope {
@@ -67,7 +74,35 @@ fn clean_bbcode(raw: &str) -> String {
             _ => {}
         }
     }
-    out.split_whitespace().collect::<Vec<_>>().join(" ")
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn url_encode_simple(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn build_http_client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .user_agent("nopoxLauncher/0.2.1 (Linux)")
+        .timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -82,10 +117,7 @@ struct RawProtonDb {
 
 pub async fn fetch_protondb_summary(app_id: &str) -> Result<ProtonDbSummary, String> {
     let url = format!("https://www.protondb.com/api/v1/reports/summaries/{app_id}.json");
-    let client = reqwest::Client::builder()
-        .user_agent("nopoxLauncher/0.1 (Linux)")
-        .build()
-        .map_err(|e| e.to_string())?;
+    let client = build_http_client()?;
     let resp = client
         .get(&url)
         .send()
@@ -112,25 +144,210 @@ pub async fn fetch_protondb_summary(app_id: &str) -> Result<ProtonDbSummary, Str
     })
 }
 
+/// Find a Steam AppID by game title via public Steam Store Search API.
+pub async fn resolve_steam_app_id_by_title(client: &reqwest::Client, title: &str) -> Option<String> {
+    let q = url_encode_simple(title.trim());
+    if q.is_empty() {
+        return None;
+    }
+    let url = format!("https://store.steampowered.com/api/storesearch/?term={q}&l=english&cc=US");
+    let resp = client.get(&url).send().await.ok()?;
+    let val: Value = resp.json().await.ok()?;
+    let items = val.get("items")?.as_array()?;
+    let target_lower = title.trim().to_lowercase();
+
+    // Prefer exact or prefix title match, else first result
+    let best = items
+        .iter()
+        .find(|it| {
+            it.get("name")
+                .and_then(|n| n.as_str())
+                .map(|n| n.trim().to_lowercase() == target_lower)
+                .unwrap_or(false)
+        })
+        .or_else(|| items.first())?;
+
+    best.get("id").and_then(|id| id.as_i64()).map(|n| n.to_string())
+}
+
+fn extract_year(date_str: &str) -> Option<i64> {
+    // Steam returns strings like "21 Feb, 2024", "Oct 2023", "2025", "18 мая. 2015"
+    for token in date_str.split(|c: char| !c.is_ascii_digit()) {
+        if token.len() == 4 {
+            if let Ok(yr) = token.parse::<i64>() {
+                if (1975..=2035).contains(&yr) {
+                    return Some(yr);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Fetch rich game metadata (description, genres, release year, Steam AppID) from Steam Store API.
+pub async fn fetch_rich_game_metadata(
+    title: &str,
+    existing_app_id: Option<&str>,
+    lang: &str,
+) -> Result<GameMetadataResult, String> {
+    let client = build_http_client()?;
+
+    let resolved_app_id = if let Some(id) = existing_app_id.filter(|s| !s.trim().is_empty()) {
+        Some(id.trim().to_string())
+    } else {
+        resolve_steam_app_id_by_title(&client, title).await
+    };
+
+    let Some(app_id) = resolved_app_id else {
+        return Ok(GameMetadataResult {
+            description: None,
+            genres: Vec::new(),
+            release_year: None,
+            steam_app_id: None,
+            hltb_main_min: None,
+            hltb_extra_min: None,
+        });
+    };
+
+    let steam_lang = if lang == "ru" { "russian" } else { "english" };
+    let url = format!(
+        "https://store.steampowered.com/api/appdetails?appids={app_id}&l={steam_lang}"
+    );
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("Steam Store request failed: {e}"))?;
+    let json: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Steam Store parse failed: {e}"))?;
+
+    let entry = json.get(&app_id);
+    let data = entry
+        .and_then(|e| {
+            if e.get("success").and_then(|s| s.as_bool()) == Some(true) {
+                e.get("data")
+            } else {
+                None
+            }
+        });
+
+    let Some(data) = data else {
+        return Ok(GameMetadataResult {
+            description: None,
+            genres: Vec::new(),
+            release_year: None,
+            steam_app_id: Some(app_id),
+            hltb_main_min: None,
+            hltb_extra_min: None,
+        });
+    };
+
+    let description = data
+        .get("short_description")
+        .and_then(|v| v.as_str())
+        .map(clean_bbcode)
+        .filter(|s| !s.is_empty());
+
+    let genres = data
+        .get("genres")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|g| g.get("description").and_then(|d| d.as_str()).map(str::to_string))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+
+    let release_year = data
+        .get("release_date")
+        .and_then(|rd| rd.get("date"))
+        .and_then(|d| d.as_str())
+        .and_then(extract_year);
+
+    Ok(GameMetadataResult {
+        description,
+        genres,
+        release_year,
+        steam_app_id: Some(app_id),
+        hltb_main_min: None,
+        hltb_extra_min: None,
+    })
+}
+
+async fn url_exists(client: &reqwest::Client, url: &str) -> bool {
+    match client.head(url).send().await {
+        Ok(r) => r.status().is_success(),
+        Err(_) => false,
+    }
+}
+
 pub async fn search_steamgriddb_assets(
     api_key: &str,
     query: &str,
     steam_app_id: Option<&str>,
     kind: &str, // "grids" | "heroes" | "logos"
 ) -> Result<Vec<SteamGridAsset>, String> {
+    let client = build_http_client()?;
+
+    // If no SteamGridDB API key is configured, fall back gracefully to official Steam CDN candidates
     if api_key.trim().is_empty() {
-        return Err("Укажи SteamGridDB API Key в Настройках для поиска артов".to_string());
+        let app_id = if let Some(id) = steam_app_id.filter(|s| !s.trim().is_empty()) {
+            Some(id.trim().to_string())
+        } else {
+            resolve_steam_app_id_by_title(&client, query).await
+        };
+
+        if let Some(id) = app_id {
+            let candidates: Vec<(&str, i32, i32, &str)> = match kind {
+                "grids" => vec![
+                    ("library_600x900_2x.jpg", 600, 900, "image/jpeg"),
+                    ("library_600x900.jpg", 600, 900, "image/jpeg"),
+                    ("header.jpg", 460, 215, "image/jpeg"),
+                ],
+                "heroes" => vec![
+                    ("library_hero_2x.jpg", 3840, 1240, "image/jpeg"),
+                    ("library_hero.jpg", 1920, 620, "image/jpeg"),
+                    ("page_bg_generated_v6b.jpg", 1438, 810, "image/jpeg"),
+                ],
+                "logos" => vec![
+                    ("logo_2x.png", 1280, 480, "image/png"),
+                    ("logo.png", 640, 240, "image/png"),
+                ],
+                _ => vec![],
+            };
+            let mut found = Vec::new();
+            for (idx, (file, w, h, mime)) in candidates.into_iter().enumerate() {
+                let url = format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/{file}"
+                );
+                if url_exists(&client, &url).await {
+                    found.push(SteamGridAsset {
+                        id: (idx + 1) as i64,
+                        url: url.clone(),
+                        thumb: url,
+                        width: w,
+                        height: h,
+                        mime: mime.to_string(),
+                    });
+                }
+            }
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        return Err("Укажи SteamGridDB API Key в Настройках для расширенного поиска артов".to_string());
     }
-    let client = reqwest::Client::new();
+
     let auth = format!("Bearer {}", api_key.trim());
 
     let url = if let Some(app_id) = steam_app_id.filter(|s| !s.trim().is_empty()) {
         format!("https://www.steamgriddb.com/api/v2/{kind}/steam/{app_id}?types=static,animated")
     } else {
-        // First autocomplete game ID by name
         let search_url = format!(
             "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
-            query.replace(' ', "%20")
+            url_encode_simple(query)
         );
         let sresp: Value = client
             .get(&search_url)
@@ -190,4 +407,162 @@ pub async fn search_steamgriddb_assets(
         .unwrap_or_default();
 
     Ok(assets)
+}
+
+fn is_art_missing(path: &Option<String>) -> bool {
+    match path {
+        None => true,
+        Some(p) => {
+            let t = p.trim();
+            if t.is_empty() {
+                return true;
+            }
+            if t.starts_with("http://") || t.starts_with("https://") || t.starts_with("/assets/") {
+                false
+            } else {
+                !Path::new(t).exists()
+            }
+        }
+    }
+}
+
+/// Bulk auto-fetch missing posters, hero banners, logos, and metadata for the entire library.
+pub async fn auto_fetch_all_art(app: AppHandle, db: &Database) -> Result<BulkArtResult, String> {
+    let settings = db.get_settings()?;
+    let games = db.list_games()?;
+    let client = build_http_client()?;
+
+    let candidates: Vec<_> = games
+        .into_iter()
+        .filter(|g| g.id != "prism-minecraft")
+        .collect();
+
+    let total = candidates.len();
+    let mut updated = 0usize;
+    let mut skipped = 0usize;
+
+    for (idx, game) in candidates.iter().enumerate() {
+        let _ = app.emit(
+            "art:bulk-progress",
+            BulkArtProgress {
+                current: idx + 1,
+                total,
+                title: game.title.clone(),
+                updated,
+            },
+        );
+
+        let need_cover = is_art_missing(&game.cover_path);
+        let need_hero = is_art_missing(&game.hero_path);
+        let need_logo = is_art_missing(&game.logo_path);
+        let need_meta = game.description.is_none() || game.genres.is_empty();
+
+        if !need_cover && !need_hero && !need_logo && !need_meta {
+            skipped += 1;
+            continue;
+        }
+
+        // Resolve Steam AppID (existing or via Steam Store)
+        let resolved_app_id = if let Some(ref id) = game.steam_app_id {
+            if !id.trim().is_empty() {
+                Some(id.clone())
+            } else {
+                resolve_steam_app_id_by_title(&client, &game.title).await
+            }
+        } else {
+            resolve_steam_app_id_by_title(&client, &game.title).await
+        };
+
+        let mut new_cover: Option<String> = None;
+        let mut new_hero: Option<String> = None;
+        let mut new_logo: Option<String> = None;
+
+        if need_cover {
+            if let Ok(list) = search_steamgriddb_assets(
+                &settings.steamgriddb_api_key,
+                &game.title,
+                resolved_app_id.as_deref(),
+                "grids",
+            )
+            .await
+            {
+                if let Some(first) = list.first() {
+                    new_cover = Some(first.url.clone());
+                }
+            }
+        }
+        if need_hero {
+            if let Ok(list) = search_steamgriddb_assets(
+                &settings.steamgriddb_api_key,
+                &game.title,
+                resolved_app_id.as_deref(),
+                "heroes",
+            )
+            .await
+            {
+                if let Some(first) = list.first() {
+                    new_hero = Some(first.url.clone());
+                }
+            }
+        }
+        if need_logo {
+            if let Ok(list) = search_steamgriddb_assets(
+                &settings.steamgriddb_api_key,
+                &game.title,
+                resolved_app_id.as_deref(),
+                "logos",
+            )
+            .await
+            {
+                if let Some(first) = list.first() {
+                    new_logo = Some(first.url.clone());
+                }
+            }
+        }
+
+        let mut changed = false;
+        if new_cover.is_some() || new_hero.is_some() || new_logo.is_some() {
+            let _ = db.update_game_art(&game.id, new_cover, new_hero, new_logo);
+            changed = true;
+        }
+
+        if need_meta {
+            if let Ok(meta) = fetch_rich_game_metadata(
+                &game.title,
+                resolved_app_id.as_deref(),
+                &settings.language,
+            )
+            .await
+            {
+                if meta.description.is_some()
+                    || !meta.genres.is_empty()
+                    || meta.release_year.is_some()
+                    || meta.steam_app_id.is_some()
+                {
+                    let _ = db.update_game_rich_metadata(
+                        &game.id,
+                        meta.description.as_deref(),
+                        Some(&meta.genres),
+                        meta.release_year,
+                        meta.steam_app_id.as_deref(),
+                        meta.hltb_main_min,
+                        meta.hltb_extra_min,
+                    );
+                    changed = true;
+                }
+            }
+        }
+
+        if changed {
+            updated += 1;
+        } else {
+            skipped += 1;
+        }
+    }
+
+    Ok(BulkArtResult {
+        scanned: total,
+        updated,
+        skipped,
+    })
 }

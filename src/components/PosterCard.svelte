@@ -14,6 +14,8 @@
     staggerIndex = 0,
     onOpen,
     onQuickPlay,
+    onHoverGame,
+    onLeaveGame,
   }: {
     game: Game;
     lang: Lang;
@@ -22,7 +24,11 @@
     staggerIndex?: number;
     onOpen: (g: Game) => void;
     onQuickPlay: (g: Game) => void;
+    onHoverGame?: (g: Game, img: HTMLImageElement | null) => void;
+    onLeaveGame?: () => void;
   } = $props();
+
+  let imgEl: HTMLImageElement | undefined = $state();
 
   let imgFailed = $state(false);
   let tiltX = $state(0);
@@ -84,9 +90,13 @@
   onmouseenter={() => {
     hovering = true;
     uiAudio.playHover();
+    onHoverGame?.(game, imgEl ?? null);
   }}
   onmousemove={handlePointerMove}
-  onmouseleave={resetTilt}
+  onmouseleave={() => {
+    resetTilt();
+    onLeaveGame?.();
+  }}
   onclick={() => {
     uiAudio.playClick();
     onOpen(game);
@@ -101,6 +111,7 @@
 >
   {#if coverSrc && !imgFailed}
     <img
+      bind:this={imgEl}
       src={coverSrc}
       alt={game.title}
       loading="lazy"

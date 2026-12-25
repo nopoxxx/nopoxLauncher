@@ -99,6 +99,7 @@
   let sessions = $state<PlaySession[]>([]);
   let achievements = $state<AchievementItem[]>([]);
   let syncingAch = $state(false);
+  let fetchingMeta = $state(false);
   let revealedHidden = $state<Set<string>>(new Set());
   let shotLightbox = $state<{ title: string; src: string } | null>(null);
   let saveBackups = $state<SaveBackupEntry[]>([]);
@@ -195,6 +196,28 @@
       onNotify(String(e));
     } finally {
       syncingAch = false;
+    }
+  }
+
+  async function handleFetchMetadata() {
+    fetchingMeta = true;
+    try {
+      const meta = await api.fetchGameMetadata(game.id);
+      await onRefresh();
+      uiAudio.playSuccess();
+      onNotify(
+        meta.description || meta.genres.length > 0
+          ? lang === "ru"
+            ? "Метаданные игры обновлены!"
+            : "Game metadata updated!"
+          : lang === "ru"
+            ? "Не удалось найти описание в Steam Store"
+            : "No metadata found on Steam Store"
+      );
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      fetchingMeta = false;
     }
   }
 
@@ -470,17 +493,32 @@
 
     <!-- Bottom Hero Title + Play / Debug / Logs / Panic Kill Row -->
     <div class="absolute bottom-6 left-8 right-8 flex flex-wrap items-end justify-between gap-6">
-      <div class="flex flex-col gap-3 max-w-2xl">
+      <div class="flex flex-col gap-2.5 max-w-2xl">
         {#if logoSrc && !logoFailed}
           <img
             src={logoSrc}
             alt={game.title}
             decoding="async"
             onerror={() => (logoFailed = true)}
-            class="max-h-24 max-w-md object-contain object-left"
+            class="max-h-24 max-w-md object-contain object-left drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)]"
           />
         {:else}
           <h1 class="text-4xl font-extrabold tracking-tight">{game.title}</h1>
+        {/if}
+
+        {#if game.releaseYear || (game.genres && game.genres.length > 0)}
+          <div class="flex flex-wrap items-center gap-1.5">
+            {#if game.releaseYear}
+              <span class="text-[11px] font-bold px-2.5 py-0.5 rounded-lg bg-black/55 border border-white/15 text-white/90">
+                {game.releaseYear}
+              </span>
+            {/if}
+            {#each (game.genres ?? []).slice(0, 5) as genre}
+              <span class="text-[11px] font-medium px-2.5 py-0.5 rounded-lg bg-black/45 border border-white/10 text-white/80">
+                {genre}
+              </span>
+            {/each}
+          </div>
         {/if}
       </div>
 
@@ -718,6 +756,24 @@
         >
           HLTB <ExternalLink class="w-3 h-3 opacity-60" />
         </button>
+
+        {#if !isPrismGame}
+          <button
+            type="button"
+            disabled={fetchingMeta}
+            class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            title={lang === "ru"
+              ? "Подтянуть описание, жанры и год выхода из Steam Store"
+              : "Fetch description, genres & release year from Steam Store"}
+            onclick={() => {
+              uiAudio.playClick();
+              handleFetchMetadata();
+            }}
+          >
+            <Sparkles class="w-3.5 h-3.5 text-[var(--accent)] {fetchingMeta ? 'animate-spin' : ''}" />
+            <span>{lang === "ru" ? "Метаданные" : "Metadata"}</span>
+          </button>
+        {/if}
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
@@ -739,6 +795,13 @@
         {/each}
       </div>
     </div>
+
+    <!-- Optional Auto-Fetched Game Description -->
+    {#if game.description}
+      <p class="glass-panel rounded-2xl px-5 py-3.5 text-xs text-white/80 leading-relaxed">
+        {game.description}
+      </p>
+    {/if}
 
     <!-- Tags Row -->
     <div class="flex flex-wrap items-center gap-2">

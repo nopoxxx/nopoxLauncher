@@ -3,6 +3,7 @@
   import AddGameModal from "./components/AddGameModal.svelte";
   import ArtModal from "./components/ArtModal.svelte";
   import DownloadsView from "./components/DownloadsView.svelte";
+  import FpsOverlay from "./components/FpsOverlay.svelte";
   import GameDetailView from "./components/GameDetailView.svelte";
   import LibraryView from "./components/LibraryView.svelte";
   import LogWindow from "./components/LogWindow.svelte";
@@ -12,10 +13,11 @@
   import ToolsView from "./components/ToolsView.svelte";
   import { api, resolveMediaSrc } from "./lib/api";
   import { uiAudio } from "./lib/audio";
-  import { applyInirPalette } from "./lib/theme";
+  import { applyInirPalette, applyMotionPreset, setDynamicAmbientColor } from "./lib/theme";
   import type {
     AddLocalGameInput,
     AppSettings,
+    BulkArtProgress,
     Collection,
     Game,
     InirPalette,
@@ -39,6 +41,8 @@
   let prismInstances = $state<PrismInstance[]>([]);
   let runningGameIds = $state<Set<string>>(new Set());
   let syncing = $state(false);
+  let bulkArtBusy = $state(false);
+  let bulkArtProgress = $state<BulkArtProgress | null>(null);
   let showAddModal = $state(false);
   let addPrefillTitle = $state("");
   let addPrefillExe = $state("");
@@ -95,6 +99,12 @@
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,
     gitSyncIncludeSaves: true,
+    animationPreset: "ps4",
+    showFpsOverlay: false,
+    dynamicAmbientEnabled: true,
+    soundPack: "ps4",
+    ambientMusicEnabled: false,
+    ambientMusicVolume: 0.25,
   });
 
   const selectedGame = $derived(
@@ -173,30 +183,84 @@
     await refreshAll();
     selectedGameId = id;
     activeSection = "library";
+    // Auto-fetch Steam Store metadata (description, genres, year, Steam AppID) in background
+    api
+      .fetchGameMetadata(id)
+      .then(() => refreshAll())
+      .catch(() => {});
+  }
+
+  async function handleBulkFetchArt() {
+    if (bulkArtBusy) return;
+    bulkArtBusy = true;
+    bulkArtProgress = null;
+    try {
+      const res = await api.autoFetchAllArt();
+      await refreshAll();
+      uiAudio.playSuccess();
+      showToast(
+        settings.language === "ru"
+          ? `Библиотека одета: обновлено ${res.updated} из ${res.scanned} игр`
+          : `Library dressed: updated ${res.updated} of ${res.scanned} games`
+      );
+    } catch (e) {
+      showToast(String(e));
+    } finally {
+      bulkArtBusy = false;
+      bulkArtProgress = null;
+    }
+  }
+
+  function syncAudioAndMotion(s: AppSettings, runningCount: number) {
+    uiAudio.enabled = s.uiSoundsEnabled;
+    uiAudio.volume = s.uiSoundsVolume;
+    uiAudio.soundPack = s.soundPack ?? "ps4";
+    uiAudio.configureAmbient(
+      Boolean(s.ambientMusicEnabled),
+      s.ambientMusicVolume ?? 0.25,
+      runningCount > 0
+    );
+    applyMotionPreset(s.animationPreset ?? "ps4");
+    if (!s.dynamicAmbientEnabled) {
+      setDynamicAmbientColor(null);
+    }
   }
 
   async function handleSaveSettings(next: AppSettings) {
     const newPalette = await api.saveSettings(next);
     settings = next;
     palette = newPalette;
-    uiAudio.enabled = next.uiSoundsEnabled;
-    uiAudio.volume = next.uiSoundsVolume;
+    syncAudioAndMotion(next, runningGameIds.size);
     applyInirPalette(palette, settings.glassOpacity);
     await refreshAll();
   }
+
+  $effect(() => {
+    if (activeSection !== "library" || selectedGameId !== null) {
+      setDynamicAmbientColor(null);
+    }
+  });
+
+  $effect(() => {
+    uiAudio.configureAmbient(
+      Boolean(settings.ambientMusicEnabled),
+      settings.ambientMusicVolume ?? 0.25,
+      runningGameIds.size > 0
+    );
+  });
 
   onMount(() => {
     let unlistenTheme: (() => void) | null = null;
     let unlistenState: (() => void) | null = null;
     let unlistenAch: (() => void) | null = null;
+    let unlistenBulkArt: (() => void) | null = null;
 
     (async () => {
       try {
         const [s, pal] = await Promise.all([api.getSettings(), api.getInirPalette()]);
         settings = s;
         palette = pal;
-        uiAudio.enabled = s.uiSoundsEnabled;
-        uiAudio.volume = s.uiSoundsVolume;
+        syncAudioAndMotion(s, 0);
         applyInirPalette(pal, s.glassOpacity);
 
         unlistenTheme = await api.onInirThemeUpdated((updated) => {
@@ -205,6 +269,10 @@
         });
 
         if (isLogWindow) return;
+
+        unlistenBulkArt = await api.onBulkArtProgress((p) => {
+          bulkArtProgress = p;
+        });
 
         await refreshAll();
         if (games.length === 0) {
@@ -253,6 +321,7 @@
       unlistenTheme?.();
       unlistenState?.();
       unlistenAch?.();
+      unlistenBulkArt?.();
     };
   });
 </script>
@@ -339,10 +408,14 @@
                 {selectedCollectionId}
                 {runningGameIds}
                 lang={settings.language}
+                dynamicAmbientEnabled={settings.dynamicAmbientEnabled}
+                {bulkArtBusy}
+                {bulkArtProgress}
                 onOpenGame={(g) => (selectedGameId = g.id)}
                 onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
                 onOpenAddModal={() => (showAddModal = true)}
                 onSyncSteam={handleSyncSteam}
+                onBulkFetchArt={handleBulkFetchArt}
               />
             {/if}
           {:else if activeSection === "stats"}
@@ -378,6 +451,10 @@
           {/if}
         </div>
       {/key}
+
+      {#if settings.showFpsOverlay}
+        <FpsOverlay />
+      {/if}
 
       {#if toast}
         <div

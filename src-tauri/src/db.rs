@@ -149,11 +149,17 @@ impl Database {
         )
         .map_err(|e| format!("DB migration failed: {e}"))?;
 
-        // Safe column migration for custom_ach_path
+        // Safe column migrations
         let _ = conn.execute(
             "ALTER TABLE game_launch_targets ADD COLUMN custom_ach_path TEXT",
             [],
         );
+        let _ = conn.execute("ALTER TABLE games ADD COLUMN description TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE games ADD COLUMN genres_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE games ADD COLUMN release_year INTEGER", []);
         Ok(())
     }
 
@@ -191,7 +197,8 @@ impl Database {
             .prepare(
                 "SELECT id, title, steam_app_id, cover_path, hero_path, logo_path,
                         hltb_main_min, hltb_extra_min, protondb_tier, is_pinned, is_hidden,
-                        total_playtime_sec, last_played_at, default_target_id
+                        total_playtime_sec, last_played_at, default_target_id,
+                        description, genres_json, release_year
                  FROM games
                  ORDER BY COALESCE(last_played_at, 0) DESC, title COLLATE NOCASE ASC",
             )
@@ -199,6 +206,9 @@ impl Database {
 
         let mut games: Vec<Game> = stmt
             .query_map([], |row| {
+                let genres_str: String = row
+                    .get::<_, Option<String>>(15)?
+                    .unwrap_or_else(|| "[]".to_string());
                 Ok(Game {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -206,6 +216,9 @@ impl Database {
                     cover_path: row.get(3)?,
                     hero_path: row.get(4)?,
                     logo_path: row.get(5)?,
+                    description: row.get(14)?,
+                    genres: serde_json::from_str(&genres_str).unwrap_or_default(),
+                    release_year: row.get(16)?,
                     hltb_main_min: row.get(6)?,
                     hltb_extra_min: row.get(7)?,
                     protondb_tier: row.get(8)?,
@@ -688,19 +701,62 @@ impl Database {
             .map_err(|e| e.to_string())?;
         }
         if let Some(h) = hero_path {
+            let val: Option<String> = if h.trim().is_empty() { None } else { Some(h) };
             conn.execute(
                 "UPDATE games SET hero_path = ?1 WHERE id = ?2",
-                params![h, game_id],
+                params![val, game_id],
             )
             .map_err(|e| e.to_string())?;
         }
         if let Some(l) = logo_path {
+            let val: Option<String> = if l.trim().is_empty() { None } else { Some(l) };
             conn.execute(
                 "UPDATE games SET logo_path = ?1 WHERE id = ?2",
-                params![l, game_id],
+                params![val, game_id],
             )
             .map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    pub fn update_game_rich_metadata(
+        &self,
+        game_id: &str,
+        description: Option<&str>,
+        genres: Option<&[String]>,
+        release_year: Option<i64>,
+        steam_app_id: Option<&str>,
+        hltb_main_min: Option<i64>,
+        hltb_extra_min: Option<i64>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let genres_json = genres.and_then(|g| {
+            if g.is_empty() {
+                None
+            } else {
+                serde_json::to_string(g).ok()
+            }
+        });
+        conn.execute(
+            "UPDATE games SET
+                description = COALESCE(?1, description),
+                genres_json = COALESCE(?2, genres_json),
+                release_year = COALESCE(?3, release_year),
+                steam_app_id = COALESCE(steam_app_id, ?4),
+                hltb_main_min = COALESCE(?5, hltb_main_min),
+                hltb_extra_min = COALESCE(?6, hltb_extra_min)
+             WHERE id = ?7",
+            params![
+                description,
+                genres_json,
+                release_year,
+                steam_app_id,
+                hltb_main_min,
+                hltb_extra_min,
+                game_id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 

@@ -22,6 +22,7 @@
   import { formatBytes } from "../lib/format";
   import { t } from "../lib/i18n";
   import { smoothScroll } from "../lib/smoothScroll";
+  import { applyMotionPreset } from "../lib/theme";
   import type { AppSettings, DiskLibraryInfo, GitSyncStatus, InirPalette } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
 
@@ -66,6 +67,12 @@
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,
     gitSyncIncludeSaves: true,
+    animationPreset: "ps4",
+    showFpsOverlay: false,
+    dynamicAmbientEnabled: true,
+    soundPack: "ps4",
+    ambientMusicEnabled: false,
+    ambientMusicVolume: 0.25,
   });
   let savedFlash = $state(false);
   let disksInfo = $state<DiskLibraryInfo[]>([]);
@@ -143,6 +150,19 @@
     { value: "en", label: "English (EN)" },
   ];
 
+  const animationOptions = $derived([
+    { value: "snappy", label: draft.language === "ru" ? "Snappy (быстрый)" : "Snappy (Fast)" },
+    { value: "ps4", label: draft.language === "ru" ? "PS4 (плавный, по умолч.)" : "PS4 (Silky, Default)" },
+    { value: "ultra", label: draft.language === "ru" ? "Ultra Smooth (кино)" : "Ultra Smooth (Cinematic)" },
+  ]);
+
+  const soundPackOptions = $derived([
+    { value: "ps4", label: "PS4 Warm Glass" },
+    { value: "ps5", label: "PS5 Crystal" },
+    { value: "switch", label: "Switch Pop" },
+    { value: "silent", label: draft.language === "ru" ? "Без звуков" : "Silent" },
+  ]);
+
   async function handleSave() {
     await onSave(draft);
     uiAudio.playSuccess();
@@ -218,38 +238,131 @@
         />
       </label>
 
-      <!-- Audio -->
-      <div class="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-4">
-        <label class="flex items-center gap-2.5 text-xs cursor-pointer">
-          <input type="checkbox" bind:checked={draft.uiSoundsEnabled} class="accent-[var(--accent)]" />
-          <Volume2 class="w-4 h-4 text-[var(--accent)]" />
-          <span>{t(draft.language, "uiSounds")}</span>
-        </label>
-
-        <div class="flex items-center gap-3">
-          <input
-            type="range"
-            min="0"
-            max="1"
-            step="0.05"
-            bind:value={draft.uiSoundsVolume}
-            oninput={() => {
-              uiAudio.enabled = draft.uiSoundsEnabled;
-              uiAudio.volume = draft.uiSoundsVolume;
-            }}
-            class="w-28 accent-[var(--accent)]"
+      <!-- Motion & Ambient Visuals (v0.2.1) -->
+      <div class="pt-3 border-t border-white/10 grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+        <div class="flex flex-col gap-1.5 text-xs">
+          <span class="text-[var(--text-secondary)]">
+            {draft.language === "ru" ? "Скорость анимаций и скролла" : "Animation & Scroll Feel"}
+          </span>
+          <GlassSelect
+            bind:value={draft.animationPreset}
+            options={animationOptions}
+            fullWidth
+            onchange={(val) => applyMotionPreset(val)}
           />
-          <button
-            type="button"
-            class="glass-pill px-3 py-1 rounded-lg text-[11px] cursor-pointer"
-            onclick={() => {
-              uiAudio.enabled = true;
-              uiAudio.volume = draft.uiSoundsVolume;
-              uiAudio.playLaunch();
-            }}
-          >
-            Test
-          </button>
+        </div>
+
+        <div class="flex flex-col gap-2.5 text-xs pt-2">
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              bind:checked={draft.dynamicAmbientEnabled}
+              class="accent-[var(--accent)]"
+            />
+            <span>
+              {draft.language === "ru"
+                ? "PS4 Dynamic Ambient-фон при наведении"
+                : "PS4 Dynamic Ambient glow on hover"}
+            </span>
+          </label>
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              bind:checked={draft.showFpsOverlay}
+              class="accent-[var(--accent)]"
+            />
+            <span>
+              {draft.language === "ru"
+                ? "Показывать мини-счётчик FPS / ms"
+                : "Show real-time FPS / ms indicator"}
+            </span>
+          </label>
+        </div>
+      </div>
+
+      <!-- Audio Packs & PS4 Menu Ambient -->
+      <div class="pt-3 border-t border-white/10 flex flex-col gap-3.5">
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <label class="flex items-center gap-2.5 text-xs cursor-pointer">
+            <input type="checkbox" bind:checked={draft.uiSoundsEnabled} class="accent-[var(--accent)]" />
+            <Volume2 class="w-4 h-4 text-[var(--accent)]" />
+            <span>{t(draft.language, "uiSounds")}</span>
+          </label>
+
+          <div class="flex flex-wrap items-center gap-3">
+            <GlassSelect
+              bind:value={draft.soundPack}
+              options={soundPackOptions}
+              compact
+              onchange={(val) => {
+                uiAudio.soundPack = val as typeof draft.soundPack;
+                uiAudio.playClick();
+              }}
+            />
+            <input
+              type="range"
+              min="0"
+              max="1"
+              step="0.05"
+              bind:value={draft.uiSoundsVolume}
+              oninput={() => {
+                uiAudio.enabled = draft.uiSoundsEnabled;
+                uiAudio.volume = draft.uiSoundsVolume;
+              }}
+              class="w-24 accent-[var(--accent)]"
+            />
+            <button
+              type="button"
+              class="glass-pill px-3 py-1.5 rounded-lg text-[11px] cursor-pointer"
+              onclick={() => {
+                uiAudio.enabled = true;
+                uiAudio.soundPack = draft.soundPack;
+                uiAudio.volume = draft.uiSoundsVolume;
+                uiAudio.playLaunch();
+              }}
+            >
+              Test
+            </button>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-4">
+          <label class="flex items-center gap-2.5 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              bind:checked={draft.ambientMusicEnabled}
+              onchange={() =>
+                uiAudio.configureAmbient(
+                  draft.ambientMusicEnabled,
+                  draft.ambientMusicVolume,
+                  false
+                )}
+              class="accent-[var(--accent)]"
+            />
+            <span>
+              {draft.language === "ru"
+                ? "Фоновый PS4-эмбиент в меню (авто-затухание в игре)"
+                : "PS4 menu ambient synth (auto fade-out in game)"}
+            </span>
+          </label>
+
+          <div class="flex items-center gap-2 text-[11px] text-[var(--text-secondary)]">
+            <span>{Math.round(draft.ambientMusicVolume * 100)}%</span>
+            <input
+              type="range"
+              min="0.05"
+              max="1"
+              step="0.05"
+              bind:value={draft.ambientMusicVolume}
+              oninput={() =>
+                uiAudio.configureAmbient(
+                  draft.ambientMusicEnabled,
+                  draft.ambientMusicVolume,
+                  false
+                )}
+              class="w-24 accent-[var(--accent)]"
+            />
+          </div>
         </div>
       </div>
     </section>

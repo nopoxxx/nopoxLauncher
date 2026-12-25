@@ -1,3 +1,4 @@
+import { setScrollMotionPreset } from "./smoothScroll";
 import type { InirPalette } from "./types";
 
 function hexToRgbTriplet(hex: string): string {
@@ -40,5 +41,105 @@ export function applyInirPalette(palette: InirPalette, glassOpacity = 0.82): voi
   };
   for (const [k, v] of Object.entries(map)) {
     root.style.setProperty(k, v);
+  }
+}
+
+export function applyMotionPreset(preset: "snappy" | "ps4" | "ultra" | string): void {
+  const normalized: "snappy" | "ps4" | "ultra" =
+    preset === "snappy" || preset === "ultra" ? preset : "ps4";
+  const scale = normalized === "snappy" ? 0.55 : normalized === "ultra" ? 1.38 : 1.0;
+  document.documentElement.style.setProperty("--motion-scale", String(scale));
+  setScrollMotionPreset(normalized);
+}
+
+const ambientColorCache = new Map<string, string>();
+let offscreenCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Samples a cached dominant vivid RGB triplet ("r, g, b") from a loaded poster image
+ * on a tiny 16x16 canvas (<0.2ms once per game, zero GPU blur overhead).
+ */
+export function extractDominantRgb(img: HTMLImageElement, cacheKey: string): string | null {
+  const cached = ambientColorCache.get(cacheKey);
+  if (cached) return cached;
+  if (!img.complete || img.naturalWidth === 0) return null;
+
+  try {
+    if (!offscreenCanvas) {
+      offscreenCanvas = document.createElement("canvas");
+      offscreenCanvas.width = 16;
+      offscreenCanvas.height = 16;
+    }
+    const ctx = offscreenCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return null;
+    ctx.drawImage(img, 0, 0, 16, 16);
+    const data = ctx.getImageData(0, 0, 16, 16).data;
+
+    let bestScore = -1;
+    let bestR = 140;
+    let bestG = 115;
+    let bestB = 220;
+
+    for (let i = 0; i < data.length; i += 4) {
+      const a = data[i + 3];
+      if (a < 180) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const max = Math.max(r, g, b);
+      const min = Math.min(r, g, b);
+      const luma = (r * 0.299 + g * 0.587 + b * 0.114) / 255;
+      if (luma < 0.12 || luma > 0.88) continue;
+      const sat = max > 0 ? (max - min) / max : 0;
+      const score = sat * 1.6 + (0.5 - Math.abs(luma - 0.52));
+      if (score > bestScore) {
+        bestScore = score;
+        bestR = r;
+        bestG = g;
+        bestB = b;
+      }
+    }
+
+    const rgb = `${bestR}, ${bestG}, ${bestB}`;
+    ambientColorCache.set(cacheKey, rgb);
+    return rgb;
+  } catch {
+    // Cross-origin image without CORS header — gracefully fall back to deterministic vibrant accent
+    return null;
+  }
+}
+
+export function hashTitleToAmbientRgb(title: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < title.length; i++) {
+    h ^= title.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  const hue = Math.abs(h) % 360;
+  // Convert HSL(hue, 72%, 58%) -> RGB
+  const s = 0.72;
+  const l = 0.58;
+  const c = (1 - Math.abs(2 * l - 1)) * s;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = l - c / 2;
+  let r = 0,
+    g = 0,
+    b = 0;
+  if (hue < 60) [r, g, b] = [c, x, 0];
+  else if (hue < 120) [r, g, b] = [x, c, 0];
+  else if (hue < 180) [r, g, b] = [0, c, x];
+  else if (hue < 240) [r, g, b] = [0, x, c];
+  else if (hue < 300) [r, g, b] = [x, 0, c];
+  else [r, g, b] = [c, 0, x];
+  return `${Math.round((r + m) * 255)}, ${Math.round((g + m) * 255)}, ${Math.round((b + m) * 255)}`;
+}
+
+export function setDynamicAmbientColor(rgb: string | null): void {
+  const root = document.documentElement;
+  if (rgb) {
+    root.style.setProperty("--ambient-rgb", rgb);
+    root.style.setProperty("--ambient-opacity", "1");
+  } else {
+    root.style.setProperty("--ambient-opacity", "0");
   }
 }

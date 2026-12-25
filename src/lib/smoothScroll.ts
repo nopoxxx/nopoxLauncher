@@ -6,6 +6,12 @@
  * jitter during slow deceleration tails by combining integer `scrollTop` with
  * fractional `translate3d(0, -frac px, 0)` on direct flow children.
  */
+let scrollDamping = 8.2;
+
+export function setScrollMotionPreset(preset: "snappy" | "ps4" | "ultra"): void {
+  scrollDamping = preset === "snappy" ? 13.5 : preset === "ultra" ? 5.6 : 8.2;
+}
+
 export function smoothScroll(node: HTMLElement): () => void {
   let targetY = node.scrollTop;
   let currentY = node.scrollTop;
@@ -64,7 +70,7 @@ export function smoothScroll(node: HTMLElement): () => void {
     lastTime = now;
 
     // Silky PS4-style weighted deceleration glide (refresh-rate invariant)
-    const factor = 1 - Math.exp(-8.2 * dt);
+    const factor = 1 - Math.exp(-scrollDamping * dt);
     const diff = targetY - currentY;
 
     if (Math.abs(diff) < 0.18) {

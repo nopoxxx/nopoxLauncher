@@ -1,10 +1,16 @@
 <script lang="ts">
-  import { EyeOff, Filter, Plus, RotateCcw, Search, Sparkles } from "lucide-svelte";
+  import { EyeOff, Filter, Plus, RotateCcw, Search, Sparkles, Wand2 } from "lucide-svelte";
+  import { onDestroy } from "svelte";
   import { resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
   import { smoothScroll } from "../lib/smoothScroll";
-  import type { Collection, Game } from "../lib/types";
+  import {
+    extractDominantRgb,
+    hashTitleToAmbientRgb,
+    setDynamicAmbientColor,
+  } from "../lib/theme";
+  import type { BulkArtProgress, Collection, Game } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
 
@@ -14,27 +20,64 @@
     selectedCollectionId,
     runningGameIds,
     lang,
+    dynamicAmbientEnabled = true,
+    bulkArtBusy = false,
+    bulkArtProgress = null,
     onOpenGame,
     onQuickPlay,
     onOpenAddModal,
     onSyncSteam,
+    onBulkFetchArt,
   }: {
     games: Game[];
     collections: Collection[];
     selectedCollectionId: string | null;
     runningGameIds: Set<string>;
     lang: Lang;
+    dynamicAmbientEnabled?: boolean;
+    bulkArtBusy?: boolean;
+    bulkArtProgress?: BulkArtProgress | null;
     onOpenGame: (g: Game) => void;
     onQuickPlay: (g: Game) => void;
     onOpenAddModal: () => void;
     onSyncSteam: () => void;
+    onBulkFetchArt: () => void;
   } = $props();
 
   let search = $state("");
   let installedOnly = $state(true);
   let showHidden = $state(false);
-  let smartFilter = $state<"all" | "steam" | "local" | "merged">("all");
+  let smartFilter = $state<
+    "all" | "steam" | "local" | "merged" | "unplayed30" | "nearPlatinum" | "heavy" | "onlineFix"
+  >("all");
   let sortBy = $state<"lastPlayed" | "title" | "playtime" | "size">("lastPlayed");
+
+  let ambientTimer: number | null = null;
+
+  function handlePosterHover(g: Game, img: HTMLImageElement | null) {
+    if (!dynamicAmbientEnabled) return;
+    if (ambientTimer !== null) clearTimeout(ambientTimer);
+    ambientTimer = window.setTimeout(() => {
+      const rgb =
+        (img ? extractDominantRgb(img, g.id) : null) ?? hashTitleToAmbientRgb(g.title);
+      setDynamicAmbientColor(rgb);
+    }, 360);
+  }
+
+  function handlePosterLeave() {
+    if (ambientTimer !== null) {
+      clearTimeout(ambientTimer);
+      ambientTimer = null;
+    }
+    ambientTimer = window.setTimeout(() => {
+      setDynamicAmbientColor(null);
+    }, 450);
+  }
+
+  onDestroy(() => {
+    if (ambientTimer !== null) clearTimeout(ambientTimer);
+    setDynamicAmbientColor(null);
+  });
   let cardSize = $state<"S" | "M" | "L">(
     (typeof localStorage !== "undefined" &&
       (localStorage.getItem("nopox_card_size") as "S" | "M" | "L" | null)) ||
@@ -58,26 +101,100 @@
     selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null
   );
 
-  const filteredGames = $derived.by(() => {
+  function getDiskSize(g: Game): number {
+    return g.targets.reduce((acc, tgt) => Math.max(acc, tgt.diskSizeBytes ?? 0), 0);
+  }
+
+  function matchesSmartFilter(g: Game, filter: typeof smartFilter): boolean {
+    if (filter === "all") return true;
+    if (filter === "steam") return g.targets.some((t) => t.runnerType === "steam");
+    if (filter === "local") return g.targets.some((t) => t.runnerType !== "steam");
+    if (filter === "merged") return g.targets.length >= 2;
+    if (filter === "unplayed30") {
+      const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
+      return !g.lastPlayedAt || g.lastPlayedAt < cutoff;
+    }
+    if (filter === "nearPlatinum") {
+      return (
+        g.achievementTotal > 0 &&
+        g.achievementUnlocked < g.achievementTotal &&
+        g.achievementUnlocked / g.achievementTotal >= 0.8
+      );
+    }
+    if (filter === "heavy") {
+      return getDiskSize(g) >= 50 * 1024 * 1024 * 1024;
+    }
+    if (filter === "onlineFix") {
+      const hasOverride = g.targets.some((tgt) =>
+        Object.keys(tgt.dllOverrides ?? {}).some((k) =>
+          k.toLowerCase().includes("onlinefix")
+        )
+      );
+      const hasTagOrGenre = [...g.tags, ...(g.genres ?? [])].some((x) => {
+        const low = x.toLowerCase();
+        return (
+          low.includes("online") ||
+          low.includes("multiplayer") ||
+          low.includes("co-op") ||
+          low.includes("кооп") ||
+          low.includes("мультиплеер") ||
+          low.includes("сетев")
+        );
+      });
+      return hasOverride || hasTagOrGenre;
+    }
+    return true;
+  }
+
+  const baseVisibleGames = $derived.by(() => {
     const q = search.trim().toLowerCase();
-    const list = games.filter((g) => {
+    return games.filter((g) => {
       if (showHidden ? !g.isHidden : g.isHidden) return false;
       if (selectedCollectionId && !g.collections.includes(selectedCollectionId)) return false;
       if (installedOnly && !g.targets.some((t) => t.isInstalled)) return false;
-      if (smartFilter === "steam" && !g.targets.some((t) => t.runnerType === "steam")) return false;
-      if (smartFilter === "local" && !g.targets.some((t) => t.runnerType !== "steam")) return false;
-      if (smartFilter === "merged" && g.targets.length < 2) return false;
       if (q) {
         const titleHit = g.title.toLowerCase().includes(q);
         const tagHit = g.tags.some((tg) => tg.toLowerCase().includes(q));
-        if (!titleHit && !tagHit) return false;
+        const genreHit = (g.genres ?? []).some((gn) => gn.toLowerCase().includes(q));
+        if (!titleHit && !tagHit && !genreHit) return false;
       }
       return true;
     });
+  });
 
-    const getDiskSize = (g: Game) =>
-      g.targets.reduce((acc, tgt) => Math.max(acc, tgt.diskSizeBytes ?? 0), 0);
+  const smartFilterItems = $derived(
+    [
+      { id: "all" as const, label: t(lang, "filterAll") },
+      { id: "steam" as const, label: t(lang, "filterSteam") },
+      { id: "local" as const, label: t(lang, "filterLocal") },
+      { id: "merged" as const, label: t(lang, "filterMerged") },
+      {
+        id: "unplayed30" as const,
+        label: lang === "ru" ? "Не играл > 30д" : "Unplayed > 30d",
+      },
+      {
+        id: "nearPlatinum" as const,
+        label: lang === "ru" ? "Почти платина" : "Near Platinum",
+      },
+      {
+        id: "heavy" as const,
+        label: lang === "ru" ? "> 50 ГБ" : "> 50 GB",
+      },
+      {
+        id: "onlineFix" as const,
+        label: lang === "ru" ? "Онлайн / Online-Fix" : "Online / Co-op",
+      },
+    ].map((item) => ({
+      ...item,
+      count:
+        item.id === "all"
+          ? baseVisibleGames.length
+          : baseVisibleGames.filter((g) => matchesSmartFilter(g, item.id)).length,
+    }))
+  );
 
+  const filteredGames = $derived.by(() => {
+    const list = baseVisibleGames.filter((g) => matchesSmartFilter(g, smartFilter));
     return [...list].sort((a, b) => {
       if (sortBy === "title") return a.title.localeCompare(b.title);
       if (sortBy === "playtime") return b.totalPlaytimeSec - a.totalPlaytimeSec;
@@ -320,6 +437,32 @@
       <!-- Custom Glass Sort Select -->
       <GlassSelect bind:value={sortBy} options={sortOptions} compact />
 
+      <!-- Bulk auto-fetch missing posters, heroes, logos & metadata -->
+      <button
+        type="button"
+        disabled={bulkArtBusy}
+        class="glass-pill px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+        title={lang === "ru"
+          ? "Подтянуть недостающие обложки, логотипы и метаданные для всей библиотеки"
+          : "Auto-fetch missing posters, heroes, logos & metadata for entire library"}
+        onmouseenter={() => uiAudio.playHover()}
+        onclick={() => {
+          uiAudio.playClick();
+          onBulkFetchArt();
+        }}
+      >
+        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)] {bulkArtBusy ? 'animate-spin' : ''}" />
+        <span>
+          {#if bulkArtBusy && bulkArtProgress}
+            {bulkArtProgress.current}/{bulkArtProgress.total}
+          {:else if bulkArtBusy}
+            ...
+          {:else}
+            {lang === "ru" ? "Одеть библиотеку" : "Auto-Art"}
+          {/if}
+        </span>
+      </button>
+
       <!-- Add local game -->
       <button
         type="button"
@@ -338,27 +481,27 @@
 
   <!-- Smart Filter bar + Poster Size (S / M / L) -->
   <div class="px-8 py-3 flex items-center justify-between gap-4 text-xs">
-    <div class="flex items-center gap-2 flex-wrap">
+    <div class="flex items-center gap-1.5 flex-wrap">
       <Filter class="w-3.5 h-3.5 text-[var(--text-secondary)] mr-1" />
-      {#each [
-        { id: "all", key: "filterAll" },
-        { id: "steam", key: "filterSteam" },
-        { id: "local", key: "filterLocal" },
-        { id: "merged", key: "filterMerged" },
-      ] as f}
-        <button
-          type="button"
-          class="px-3 py-1 rounded-lg transition-all cursor-pointer"
-          style={smartFilter === f.id
-            ? "background: rgba(var(--rgb-primary), 0.22); color: var(--text-primary);"
-            : "color: var(--text-secondary);"}
-          onclick={() => {
-            uiAudio.playClick();
-            smartFilter = f.id as typeof smartFilter;
-          }}
-        >
-          {t(lang, f.key as Parameters<typeof t>[1])}
-        </button>
+      {#each smartFilterItems as f (f.id)}
+        {#if f.id === "all" || f.id === "steam" || f.id === "local" || f.count > 0 || smartFilter === f.id}
+          <button
+            type="button"
+            class="px-3 py-1 rounded-lg transition-all duration-300 flex items-center gap-1.5 cursor-pointer"
+            style={smartFilter === f.id
+              ? "background: rgba(var(--rgb-primary), 0.22); color: var(--text-primary);"
+              : "color: var(--text-secondary);"}
+            onclick={() => {
+              uiAudio.playClick();
+              smartFilter = f.id;
+            }}
+          >
+            <span>{f.label}</span>
+            {#if f.id !== "all"}
+              <span class="text-[10px] opacity-65">{f.count}</span>
+            {/if}
+          </button>
+        {/if}
       {/each}
     </div>
 
@@ -433,6 +576,8 @@
                 isRunning={runningGameIds.has(game.id)}
                 onOpen={onOpenGame}
                 onQuickPlay={onQuickPlay}
+                onHoverGame={handlePosterHover}
+                onLeaveGame={handlePosterLeave}
               />
             {/each}
           </div>
@@ -460,6 +605,8 @@
               isRunning={runningGameIds.has(game.id)}
               onOpen={onOpenGame}
               onQuickPlay={onQuickPlay}
+              onHoverGame={handlePosterHover}
+              onLeaveGame={handlePosterLeave}
             />
           {/each}
         </div>

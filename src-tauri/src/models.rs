@@ -10,6 +10,9 @@ pub struct Game {
     pub cover_path: Option<String>,
     pub hero_path: Option<String>,
     pub logo_path: Option<String>,
+    pub description: Option<String>,
+    pub genres: Vec<String>,
+    pub release_year: Option<i64>,
     pub hltb_main_min: Option<i64>,
     pub hltb_extra_min: Option<i64>,
     pub protondb_tier: Option<String>,
@@ -211,10 +214,34 @@ pub struct AppSettings {
     pub git_sync_include_secrets: bool,
     #[serde(default = "default_true")]
     pub git_sync_include_saves: bool,
+    #[serde(default = "default_animation_preset")]
+    pub animation_preset: String, // "snappy" | "ps4" | "ultra"
+    #[serde(default)]
+    pub show_fps_overlay: bool,
+    #[serde(default = "default_true")]
+    pub dynamic_ambient_enabled: bool,
+    #[serde(default = "default_sound_pack")]
+    pub sound_pack: String, // "ps4" | "ps5" | "switch" | "silent"
+    #[serde(default)]
+    pub ambient_music_enabled: bool,
+    #[serde(default = "default_ambient_volume")]
+    pub ambient_music_volume: f32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_animation_preset() -> String {
+    "ps4".to_string()
+}
+
+fn default_sound_pack() -> String {
+    "ps4".to_string()
+}
+
+fn default_ambient_volume() -> f32 {
+    0.25
 }
 
 fn default_backup_keep() -> usize {
@@ -262,8 +289,42 @@ impl Default for AppSettings {
             git_sync_repo_url: String::new(),
             git_sync_include_secrets: true,
             git_sync_include_saves: true,
+            animation_preset: "ps4".to_string(),
+            show_fps_overlay: false,
+            dynamic_ambient_enabled: true,
+            sound_pack: "ps4".to_string(),
+            ambient_music_enabled: false,
+            ambient_music_volume: 0.25,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameMetadataResult {
+    pub description: Option<String>,
+    pub genres: Vec<String>,
+    pub release_year: Option<i64>,
+    pub steam_app_id: Option<String>,
+    pub hltb_main_min: Option<i64>,
+    pub hltb_extra_min: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkArtProgress {
+    pub current: usize,
+    pub total: usize,
+    pub title: String,
+    pub updated: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BulkArtResult {
+    pub scanned: usize,
+    pub updated: usize,
+    pub skipped: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

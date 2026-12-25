@@ -185,6 +185,8 @@ pub fn run() {
             commands::fetch_steam_news,
             commands::fetch_protondb,
             commands::search_steamgriddb,
+            commands::fetch_game_metadata,
+            commands::auto_fetch_all_art,
             commands::list_running_games,
             commands::open_external,
         ])

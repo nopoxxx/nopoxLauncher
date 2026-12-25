@@ -775,6 +775,46 @@ pub async fn search_steamgriddb(
 }
 
 #[tauri::command]
+pub async fn fetch_game_metadata(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<crate::models::GameMetadataResult, String> {
+    let settings = state.db.get_settings()?;
+    let games = state.db.list_games()?;
+    let game = games
+        .into_iter()
+        .find(|g| g.id == game_id)
+        .ok_or_else(|| "Игра не найдена".to_string())?;
+
+    let meta = metadata::fetch_rich_game_metadata(
+        &game.title,
+        game.steam_app_id.as_deref(),
+        &settings.language,
+    )
+    .await?;
+
+    state.db.update_game_rich_metadata(
+        &game.id,
+        meta.description.as_deref(),
+        Some(&meta.genres),
+        meta.release_year,
+        meta.steam_app_id.as_deref(),
+        meta.hltb_main_min,
+        meta.hltb_extra_min,
+    )?;
+
+    Ok(meta)
+}
+
+#[tauri::command]
+pub async fn auto_fetch_all_art(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<crate::models::BulkArtResult, String> {
+    metadata::auto_fetch_all_art(app, &state.db).await
+}
+
+#[tauri::command]
 pub fn list_running_games(state: State<'_, AppState>) -> Vec<String> {
     state
         .tracker

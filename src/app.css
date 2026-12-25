@@ -19,6 +19,9 @@
   --rgb-error: 255, 107, 122;
 
   --glass-opacity: 0.82;
+  --motion-scale: 1;
+  --ambient-rgb: 180, 151, 255;
+  --ambient-opacity: 0;
 
   --accent: rgb(var(--rgb-primary));
   --accent-fg: rgb(var(--rgb-on-primary));
@@ -65,6 +68,27 @@ body,
       90% 80% at 95% 100%,
       rgba(var(--rgb-secondary), 0.1) 0%,
       transparent 55%
+    );
+}
+
+.app-shell::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  transform: translateZ(0);
+  opacity: var(--ambient-opacity, 0);
+  transition: opacity 720ms ease;
+  background: radial-gradient(
+      95% 80% at 58% 15%,
+      rgba(var(--ambient-rgb), 0.24) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      75% 70% at 15% 88%,
+      rgba(var(--ambient-rgb), 0.14) 0%,
+      transparent 58%
     );
 }
 
@@ -176,35 +200,37 @@ body,
 }
 
 .page-enter {
-  animation: pageEnter 520ms var(--ease-ps4) backwards;
+  animation: pageEnter calc(520ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
 }
 
 .game-open-enter {
-  animation: gameOpenEnter 620ms var(--ease-ps4) backwards;
+  animation: gameOpenEnter calc(620ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
 }
 
 .detail-hero-enter {
-  animation: detailHeroEnter 820ms var(--ease-ps4) backwards;
+  animation: detailHeroEnter calc(820ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
 }
 
 .detail-body-enter {
-  animation: detailBodyEnter 660ms var(--ease-ps4) 110ms backwards;
+  animation: detailBodyEnter calc(660ms * var(--motion-scale, 1)) var(--ease-ps4)
+    calc(110ms * var(--motion-scale, 1)) backwards;
 }
 
 .card-stagger {
-  animation: cardStaggerEnter 520ms var(--ease-ps4) calc(var(--card-idx, 0) * 35ms) backwards;
+  animation: cardStaggerEnter calc(520ms * var(--motion-scale, 1)) var(--ease-ps4)
+    calc(var(--card-idx, 0) * 35ms * var(--motion-scale, 1)) backwards;
 }
 
 .modal-backdrop-enter {
-  animation: modalBackdropEnter 340ms ease-out backwards;
+  animation: modalBackdropEnter calc(340ms * var(--motion-scale, 1)) ease-out backwards;
 }
 
 .modal-card-enter {
-  animation: modalCardEnter 480ms var(--ease-ps4) backwards;
+  animation: modalCardEnter calc(480ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
 }
 
 .dropdown-enter {
-  animation: dropdownEnter 320ms var(--ease-ps4) backwards;
+  animation: dropdownEnter calc(320ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
   transform-origin: top right;
 }
 
@@ -270,9 +296,9 @@ body,
 }
 
 .poster-card {
-  transition: transform 460ms var(--ease-ps4),
-    box-shadow 460ms var(--ease-ps4),
-    border-color 380ms ease;
+  transition: transform calc(460ms * var(--motion-scale, 1)) var(--ease-ps4),
+    box-shadow calc(460ms * var(--motion-scale, 1)) var(--ease-ps4),
+    border-color calc(380ms * var(--motion-scale, 1)) ease;
 }
 
 .poster-card:hover {

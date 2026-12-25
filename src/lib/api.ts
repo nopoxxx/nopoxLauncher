@@ -7,11 +7,14 @@ import type {
   AddLocalGameInput,
   AppSettings,
   Aria2Status,
+  BulkArtProgress,
+  BulkArtResult,
   Collection,
   DiskLibraryInfo,
   DownloadSource,
   Game,
   GameLogLine,
+  GameMetadataResult,
   GameStateEvent,
   GitSyncStatus,
   GlobalStats,
@@ -188,7 +191,12 @@ export const api = {
     steamAppId: string | null,
     kind: "grids" | "heroes" | "logos"
   ) => invoke<SteamGridAsset[]>("search_steamgriddb", { query, steamAppId, kind }),
+  fetchGameMetadata: (gameId: string) =>
+    invoke<GameMetadataResult>("fetch_game_metadata", { gameId }),
+  autoFetchAllArt: () => invoke<BulkArtResult>("auto_fetch_all_art"),
 
+  onBulkArtProgress: (cb: (p: BulkArtProgress) => void): Promise<UnlistenFn> =>
+    listen<BulkArtProgress>("art:bulk-progress", (e) => cb(e.payload)),
   onInirThemeUpdated: (cb: (palette: InirPalette) => void): Promise<UnlistenFn> =>
     listen<InirPalette>("theme:inir-updated", (e) => cb(e.payload)),
   onGameState: (cb: (evt: GameStateEvent) => void): Promise<UnlistenFn> =>

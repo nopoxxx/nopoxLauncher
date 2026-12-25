@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FolderOpen, Search, X } from "lucide-svelte";
+  import { FolderOpen, Search, Trash2, X } from "lucide-svelte";
   import { api } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
@@ -93,6 +93,16 @@
       </div>
 
       <div class="flex gap-2 text-xs">
+        {#if kind === "logos" && game.logoPath}
+          <button
+            type="button"
+            class="glass-pill px-3 py-2 rounded-xl text-red-300 flex items-center gap-1.5 cursor-pointer"
+            title={lang === "ru" ? "Убрать логотип (показывать текст)" : "Clear logo (use title text)"}
+            onclick={() => applyArt("")}
+          >
+            <Trash2 class="w-3.5 h-3.5" />
+          </button>
+        {/if}
         <button
           type="button"
           class="glass-pill px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer"
@@ -119,14 +129,19 @@
       </div>
     {/if}
 
-    <div class="flex-1 overflow-y-auto grid grid-cols-3 sm:grid-cols-4 gap-3 min-h-[160px]">
+    <div class="flex-1 overflow-y-auto grid {kind === 'logos' ? 'grid-cols-2 sm:grid-cols-3' : 'grid-cols-3 sm:grid-cols-4'} gap-3 min-h-[160px]">
       {#each results as asset (asset.id)}
         <button
           type="button"
-          class="rounded-xl overflow-hidden border border-white/10 hover:border-[var(--accent)] transition-all cursor-pointer bg-black/40"
+          class="rounded-xl overflow-hidden border border-white/10 hover:border-[var(--accent)] transition-all cursor-pointer bg-black/45 {kind === 'logos' ? 'p-3 h-28 flex items-center justify-center' : ''}"
           onclick={() => applyArt(asset.url)}
         >
-          <img src={asset.thumb || asset.url} alt="" loading="lazy" class="w-full h-full object-cover" />
+          <img
+            src={asset.thumb || asset.url}
+            alt=""
+            loading="lazy"
+            class="w-full h-full {kind === 'logos' ? 'object-contain' : 'object-cover'}"
+          />
         </button>
       {/each}
     </div>

@@ -52,6 +52,9 @@ export interface Game {
   coverPath: string | null;
   heroPath: string | null;
   logoPath: string | null;
+  description: string | null;
+  genres: string[];
+  releaseYear: number | null;
   hltbMainMin: number | null;
   hltbExtraMin: number | null;
   protondbTier: string | null;
@@ -147,6 +150,34 @@ export interface AppSettings {
   gitSyncRepoUrl: string;
   gitSyncIncludeSecrets: boolean;
   gitSyncIncludeSaves: boolean;
+  animationPreset: "snappy" | "ps4" | "ultra";
+  showFpsOverlay: boolean;
+  dynamicAmbientEnabled: boolean;
+  soundPack: "ps4" | "ps5" | "switch" | "silent";
+  ambientMusicEnabled: boolean;
+  ambientMusicVolume: number;
+}
+
+export interface GameMetadataResult {
+  description: string | null;
+  genres: string[];
+  releaseYear: number | null;
+  steamAppId: string | null;
+  hltbMainMin: number | null;
+  hltbExtraMin: number | null;
+}
+
+export interface BulkArtProgress {
+  current: number;
+  total: number;
+  title: string;
+  updated: number;
+}
+
+export interface BulkArtResult {
+  scanned: number;
+  updated: number;
+  skipped: number;
 }
 
 export interface SteamNewsItem {
