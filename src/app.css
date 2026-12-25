@@ -403,6 +403,28 @@ body,
   box-shadow: 0 10px 28px -10px rgba(16, 185, 129, 0.35);
 }
 
+@keyframes launchSlideBar {
+  0% {
+    transform: translate3d(-100%, 0, 0);
+  }
+  100% {
+    transform: translate3d(260%, 0, 0);
+  }
+}
+
+.launch-indeterminate-bar {
+  width: 42%;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(var(--rgb-primary)) 45%,
+    rgba(var(--rgb-secondary), 0.95) 80%,
+    transparent 100%
+  );
+  will-change: transform;
+  animation: launchSlideBar 1.35s cubic-bezier(0.35, 0.1, 0.25, 1) infinite;
+}
+
 .glass-sidebar {
   background: rgba(var(--rgb-surface-low), calc(var(--glass-opacity) * 0.84));
   border-right: 1px solid var(--border-subtle);
