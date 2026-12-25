@@ -120,7 +120,46 @@ body,
 
 .scroll-gpu {
   overscroll-behavior: contain;
-  -webkit-overflow-scrolling: touch;
+}
+
+.gpu-scroll-viewport {
+  overflow-y: hidden !important;
+  position: relative;
+}
+
+.gpu-scroll-viewport > :not([data-gpu-scrollbar]) {
+  flex-shrink: 0;
+}
+
+.gpu-scrollbar-rail {
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  right: 3px;
+  width: 7px;
+  z-index: 30;
+  border-radius: 999px;
+  opacity: 0.32;
+  transition: opacity 280ms ease, width 200ms ease;
+  cursor: pointer;
+}
+
+.gpu-scrollbar-rail:hover,
+.gpu-scrollbar-rail.gpu-scrollbar-active {
+  opacity: 0.92;
+}
+
+.gpu-scrollbar-thumb {
+  width: 100%;
+  border-radius: 999px;
+  background: rgba(var(--rgb-outline), 0.55);
+  will-change: transform;
+  transition: background 200ms ease;
+}
+
+.gpu-scrollbar-rail:hover .gpu-scrollbar-thumb,
+.gpu-scrollbar-rail.gpu-scrollbar-active .gpu-scrollbar-thumb {
+  background: rgba(var(--rgb-primary), 0.78);
 }
 
 .paint-contain {

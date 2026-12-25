@@ -241,26 +241,28 @@
     ro.observe(sc);
     if (gs) ro.observe(gs);
 
-    const onScroll = () => {
+    const onGpuScroll = (e: Event) => {
+      const y = (e as CustomEvent<{ y: number }>).detail?.y ?? 0;
       const offsetTop = gs?.offsetTop ?? 0;
-      const relY = Math.max(0, sc.scrollTop - offsetTop);
+      const relY = Math.max(0, y - offsetTop);
       const nextRow = Math.floor(relY / Math.max(120, gridMetrics.rowH));
       if (nextRow !== currentTopRow) {
         currentTopRow = nextRow;
       }
     };
 
-    sc.addEventListener("scroll", onScroll, { passive: true });
+    sc.addEventListener("gpuscroll", onGpuScroll);
     return () => {
       ro.disconnect();
-      sc.removeEventListener("scroll", onScroll);
+      sc.removeEventListener("gpuscroll", onGpuScroll);
     };
   });
 
   const virtualGrid = $derived.by(() => {
     const { cols, rowH, gridStyle } = gridMetrics;
 
-    if (filteredGames.length <= 42) {
+    // Below 120 games, keep DOM static during scroll for uninterrupted 155+ FPS GPU glides
+    if (filteredGames.length <= 120) {
       return {
         items: filteredGames,
         baseIdx: 0,
