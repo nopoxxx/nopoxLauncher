@@ -119,7 +119,14 @@ pub fn open_log_window(app: &AppHandle, game_id: &str, game_title: &str) -> Resu
     Ok(())
 }
 
-fn query_niri_windows() -> Option<Vec<(u64, String, String)>> {
+struct NiriWindowInfo {
+    id: u64,
+    app_id: String,
+    title: String,
+    is_floating: bool,
+}
+
+fn query_niri_windows() -> Option<Vec<NiriWindowInfo>> {
     let out = Command::new("niri")
         .args(["msg", "-j", "windows"])
         .output()
@@ -142,14 +149,90 @@ fn query_niri_windows() -> Option<Vec<(u64, String, String)>> {
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .to_string();
+        let is_floating = w
+            .get("is_floating")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
         if id > 0 {
-            res.push((id, app_id, title));
+            res.push(NiriWindowInfo {
+                id,
+                app_id,
+                title,
+                is_floating,
+            });
         }
     }
     Some(res)
 }
 
+fn query_niri_focused_output_size() -> Option<(u32, u32)> {
+    let out = Command::new("niri")
+        .args(["msg", "-j", "focused-output"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let logical = val.get("logical")?;
+    let w = logical.get("width").and_then(|v| v.as_u64())? as u32;
+    let h = logical.get("height").and_then(|v| v.as_u64())? as u32;
+    if w > 0 && h > 0 {
+        Some((w, h))
+    } else {
+        None
+    }
+}
+
+fn float_and_size_niri_splash(splash_id: u64, is_floating: bool, w: u32, h: u32) {
+    let id_str = splash_id.to_string();
+    if !is_floating {
+        let _ = Command::new("niri")
+            .args(["msg", "action", "move-window-to-floating", "--id", &id_str])
+            .output();
+    }
+    let _ = Command::new("niri")
+        .args([
+            "msg",
+            "action",
+            "set-window-width",
+            "--id",
+            &id_str,
+            &w.to_string(),
+        ])
+        .output();
+    let _ = Command::new("niri")
+        .args([
+            "msg",
+            "action",
+            "set-window-height",
+            "--id",
+            &id_str,
+            &h.to_string(),
+        ])
+        .output();
+    if let Some((out_w, out_h)) = query_niri_focused_output_size() {
+        let cx = out_w.saturating_sub(w) / 2;
+        let cy = out_h.saturating_sub(h) / 2;
+        let _ = Command::new("niri")
+            .args([
+                "msg",
+                "action",
+                "move-floating-window",
+                "--id",
+                &id_str,
+                "-x",
+                &cx.to_string(),
+                "-y",
+                &cy.to_string(),
+            ])
+            .output();
+    }
+}
+
 static LAUNCH_SPLASH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+const LAUNCH_SPLASH_W: u32 = 420;
+const LAUNCH_SPLASH_H: u32 = 216;
 
 fn is_ignored_splash_trigger(app_id: &str, title: &str) -> bool {
     let a = app_id.to_ascii_lowercase();
@@ -173,8 +256,8 @@ pub fn close_launch_splash_window(app: &AppHandle) {
     }
 }
 
-/// Opens a standalone floating frameless launch splash window (fixed-size so Wayland/niri floats it)
-/// and automatically closes it the instant the actual game window appears on the compositor.
+/// Opens a compact standalone floating frameless launch splash window (420x216, explicitly floated
+/// & centered on niri) and automatically closes it the instant the actual game window appears.
 pub fn open_launch_splash_window(
     app: &AppHandle,
     game_id: &str,
@@ -183,8 +266,8 @@ pub fn open_launch_splash_window(
     subtitle: Option<&str>,
 ) -> Result<(), String> {
     let gen = LAUNCH_SPLASH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-    let baseline: std::collections::HashSet<u64> = query_niri_windows()
-        .map(|list| list.into_iter().map(|(id, _, _)| id).collect())
+    let mut baseline: std::collections::HashSet<u64> = query_niri_windows()
+        .map(|list| list.into_iter().map(|w| w.id).collect())
         .unwrap_or_default();
     let has_niri = !baseline.is_empty()
         || Command::new("which")
@@ -208,18 +291,23 @@ pub fn open_launch_splash_window(
         url.push_str(&format!("&subtitle={}", url_encode(sub)));
     }
 
-    WebviewWindowBuilder::new(app, "launch-splash", WebviewUrl::App(url.into()))
-        .title(format!("Launching — {game_title}"))
-        .inner_size(480.0, 264.0)
-        .min_inner_size(480.0, 264.0)
-        .max_inner_size(480.0, 264.0)
+    let splash_title = format!("Launching — {game_title}");
+    let splash_win = WebviewWindowBuilder::new(app, "launch-splash", WebviewUrl::App(url.into()))
+        .title(splash_title)
+        .inner_size(LAUNCH_SPLASH_W as f64, LAUNCH_SPLASH_H as f64)
+        .min_inner_size(360.0, 188.0)
+        .max_inner_size(460.0, 250.0)
         .decorations(false)
         .transparent(true)
-        .resizable(false)
+        .resizable(true)
         .always_on_top(true)
         .center()
         .build()
         .map_err(|e| format!("Не удалось открыть окно запуска: {e}"))?;
+    let _ = splash_win.set_size(tauri::LogicalSize::new(
+        LAUNCH_SPLASH_W as f64,
+        LAUNCH_SPLASH_H as f64,
+    ));
 
     let app_w = app.clone();
     std::thread::spawn(move || {
@@ -231,9 +319,48 @@ pub fn open_launch_splash_window(
             return;
         }
 
+        // Immediately catch the newly mapped splash window in niri and force compact floating 420x216 centered
+        let float_deadline = std::time::Instant::now() + std::time::Duration::from_millis(1400);
+        let mut splash_niri_id: Option<u64> = None;
+        while std::time::Instant::now() < float_deadline {
+            if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(windows) = query_niri_windows() {
+                if let Some(sw) = windows.iter().find(|w| {
+                    !baseline.contains(&w.id)
+                        && w.title.to_ascii_lowercase().starts_with("launching —")
+                }) {
+                    splash_niri_id = Some(sw.id);
+                    baseline.insert(sw.id);
+                    float_and_size_niri_splash(
+                        sw.id,
+                        sw.is_floating,
+                        LAUNCH_SPLASH_W,
+                        LAUNCH_SPLASH_H,
+                    );
+                    if let Some(win) = app_w.get_webview_window("launch-splash") {
+                        let _ = win.set_size(tauri::LogicalSize::new(
+                            LAUNCH_SPLASH_W as f64,
+                            LAUNCH_SPLASH_H as f64,
+                        ));
+                    }
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        // Re-assert exact floating dimensions once after GTK's initial WebKit paint
+        if let Some(sid) = splash_niri_id {
+            std::thread::sleep(std::time::Duration::from_millis(80));
+            if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                float_and_size_niri_splash(sid, true, LAUNCH_SPLASH_W, LAUNCH_SPLASH_H);
+            }
+        }
+
         // Wait up to 90 seconds polling niri every 250ms for the real game window to appear
         let start = std::time::Instant::now();
-        std::thread::sleep(std::time::Duration::from_millis(450));
         while start.elapsed() < std::time::Duration::from_secs(90) {
             if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
                 break;
@@ -242,8 +369,8 @@ pub fn open_launch_splash_window(
                 break;
             }
             if let Some(windows) = query_niri_windows() {
-                let game_window_appeared = windows.iter().any(|(id, app_id, title)| {
-                    !baseline.contains(id) && !is_ignored_splash_trigger(app_id, title)
+                let game_window_appeared = windows.iter().any(|w| {
+                    !baseline.contains(&w.id) && !is_ignored_splash_trigger(&w.app_id, &w.title)
                 });
                 if game_window_appeared {
                     // Brief grace so the first frame of the game window is mapped smoothly

@@ -412,17 +412,32 @@ body,
   }
 }
 
+@keyframes launchHeroDrift {
+  0% {
+    transform: scale(1.03) translate3d(0, 0, 0);
+  }
+  100% {
+    transform: scale(1.11) translate3d(-1.5%, -1.5%, 0);
+  }
+}
+
+.launch-hero-bg {
+  will-change: transform;
+  animation: launchHeroDrift 14s ease-out forwards;
+}
+
 .launch-indeterminate-bar {
-  width: 42%;
+  width: 44%;
   background: linear-gradient(
     90deg,
     transparent 0%,
     rgb(var(--rgb-primary)) 45%,
-    rgba(var(--rgb-secondary), 0.95) 80%,
+    rgba(var(--rgb-secondary), 0.98) 78%,
     transparent 100%
   );
+  box-shadow: 0 0 12px rgba(var(--rgb-primary), 0.75);
   will-change: transform;
-  animation: launchSlideBar 1.35s cubic-bezier(0.35, 0.1, 0.25, 1) infinite;
+  animation: launchSlideBar 1.25s cubic-bezier(0.35, 0.1, 0.25, 1) infinite;
 }
 
 .glass-sidebar {
