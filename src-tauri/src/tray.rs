@@ -24,6 +24,7 @@ pub fn setup_tray(
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
         .menu(&menu)
+        .show_menu_on_left_click(false)
         .tooltip("nopoxLauncher")
         .on_menu_event(move |app, event| {
             let id = event.id().as_ref();
