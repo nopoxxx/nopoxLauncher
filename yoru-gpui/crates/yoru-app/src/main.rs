@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use theme::YoruTheme;
 use yoru_core::art_cache;
 use yoru_core::audio_viz::AudioVizManager;
+use yoru_core::backups;
 use yoru_core::db::Database;
 use yoru_core::discord_rpc::DiscordRpc;
 use yoru_core::disks;
@@ -24,7 +25,7 @@ use yoru_core::events::{EventBus, YoruEvent};
 use yoru_core::importers::{external, prism, steam};
 use yoru_core::models::{
     AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource, ExternalLauncherGame,
-    Game, HydraDownloadEntry, InirPalette, PrismInstance, ShaderCacheEntry,
+    Game, HydraDownloadEntry, InirPalette, PrismInstance, SaveBackupEntry, ShaderCacheEntry,
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{launch_game_target, panic_kill_game, RunningTracker};
@@ -125,6 +126,7 @@ struct YoruApp {
     disks_info: Vec<DiskLibraryInfo>,
     shader_caches: Vec<ShaderCacheEntry>,
     external_games: Vec<ExternalLauncherGame>,
+    game_backups: Vec<SaveBackupEntry>,
 
     // Mathematical Cat Mascot State (continuous spring targets)
     mascot_enabled: bool,
@@ -269,6 +271,7 @@ impl YoruApp {
             disks_info,
             shader_caches,
             external_games: Vec::new(),
+            game_backups: Vec::new(),
             mascot_enabled: true,
             mascot_bubbles: true,
             pet_t: 0.0,
@@ -335,14 +338,14 @@ impl YoruApp {
             target > 0.5 || *v > 0.01
         });
 
-        // 4. 240Hz Dynamic Ambient RGB+Alpha slow silky crossfade (with 260ms hover debounce)
+        // 4. 240Hz Dynamic Ambient RGB+Alpha smooth crossfade (90ms debounce)
         if let Some((pending_game, due)) = self.ambient_pending.clone() {
             if now >= due {
                 self.ambient_pending = None;
                 self.apply_ambient_for_game(pending_game.as_ref());
             }
         }
-        let amb_alpha = 1.0 - (-dt * 1.75).exp();
+        let amb_alpha = 1.0 - (-dt * 2.4).exp();
         self.ambient_current.0 += (self.ambient_target.0 - self.ambient_current.0) * amb_alpha;
         self.ambient_current.1 += (self.ambient_target.1 - self.ambient_current.1) * amb_alpha;
         self.ambient_current.2 += (self.ambient_target.2 - self.ambient_current.2) * amb_alpha;
@@ -385,8 +388,7 @@ impl YoruApp {
     }
 
     fn update_ambient_for_game(&mut self, game: Option<&Game>) {
-        // 260ms debounce so fast cursor sweeps across cards never flash the background
-        self.ambient_pending = Some((game.cloned(), Instant::now() + Duration::from_millis(260)));
+        self.ambient_pending = Some((game.cloned(), Instant::now() + Duration::from_millis(90)));
     }
 
     fn apply_ambient_for_game(&mut self, game: Option<&Game>) {
@@ -490,14 +492,17 @@ impl YoruApp {
         let dl = self.downloads.clone();
         let down = self.settings.download_max_down_kbps;
         let up = self.settings.download_max_up_kbps;
+        let bg = cx.background_executor().clone();
         cx.spawn(async move |view, cx| {
-            let status = tokio::task::spawn_blocking(move || {
-                let rt = tokio::runtime::Runtime::new().ok()?;
-                Some(rt.block_on(dl.get_status(down, up)))
-            })
-            .await
-            .ok()
-            .flatten();
+            let status = bg
+                .spawn(async move {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()?;
+                    Some(rt.block_on(dl.get_status(down, up)))
+                })
+                .await;
             let _ = view.update(cx, |app, cx| {
                 if let Some(st) = status {
                     app.aria2_status = Some(st);
@@ -512,6 +517,7 @@ impl YoruApp {
         self.selected_game_id = Some(game.id.clone());
         self.section = NavSection::Library;
         self.search_focused = false;
+        self.game_backups = backups::list_save_backups(&game.id);
         self.trigger_page_transition();
         art_cache::prefetch_detail_art(game.clone(), self.events.clone());
         cx.notify();
@@ -642,16 +648,19 @@ impl YoruApp {
         let db = self.db.clone();
         let settings = self.settings.clone();
         let events = self.events.clone();
+        let bg = cx.background_executor().clone();
         self.toast("Синхронизация Steam...");
         cx.notify();
         cx.spawn(async move |view, cx| {
-            let res = tokio::task::spawn_blocking(move || {
-                let rt = tokio::runtime::Runtime::new().ok()?;
-                Some(rt.block_on(steam::sync_steam_library(&db, &settings)))
-            })
-            .await
-            .ok()
-            .flatten();
+            let res = bg
+                .spawn(async move {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .ok()?;
+                    Some(rt.block_on(steam::sync_steam_library(&db, &settings)))
+                })
+                .await;
             let _ = view.update(cx, |app, cx| {
                 app.refresh_data();
                 art_cache::prefetch_missing_covers(
@@ -2005,6 +2014,105 @@ impl YoruApp {
             body = body.child(list);
         }
 
+        // Save Backups (Ludusavi / prefix archive)
+        {
+            let g_bak = game.clone();
+            let mut b_section = div()
+                .p_5()
+                .rounded_2xl()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_secondary)
+                                .child(format!("БЭКАПЫ СЕЙВОВ ({})", self.game_backups.len())),
+                        )
+                        .child(
+                            div()
+                                .id("btn-backup-now")
+                                .px_3()
+                                .py_1()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .bg(t.primary_alpha(0.2))
+                                .border_1()
+                                .border_color(t.primary_alpha(0.45))
+                                .text_color(t.text_primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let keep = this.settings.save_backup_keep_count;
+                                    match backups::backup_game_saves(&g_bak, keep) {
+                                        Ok(entry) => {
+                                            this.game_backups = backups::list_save_backups(&g_bak.id);
+                                            this.toast(format!(
+                                                "Бэкап создан ({})",
+                                                format_bytes(entry.size_bytes as i64)
+                                            ));
+                                        }
+                                        Err(e) => this.toast(e),
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("+ Бэкап сейчас"),
+                        ),
+                );
+            for bak in self.game_backups.iter().take(5) {
+                let g_res = game.clone();
+                let bid = bak.id.clone();
+                b_section = b_section.child(
+                    div()
+                        .p_2()
+                        .rounded_xl()
+                        .bg(t.surface_high)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .child(format!(
+                                    "{} • {}",
+                                    bak.id,
+                                    format_bytes(bak.size_bytes as i64)
+                                )),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("res-bak-{}", bak.id)))
+                                .px_3()
+                                .py(px(2.0))
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .text_xs()
+                                .bg(t.surface_container)
+                                .text_color(t.text_primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match backups::restore_save_backup(&g_res, &bid) {
+                                        Ok(_) => this.toast("Сохранения восстановлены!"),
+                                        Err(e) => this.toast(e),
+                                    }
+                                    cx.notify();
+                                }))
+                                .child("Восстановить"),
+                        ),
+                );
+            }
+            body = body.child(b_section);
+        }
+
         page.child(body)
     }
 
@@ -2506,9 +2614,13 @@ impl YoruApp {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 let dl = this.downloads.clone();
                                                 let g = gid_rm.clone();
+                                                let bg = cx.background_executor().clone();
                                                 cx.spawn(async move |view, cx| {
-                                                    let _ = tokio::task::spawn_blocking(move || {
-                                                        if let Ok(rt) = tokio::runtime::Runtime::new() {
+                                                    bg.spawn(async move {
+                                                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                                                            .enable_all()
+                                                            .build()
+                                                        {
                                                             let _ = rt.block_on(dl.remove(&g));
                                                         }
                                                     })
@@ -2681,11 +2793,15 @@ impl YoruApp {
                                     let up = this.settings.download_max_up_kbps;
                                     let u = first_uri.clone();
                                     let tt = title_dl.clone();
+                                    let bg = cx.background_executor().clone();
                                     this.toast(format!("Добавлено в aria2c: {tt}"));
                                     cx.notify();
                                     cx.spawn(async move |view, cx| {
-                                        let _ = tokio::task::spawn_blocking(move || {
-                                            if let Ok(rt) = tokio::runtime::Runtime::new() {
+                                        bg.spawn(async move {
+                                            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+                                                .enable_all()
+                                                .build()
+                                            {
                                                 let _ = rt.block_on(dl.add_uri(&u, &dest, down, up));
                                             }
                                         })
@@ -2898,13 +3014,34 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Full-window smooth slow Dynamic Ambient layer (covers entire app evenly, not just side!)
+            // Top-centered + soft left/right side Dynamic Ambient glow (even, balanced, never stuck in one corner!)
             .when(aa > 0.004, |el| {
+                let side_hsla: Hsla = gpui::Rgba {
+                    r: ar,
+                    g: ag,
+                    b: ab,
+                    a: aa * 0.42,
+                }
+                .into();
                 el.child(
                     div().absolute().inset_0().bg(linear_gradient(
-                        160.0,
+                        180.0,
                         linear_color_stop(ambient_hsla, 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.95),
+                        linear_color_stop(rgba(0x00000000), 0.72),
+                    )),
+                )
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        90.0,
+                        linear_color_stop(side_hsla, 0.0),
+                        linear_color_stop(rgba(0x00000000), 0.28),
+                    )),
+                )
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        270.0,
+                        linear_color_stop(side_hsla, 0.0),
+                        linear_color_stop(rgba(0x00000000), 0.28),
                     )),
                 )
             })
@@ -3119,7 +3256,67 @@ fn format_bytes(bytes: i64) -> String {
     }
 }
 
+fn focus_existing_yoru_on_niri() {
+    let Ok(out) = std::process::Command::new("niri")
+        .args(["msg", "-j", "windows"])
+        .output()
+    else {
+        return;
+    };
+    if !out.status.success() {
+        return;
+    }
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+        return;
+    };
+    let Some(arr) = val.as_array() else {
+        return;
+    };
+    for w in arr {
+        let app_id = w
+            .get("app_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if app_id.contains("yoru") {
+            if let Some(id) = w.get("id").and_then(|v| v.as_u64()) {
+                let _ = std::process::Command::new("niri")
+                    .args(["msg", "action", "focus-window", "--id", &id.to_string()])
+                    .output();
+                break;
+            }
+        }
+    }
+}
+
+fn acquire_single_instance() -> Option<std::os::unix::net::UnixListener> {
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+    let sock_path = std::env::var("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir())
+        .join("yoru.sock");
+    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+        let _ = stream.write_all(b"FOCUS\n");
+        let _ = stream.flush();
+        focus_existing_yoru_on_niri();
+        return None;
+    }
+    let _ = std::fs::remove_file(&sock_path);
+    UnixListener::bind(&sock_path).ok()
+}
+
 fn main() {
+    let Some(instance_listener) = acquire_single_instance() else {
+        return;
+    };
+    std::thread::spawn(move || {
+        for conn in instance_listener.incoming().flatten() {
+            drop(conn);
+            focus_existing_yoru_on_niri();
+        }
+    });
+
     let db = Arc::new(Database::open().expect("Failed to open Yoru SQLite database"));
     let tracker = Arc::new(RunningTracker::default());
     let discord = Arc::new(DiscordRpc::default());
