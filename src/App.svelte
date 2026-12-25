@@ -514,7 +514,7 @@
               }}
             />
           {:else if activeSection === "tools"}
-            <ToolsView lang={settings.language} onNotify={showToast} />
+            <ToolsView lang={settings.language} onNotify={showToast} onRefresh={refreshAll} />
           {:else}
             <SettingsView
               {settings}

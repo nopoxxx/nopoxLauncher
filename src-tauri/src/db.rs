@@ -161,6 +161,14 @@ impl Database {
         );
         let _ = conn.execute("ALTER TABLE games ADD COLUMN release_year INTEGER", []);
         let _ = conn.execute("ALTER TABLE collections ADD COLUMN filter_json TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE game_launch_targets ADD COLUMN use_wayland INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE game_launch_targets ADD COLUMN gamescope_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
         Ok(())
     }
 
@@ -246,7 +254,8 @@ impl Database {
                 .prepare(
                     "SELECT id, game_id, label, runner_type, exe_path, install_dir,
                             disk_size_bytes, wine_prefix, proton_version, env_json,
-                            dll_overrides_json, use_gamemode, is_installed, custom_ach_path
+                            dll_overrides_json, use_gamemode, is_installed, custom_ach_path,
+                            use_wayland, gamescope_json
                      FROM game_launch_targets",
                 )
                 .map_err(|e| e.to_string())?;
@@ -254,6 +263,9 @@ impl Database {
                 .query_map([], |row| {
                     let env_str: String = row.get(9)?;
                     let dll_str: String = row.get(10)?;
+                    let gs_str: String = row
+                        .get::<_, Option<String>>(15)?
+                        .unwrap_or_else(|| "{}".to_string());
                     Ok(GameLaunchTarget {
                         id: row.get(0)?,
                         game_id: row.get(1)?,
@@ -267,6 +279,8 @@ impl Database {
                         env_vars: serde_json::from_str(&env_str).unwrap_or_default(),
                         dll_overrides: serde_json::from_str(&dll_str).unwrap_or_default(),
                         use_gamemode: row.get::<_, i64>(11)? != 0,
+                        use_wayland: row.get::<_, Option<i64>>(14)?.unwrap_or(0) != 0,
+                        gamescope: serde_json::from_str(&gs_str).unwrap_or_default(),
                         is_installed: row.get::<_, i64>(12)? != 0,
                         custom_ach_path: row.get(13)?,
                     })
@@ -1079,6 +1093,7 @@ impl Database {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let env_json = serde_json::to_string(&input.env_vars).map_err(|e| e.to_string())?;
         let dll_json = serde_json::to_string(&input.dll_overrides).map_err(|e| e.to_string())?;
+        let gs_json = serde_json::to_string(&input.gamescope).map_err(|e| e.to_string())?;
         conn.execute(
             "UPDATE game_launch_targets SET
                 label = ?1,
@@ -1088,8 +1103,10 @@ impl Database {
                 env_json = ?5,
                 dll_overrides_json = ?6,
                 use_gamemode = ?7,
-                custom_ach_path = ?8
-             WHERE id = ?9",
+                custom_ach_path = ?8,
+                use_wayland = ?9,
+                gamescope_json = ?10
+             WHERE id = ?11",
             params![
                 input.label.trim(),
                 input.exe_path.as_deref().filter(|s| !s.trim().is_empty()),
@@ -1099,6 +1116,8 @@ impl Database {
                 dll_json,
                 if input.use_gamemode { 1 } else { 0 },
                 input.custom_ach_path.as_deref().filter(|s| !s.trim().is_empty()),
+                if input.use_wayland { 1 } else { 0 },
+                gs_json,
                 input.target_id
             ],
         )

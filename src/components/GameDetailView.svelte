@@ -24,6 +24,7 @@
     RotateCcw,
     Settings,
     Settings2,
+    ShieldAlert,
     ShieldCheck,
     Skull,
     Sparkles,
@@ -41,6 +42,7 @@
   import { smoothScroll } from "../lib/smoothScroll";
   import type {
     AchievementItem,
+    AntiCheatInfo,
     Collection,
     DiskLibraryInfo,
     Game,
@@ -96,6 +98,7 @@
   let activeNewsModal = $state<SteamNewsItem | null>(null);
   let showConfigModal = $state(false);
   let protonDb = $state<ProtonDbSummary | null>(null);
+  let antiCheat = $state<AntiCheatInfo | null>(null);
   let sessions = $state<PlaySession[]>([]);
   let achievements = $state<AchievementItem[]>([]);
   let syncingAch = $state(false);
@@ -187,6 +190,26 @@
     return "bg-white/10 text-white/70 border-white/15";
   });
 
+  const acStyle = $derived.by(() => {
+    const st = (antiCheat?.status ?? "").toLowerCase();
+    if (st === "supported") return "bg-emerald-400/20 text-emerald-200 border-emerald-400/40";
+    if (st === "running") return "bg-cyan-400/20 text-cyan-200 border-cyan-400/40";
+    if (st === "planned") return "bg-amber-400/20 text-amber-200 border-amber-400/40";
+    if (st === "broken" || st === "denied") return "bg-red-500/20 text-red-200 border-red-500/45";
+    return "bg-white/10 text-white/70 border-white/15";
+  });
+
+  const acStatusLabel = $derived.by(() => {
+    const st = (antiCheat?.status ?? "").toLowerCase();
+    if (lang !== "ru") return antiCheat?.status ?? "";
+    if (st === "supported") return "Поддерживается";
+    if (st === "running") return "Работает";
+    if (st === "planned") return "Планируется";
+    if (st === "broken") return "Сломан";
+    if (st === "denied") return "Заблокирован";
+    return antiCheat?.status ?? "";
+  });
+
   async function refreshPrefixStatus() {
     if (activeTarget?.winePrefix) {
       prefixStatus = await api.getPrefixStatus(game.id, activeTarget.winePrefix);
@@ -205,6 +228,7 @@
     logoIdx = 0;
     news = [];
     protonDb = null;
+    antiCheat = null;
 
     api.listPlaySessions(game.id).then((s) => (sessions = s)).catch(() => {});
     api.listGameAchievements(game.id).then((a) => (achievements = a)).catch(() => {});
@@ -215,6 +239,13 @@
       api
         .fetchProtonDb(game.id, game.steamAppId)
         .then((p) => (protonDb = p))
+        .catch(() => {});
+    }
+
+    if (game.id !== "prism-minecraft") {
+      api
+        .fetchAntiCheatInfo(game.title, game.steamAppId)
+        .then((ac) => (antiCheat = ac))
         .catch(() => {});
     }
   });
@@ -743,6 +774,25 @@
             <ShieldCheck class="w-3.5 h-3.5" />
             ProtonDB: {tier}
           </span>
+        {/if}
+
+        {#if antiCheat}
+          <button
+            type="button"
+            class="px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition-all {acStyle}"
+            title={`AreWeAntiCheatYet: ${antiCheat.anticheats.join(", ") || "Anti-Cheat"} (${antiCheat.status})`}
+            onclick={() =>
+              api.openExternalUrl(antiCheat?.reference || "https://areweanticheatyet.com/")}
+          >
+            {#if antiCheat.status === "Broken" || antiCheat.status === "Denied"}
+              <ShieldAlert class="w-3.5 h-3.5" />
+            {:else}
+              <ShieldCheck class="w-3.5 h-3.5" />
+            {/if}
+            <span>
+              {antiCheat.anticheats.length > 0 ? antiCheat.anticheats[0] : "Anti-Cheat"}: {acStatusLabel}
+            </span>
+          </button>
         {/if}
 
         <button
@@ -1542,7 +1592,9 @@
 {#if showConfigModal && activeTarget}
   <GameConfigModal
     target={activeTarget}
+    gameTitle={game.title}
     {lang}
+    {onNotify}
     onClose={() => (showConfigModal = false)}
     onSaved={async () => {
       await onRefresh();

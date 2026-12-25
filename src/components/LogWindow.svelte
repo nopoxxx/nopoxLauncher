@@ -1,20 +1,24 @@
 <script lang="ts">
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
+    AlertTriangle,
     Bot,
     Check,
     Copy,
     Search,
     Skull,
+    Stethoscope,
     Terminal,
     Trash2,
+    Wrench,
     X,
   } from "lucide-svelte";
   import { onMount, tick } from "svelte";
   import { api } from "../lib/api";
   import { uiAudio } from "../lib/audio";
+  import { formatBytes } from "../lib/format";
   import type { Lang } from "../lib/i18n";
-  import type { GameLogLine } from "../lib/types";
+  import type { CrashDiagnosisItem, GameLogLine } from "../lib/types";
 
   let {
     gameId,
@@ -27,12 +31,17 @@
   } = $props();
 
   let logs = $state<GameLogLine[]>([]);
+  let diagnoses = $state<CrashDiagnosisItem[]>([]);
+  let diagStatus = $state<string | null>(null);
+  let diagBusyId = $state<string | null>(null);
+  let showDoctor = $state(true);
   let search = $state("");
   let levelFilter = $state<"all" | "error" | "warn">("all");
   let autoScroll = $state(true);
   let copiedAi = $state(false);
   let copiedRaw = $state(false);
   let scrollEl: HTMLDivElement | undefined = $state();
+  let diagTimer: ReturnType<typeof setTimeout> | null = null;
 
   const filteredLogs = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -69,18 +78,65 @@
     setTimeout(() => (copiedRaw = false), 1800);
   }
 
+  async function runDiagnosis() {
+    try {
+      diagnoses = await api.diagnoseGameLogs(gameId, lang);
+    } catch {
+      // ignore transient errors
+    }
+  }
+
+  function scheduleDiagnosis() {
+    if (diagTimer) clearTimeout(diagTimer);
+    diagTimer = setTimeout(() => {
+      runDiagnosis();
+    }, 450);
+  }
+
+  async function runDoctorFix(item: CrashDiagnosisItem) {
+    if (!item.actionKind) return;
+    diagBusyId = item.id;
+    diagStatus = null;
+    try {
+      if (item.actionKind === "winetricks" && item.actionArg) {
+        await api.installWinetricksVerb(gameId, item.actionArg);
+        uiAudio.playSuccess();
+        diagStatus =
+          lang === "ru"
+            ? `Запущена установка ${item.actionArg} через Winetricks`
+            : `Started Winetricks install for ${item.actionArg}`;
+      } else if (item.actionKind === "clear_shaders") {
+        const freed = await api.clearShaderCache(gameId);
+        uiAudio.playSuccess();
+        diagStatus =
+          lang === "ru"
+            ? `Кэш шейдеров очищен (${formatBytes(freed, lang)})`
+            : `Shader cache cleared (${formatBytes(freed, lang)})`;
+      }
+    } catch (e) {
+      diagStatus = String(e);
+    } finally {
+      diagBusyId = null;
+    }
+  }
+
   onMount(() => {
     let unlisten: (() => void) | null = null;
     (async () => {
       logs = await api.getGameLogs(gameId);
+      await runDiagnosis();
       await scrollToBottom();
       unlisten = await api.onGameLog((entry) => {
         if (entry.gameId !== gameId) return;
         logs = [...logs.slice(-2999), entry];
         scrollToBottom();
+        scheduleDiagnosis();
       });
     })();
-    return () => unlisten?.();
+    return () => {
+      if (diagTimer) clearTimeout(diagTimer);
+      unlisten?.();
+    };
   });
 </script>
 
@@ -205,12 +261,79 @@
         onclick={async () => {
           await api.clearGameLogs(gameId);
           logs = [];
+          diagnoses = [];
+          diagStatus = null;
         }}
       >
         <Trash2 class="w-3.5 h-3.5" />
       </button>
     </div>
   </div>
+
+  <!-- Crash Doctor Panel -->
+  {#if diagnoses.length > 0}
+    <section class="px-5 py-3 border-b border-white/10 bg-black/35 flex flex-col gap-2.5 select-none">
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-2 text-xs font-bold text-amber-300">
+          <Stethoscope class="w-4 h-4 shrink-0" />
+          <span>
+            {lang === "ru"
+              ? `Crash Doctor: найдено проблем (${diagnoses.length})`
+              : `Crash Doctor: ${diagnoses.length} issue(s) detected`}
+          </span>
+        </div>
+        <div class="flex items-center gap-2 text-[11px]">
+          {#if diagStatus}
+            <span class="text-emerald-300 font-medium">{diagStatus}</span>
+          {/if}
+          <button
+            type="button"
+            class="text-[var(--text-secondary)] hover:text-white cursor-pointer"
+            onclick={() => (showDoctor = !showDoctor)}
+          >
+            {showDoctor ? (lang === "ru" ? "Свернуть" : "Hide") : (lang === "ru" ? "Показать" : "Show")}
+          </button>
+        </div>
+      </div>
+
+      {#if showDoctor}
+        <div class="flex flex-col gap-2 max-h-44 overflow-y-auto pr-1">
+          {#each diagnoses as item (item.id)}
+            <div
+              class="p-2.5 rounded-xl border flex flex-wrap items-center justify-between gap-3 text-xs"
+              style={item.severity === "error"
+                ? "background: rgba(239, 68, 68, 0.10); border-color: rgba(248, 113, 113, 0.35);"
+                : "background: rgba(245, 158, 11, 0.10); border-color: rgba(251, 191, 36, 0.32);"}
+            >
+              <div class="min-w-0 flex-1">
+                <div class="font-semibold flex items-center gap-1.5">
+                  <AlertTriangle
+                    class="w-3.5 h-3.5 shrink-0 {item.severity === 'error' ? 'text-red-400' : 'text-amber-300'}"
+                  />
+                  <span>{item.title}</span>
+                </div>
+                <div class="text-[11px] text-[var(--text-secondary)] mt-0.5 leading-snug">
+                  {item.detail}
+                </div>
+              </div>
+
+              {#if item.actionKind && item.actionLabel}
+                <button
+                  type="button"
+                  disabled={diagBusyId === item.id}
+                  class="btn-primary px-3 py-1.5 rounded-xl text-[11px] flex items-center gap-1.5 shrink-0 cursor-pointer disabled:opacity-50"
+                  onclick={() => runDoctorFix(item)}
+                >
+                  <Wrench class="w-3 h-3" />
+                  <span>{diagBusyId === item.id ? "..." : item.actionLabel}</span>
+                </button>
+              {/if}
+            </div>
+          {/each}
+        </div>
+      {/if}
+    </section>
+  {/if}
 
   <!-- Log Stream Body -->
   <div

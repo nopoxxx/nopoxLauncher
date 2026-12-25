@@ -1,5 +1,6 @@
 use crate::db::Database;
-use crate::models::DiskLibraryInfo;
+use crate::models::{DiskLibraryInfo, GameStorageItem, OrphanedPrefix, StorageBreakdown};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -139,4 +140,147 @@ pub fn move_game_target_to_disk(
     // Remove old copy after DB is safely updated
     let _ = std::fs::remove_dir_all(&src_dir);
     Ok(dst_str)
+}
+
+fn dir_size_bytes(path: &Path) -> u64 {
+    if !path.exists() {
+        return 0;
+    }
+    let mut total: u64 = 0;
+    for entry in walkdir::WalkDir::new(path).into_iter().flatten() {
+        if let Ok(meta) = entry.metadata() {
+            if meta.is_file() {
+                total = total.saturating_add(meta.len());
+            }
+        }
+    }
+    total
+}
+
+/// Computes full storage breakdown (games, prefixes, shaders, save backups) and detects
+/// orphaned Wine prefixes inside `~/.local/share/nopox-launcher/prefixes/` not linked to any game.
+pub fn analyze_storage(db: &Database) -> Result<StorageBreakdown, String> {
+    let games = db.list_games()?;
+    let data_dir = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher");
+    let prefixes_root = data_dir.join("prefixes");
+    let backups_root = data_dir.join("backups");
+    let shaders_root = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher")
+        .join("shaders");
+
+    let mut active_prefixes: HashSet<PathBuf> = HashSet::new();
+    let mut games_bytes: u64 = 0;
+    let mut prefixes_bytes: u64 = 0;
+    let mut counted_prefixes: HashSet<PathBuf> = HashSet::new();
+    let mut per_game: Vec<GameStorageItem> = Vec::new();
+
+    for g in &games {
+        let mut g_size: u64 = 0;
+        let mut p_size: u64 = 0;
+        for t in &g.targets {
+            if let Some(sz) = t.disk_size_bytes.filter(|&v| v > 0) {
+                g_size = g_size.max(sz as u64);
+            }
+            if let Some(ref pfx) = t.wine_prefix {
+                let p = expand_tilde(pfx.trim());
+                let canon = p.canonicalize().unwrap_or(p.clone());
+                active_prefixes.insert(canon.clone());
+                if p.is_dir() && counted_prefixes.insert(canon) {
+                    let sz = dir_size_bytes(&p);
+                    p_size = p_size.saturating_add(sz);
+                    prefixes_bytes = prefixes_bytes.saturating_add(sz);
+                }
+            }
+        }
+        let sh_dir = shaders_root.join(&g.id);
+        let sh_size = dir_size_bytes(&sh_dir);
+
+        games_bytes = games_bytes.saturating_add(g_size);
+        if g_size > 0 || p_size > 0 || sh_size > 0 {
+            per_game.push(GameStorageItem {
+                game_id: g.id.clone(),
+                title: g.title.clone(),
+                game_bytes: g_size,
+                prefix_bytes: p_size,
+                shader_bytes: sh_size,
+            });
+        }
+    }
+
+    // Detect orphaned prefixes in managed prefixes directory
+    let mut orphaned_prefixes: Vec<OrphanedPrefix> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(&prefixes_root) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_dir() {
+                continue;
+            }
+            let canon = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if !active_prefixes.contains(&canon) {
+                let sz = dir_size_bytes(&path);
+                if counted_prefixes.insert(canon) {
+                    prefixes_bytes = prefixes_bytes.saturating_add(sz);
+                }
+                let name = path
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_else(|| "unknown".to_string());
+                orphaned_prefixes.push(OrphanedPrefix {
+                    name,
+                    path: path.to_string_lossy().to_string(),
+                    size_bytes: sz,
+                });
+            }
+        }
+    }
+    orphaned_prefixes.sort_by(|a, b| b.size_bytes.cmp(&a.size_bytes));
+
+    let shaders_bytes = dir_size_bytes(&shaders_root);
+    let backups_bytes = dir_size_bytes(&backups_root);
+
+    per_game.sort_by(|a, b| {
+        let ta = a.game_bytes + a.prefix_bytes + a.shader_bytes;
+        let tb = b.game_bytes + b.prefix_bytes + b.shader_bytes;
+        tb.cmp(&ta)
+    });
+    per_game.truncate(15);
+
+    let total_bytes = games_bytes
+        .saturating_add(prefixes_bytes)
+        .saturating_add(shaders_bytes)
+        .saturating_add(backups_bytes);
+
+    Ok(StorageBreakdown {
+        games_bytes,
+        prefixes_bytes,
+        shaders_bytes,
+        backups_bytes,
+        total_bytes,
+        orphaned_prefixes,
+        top_games: per_game,
+    })
+}
+
+/// Safely removes an orphaned prefix ONLY inside `~/.local/share/nopox-launcher/prefixes/`.
+pub fn delete_orphaned_prefix(path: &str) -> Result<u64, String> {
+    let prefixes_root = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher")
+        .join("prefixes");
+    let root_canon = prefixes_root
+        .canonicalize()
+        .map_err(|_| "Папка префиксов не найдена".to_string())?;
+    let target = PathBuf::from(path)
+        .canonicalize()
+        .map_err(|_| "Указанный префикс не найден".to_string())?;
+
+    if !target.starts_with(&root_canon) || target == root_canon {
+        return Err("Запрещено удалять папки вне каталога префиксов лаунчера".to_string());
+    }
+    let freed = dir_size_bytes(&target);
+    std::fs::remove_dir_all(&target).map_err(|e| format!("Не удалось удалить префикс: {e}"))?;
+    Ok(freed)
 }

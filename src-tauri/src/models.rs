@@ -30,6 +30,48 @@ pub struct Game {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GamescopeConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub width: Option<u32>,
+    #[serde(default)]
+    pub height: Option<u32>,
+    #[serde(default)]
+    pub out_width: Option<u32>,
+    #[serde(default)]
+    pub out_height: Option<u32>,
+    #[serde(default)]
+    pub fps_limit: Option<u32>,
+    #[serde(default)]
+    pub fsr: bool,
+    #[serde(default)]
+    pub hdr: bool,
+    #[serde(default)]
+    pub adaptive_sync: bool,
+    #[serde(default = "default_true")]
+    pub fullscreen: bool,
+}
+
+impl Default for GamescopeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            width: None,
+            height: None,
+            out_width: None,
+            out_height: None,
+            fps_limit: None,
+            fsr: false,
+            hdr: false,
+            adaptive_sync: false,
+            fullscreen: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GameLaunchTarget {
     pub id: String,
     pub game_id: String,
@@ -43,6 +85,10 @@ pub struct GameLaunchTarget {
     pub env_vars: HashMap<String, String>,
     pub dll_overrides: HashMap<String, String>,
     pub use_gamemode: bool,
+    #[serde(default)]
+    pub use_wayland: bool,
+    #[serde(default)]
+    pub gamescope: GamescopeConfig,
     pub is_installed: bool,
     pub custom_ach_path: Option<String>,
 }
@@ -58,6 +104,10 @@ pub struct UpdateTargetInput {
     pub env_vars: HashMap<String, String>,
     pub dll_overrides: HashMap<String, String>,
     pub use_gamemode: bool,
+    #[serde(default)]
+    pub use_wayland: bool,
+    #[serde(default)]
+    pub gamescope: GamescopeConfig,
     pub custom_ach_path: Option<String>,
 }
 
@@ -326,6 +376,83 @@ pub struct BulkArtResult {
     pub scanned: usize,
     pub updated: usize,
     pub skipped: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntiCheatInfo {
+    pub status: String, // "Supported" | "Running" | "Planned" | "Broken" | "Denied"
+    pub anticheats: Vec<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CrashDiagnosisItem {
+    pub id: String,
+    pub severity: String, // "error" | "warn" | "tip"
+    pub title: String,
+    pub detail: String,
+    pub action_kind: Option<String>, // "winetricks" | "clear_shaders"
+    pub action_arg: Option<String>,
+    pub action_label: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameConfigExport {
+    pub schema_version: u32,
+    pub game_title: String,
+    pub runner_type: String,
+    pub proton_version: Option<String>,
+    pub use_gamemode: bool,
+    pub use_wayland: bool,
+    pub gamescope: GamescopeConfig,
+    pub env_vars: HashMap<String, String>,
+    pub dll_overrides: HashMap<String, String>,
+    pub custom_ach_path: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OrphanedPrefix {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameStorageItem {
+    pub game_id: String,
+    pub title: String,
+    pub game_bytes: u64,
+    pub prefix_bytes: u64,
+    pub shader_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageBreakdown {
+    pub games_bytes: u64,
+    pub prefixes_bytes: u64,
+    pub shaders_bytes: u64,
+    pub backups_bytes: u64,
+    pub total_bytes: u64,
+    pub orphaned_prefixes: Vec<OrphanedPrefix>,
+    pub top_games: Vec<GameStorageItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExternalLauncherGame {
+    pub source: String, // "lutris" | "heroic"
+    pub title: String,
+    pub runner_type: String, // "umu" | "native"
+    pub exe_path: String,
+    pub install_dir: Option<String>,
+    pub wine_prefix: Option<String>,
+    pub already_in_library: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

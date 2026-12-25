@@ -3,7 +3,9 @@ use crate::backups;
 use crate::db::Database;
 use crate::discord_rpc::DiscordRpc;
 use crate::downloads::DownloadManager;
-use crate::models::{Game, GameLaunchTarget, GameLogLine, GameStateEvent};
+use crate::models::{
+    CrashDiagnosisItem, Game, GameLaunchTarget, GameLogLine, GameStateEvent,
+};
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
@@ -284,21 +286,57 @@ pub fn launch_game_target(
                 .as_deref()
                 .ok_or_else(|| "Не указан путь к исполняемому файлу".to_string())?;
 
-            let mut cmd = if target.use_gamemode && has_binary("gamemoderun") {
-                let mut c = Command::new("gamemoderun");
-                if target.runner_type == "umu" {
-                    c.arg("umu-run").arg(exe);
-                } else {
-                    c.arg(exe);
+            let mut argv: Vec<String> = Vec::new();
+            if target.gamescope.enabled && has_binary("gamescope") {
+                argv.push("gamescope".to_string());
+                if let Some(w) = target.gamescope.width.filter(|&v| v >= 320) {
+                    argv.push("-w".to_string());
+                    argv.push(w.to_string());
                 }
-                c
-            } else if target.runner_type == "umu" {
-                let mut c = Command::new("umu-run");
-                c.arg(exe);
-                c
-            } else {
-                Command::new(exe)
-            };
+                if let Some(h) = target.gamescope.height.filter(|&v| v >= 240) {
+                    argv.push("-h".to_string());
+                    argv.push(h.to_string());
+                }
+                if let Some(ow) = target.gamescope.out_width.filter(|&v| v >= 320) {
+                    argv.push("-W".to_string());
+                    argv.push(ow.to_string());
+                }
+                if let Some(oh) = target.gamescope.out_height.filter(|&v| v >= 240) {
+                    argv.push("-H".to_string());
+                    argv.push(oh.to_string());
+                }
+                if let Some(fps) = target.gamescope.fps_limit.filter(|&v| v >= 20) {
+                    argv.push("-r".to_string());
+                    argv.push(fps.to_string());
+                }
+                if target.gamescope.fsr {
+                    argv.push("-F".to_string());
+                    argv.push("fsr".to_string());
+                }
+                if target.gamescope.hdr {
+                    argv.push("--hdr-enabled".to_string());
+                }
+                if target.gamescope.adaptive_sync {
+                    argv.push("--adaptive-sync".to_string());
+                }
+                if target.gamescope.fullscreen {
+                    argv.push("-f".to_string());
+                }
+                argv.push("--".to_string());
+            }
+
+            if target.use_gamemode && has_binary("gamemoderun") {
+                argv.push("gamemoderun".to_string());
+            }
+            if target.runner_type == "umu" {
+                argv.push("umu-run".to_string());
+            }
+            argv.push(exe.to_string());
+
+            let mut cmd = Command::new(&argv[0]);
+            if argv.len() > 1 {
+                cmd.args(&argv[1..]);
+            }
 
             if let Some(dir) = target
                 .install_dir
@@ -317,6 +355,9 @@ pub fn launch_game_target(
                     if !proton.trim().is_empty() {
                         cmd.env("PROTONPATH", proton);
                     }
+                }
+                if target.use_wayland {
+                    cmd.env("PROTON_ENABLE_WAYLAND", "1");
                 }
                 if let Some(ref app_id) = game.steam_app_id {
                     cmd.env("GAMEID", format!("umu-{app_id}"));
@@ -757,6 +798,291 @@ pub fn build_ai_debug_prompt(tracker: &RunningTracker, game_id: &str, lang: &str
     }
     out.push_str("```\n");
     out
+}
+
+/// Smart Crash Doctor: analyzes Wine/Proton/DXVK/Vulkan logs and produces actionable
+/// diagnosis items with 1-click Winetricks or Shader Cache remediation actions.
+pub fn diagnose_game_logs(logs: &[GameLogLine], lang: &str) -> Vec<CrashDiagnosisItem> {
+    let ru = lang == "ru";
+    let mut items: Vec<CrashDiagnosisItem> = Vec::new();
+    let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    let mut push_unique = |item: CrashDiagnosisItem| {
+        if seen_ids.insert(item.id.clone()) {
+            items.push(item);
+        }
+    };
+
+    let mut missing_dlls: Vec<String> = Vec::new();
+    let mut has_vk_error = false;
+    let mut has_wayland_err = false;
+    let mut has_dll_override_hint = false;
+    let mut has_access_violation = false;
+
+    for entry in logs {
+        let low = entry.line.to_ascii_lowercase();
+
+        // Detect missing DLL imports: `err:module:import_dll Library foo.dll (which is needed by ...)`
+        if low.contains("import_dll") || (low.contains("err:module:") && low.contains(".dll")) {
+            for tok in entry.line.split_whitespace() {
+                let clean = tok
+                    .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '.' && c != '-');
+                if clean.to_ascii_lowercase().ends_with(".dll") {
+                    let dll_low = clean.to_ascii_lowercase();
+                    if !missing_dlls.contains(&dll_low) {
+                        missing_dlls.push(dll_low);
+                    }
+                    break;
+                }
+            }
+        }
+
+        if low.contains("vk_error_device_lost")
+            || low.contains("vkcreatedevice")
+            || low.contains("no vulkan adapters")
+            || low.contains("dxvk: no adapters")
+            || low.contains("vkd3d_shader")
+            || low.contains("failed to create d3d12")
+        {
+            has_vk_error = true;
+        }
+
+        if (low.contains("wayland") && (low.contains("err:") || low.contains("failed") || low.contains("cannot open display")))
+            || low.contains("winewayland")
+        {
+            has_wayland_err = true;
+        }
+
+        if low.contains("onlinefix") || low.contains("steam_api64") || low.contains("steam_api.dll") {
+            if low.contains("err:") || low.contains("fail") || low.contains("not found") || low.contains("could not") {
+                has_dll_override_hint = true;
+            }
+        }
+
+        if low.contains("unhandled exception")
+            || low.contains("page fault")
+            || low.contains("c0000005")
+            || low.contains("access violation")
+        {
+            has_access_violation = true;
+        }
+    }
+
+    // Map missing DLLs to exact Winetricks verbs
+    for dll in &missing_dlls {
+        let verb = if dll.starts_with("vcruntime")
+            || dll.starts_with("msvcp")
+            || dll.starts_with("concrt")
+            || dll.starts_with("ucrtbase")
+            || dll.starts_with("api-ms-win-crt")
+        {
+            Some(("vcrun2022", "Visual C++ 2015–2022 Runtime"))
+        } else if dll.contains("d3dcompiler_47") {
+            Some(("d3dcompiler_47", "Direct3D Shader Compiler 47"))
+        } else if dll.contains("d3dcompiler_43") {
+            Some(("d3dcompiler_43", "Direct3D Shader Compiler 43"))
+        } else if dll.starts_with("d3dx9") {
+            Some(("d3dx9", "DirectX 9 Extensions"))
+        } else if dll.starts_with("d3dx11") {
+            Some(("d3dx11_43", "DirectX 11 Extensions"))
+        } else if dll.starts_with("xaudio") || dll.starts_with("xact") {
+            Some(("xact", "XAudio / XACT Runtime"))
+        } else if dll.starts_with("mfplat") || dll.starts_with("mfreadwrite") || dll == "mf.dll" {
+            Some(("mf", "Media Foundation"))
+        } else if dll.starts_with("mscoree") || dll.starts_with("clr") {
+            Some(("dotnet48", ".NET Framework 4.8"))
+        } else if dll.contains("physx") {
+            Some(("physx", "NVIDIA PhysX Runtime"))
+        } else {
+            None
+        };
+
+        if let Some((v, desc)) = verb {
+            push_unique(CrashDiagnosisItem {
+                id: format!("dll-{v}"),
+                severity: "error".to_string(),
+                title: if ru {
+                    format!("Не хватает DLL: {dll} ({desc})")
+                } else {
+                    format!("Missing DLL: {dll} ({desc})")
+                },
+                detail: if ru {
+                    format!("Wine не смог загрузить {dll}. Установка пакета `{v}` через Winetricks в префикс игры обычно решает проблему.")
+                } else {
+                    format!("Wine failed to import {dll}. Installing `{v}` via Winetricks into the game prefix usually resolves this.")
+                },
+                action_kind: Some("winetricks".to_string()),
+                action_arg: Some(v.to_string()),
+                action_label: Some(if ru {
+                    format!("Установить {v} (Winetricks)")
+                } else {
+                    format!("Install {v} (Winetricks)")
+                }),
+            });
+        } else {
+            push_unique(CrashDiagnosisItem {
+                id: format!("dll-raw-{dll}"),
+                severity: "warn".to_string(),
+                title: if ru {
+                    format!("Отсутствует библиотека: {dll}")
+                } else {
+                    format!("Missing library: {dll}")
+                },
+                detail: if ru {
+                    format!("Проверь целостность файлов игры или добавь `{}` в WINEDLLOVERRIDES (n,b) в настройках запуска.", dll.trim_end_matches(".dll"))
+                } else {
+                    format!("Verify game files or add `{}` to WINEDLLOVERRIDES (n,b) in Launch Configuration.", dll.trim_end_matches(".dll"))
+                },
+                action_kind: None,
+                action_arg: None,
+                action_label: None,
+            });
+        }
+    }
+
+    if has_vk_error {
+        push_unique(CrashDiagnosisItem {
+            id: "vulkan-dxvk".to_string(),
+            severity: "error".to_string(),
+            title: (if ru {
+                "Ошибка Vulkan / DXVK / VKD3D"
+            } else {
+                "Vulkan / DXVK / VKD3D Error"
+            })
+            .to_string(),
+            detail: (if ru {
+                "Повреждённый кэш шейдеров или несовместимость драйвера. Попробуй очистить кэш шейдеров этой игры или переключить версию Proton."
+            } else {
+                "Corrupted shader cache or Vulkan device loss. Try clearing this game's shader cache or switching Proton versions."
+            })
+            .to_string(),
+            action_kind: Some("clear_shaders".to_string()),
+            action_arg: None,
+            action_label: Some(
+                (if ru {
+                    "Очистить кэш шейдеров"
+                } else {
+                    "Clear Shader Cache"
+                })
+                .to_string(),
+            ),
+        });
+    }
+
+    if has_dll_override_hint {
+        push_unique(CrashDiagnosisItem {
+            id: "dll-override-hint".to_string(),
+            severity: "warn".to_string(),
+            title: (if ru {
+                "Возможна проблема с WINEDLLOVERRIDES"
+            } else {
+                "Possible WINEDLLOVERRIDES issue"
+            })
+            .to_string(),
+            detail: (if ru {
+                "В логе упоминается ошибка загрузки сторонней DLL (steam_api / OnlineFix). Открой «Настройки запуска» и проверь, что нужные библиотеки добавлены с режимом native,builtin (n,b)."
+            } else {
+                "Log shows an error loading a custom DLL (steam_api / OnlineFix). Open Launch Configuration and verify the DLL is listed with native,builtin (n,b)."
+            })
+            .to_string(),
+            action_kind: None,
+            action_arg: None,
+            action_label: None,
+        });
+    }
+
+    if has_wayland_err {
+        push_unique(CrashDiagnosisItem {
+            id: "wayland-fallback".to_string(),
+            severity: "warn".to_string(),
+            title: (if ru {
+                "Ошибка нативного драйвера Wayland в Wine"
+            } else {
+                "Wine Native Wayland Driver Error"
+            })
+            .to_string(),
+            detail: (if ru {
+                "Выбранная версия Proton может не поддерживать PROTON_ENABLE_WAYLAND=1. Отключи эту галочку в настройках запуска или выбери Proton-CachyOS / GE-Proton 10+."
+            } else {
+                "The selected Proton build may not support PROTON_ENABLE_WAYLAND=1. Disable Wayland mode in Launch Configuration or switch to Proton-CachyOS / GE-Proton 10+."
+            })
+            .to_string(),
+            action_kind: None,
+            action_arg: None,
+            action_label: None,
+        });
+    }
+
+    drop(push_unique);
+
+    if has_access_violation && items.is_empty() {
+        items.push(CrashDiagnosisItem {
+            id: "access-violation".to_string(),
+            severity: "warn".to_string(),
+            title: (if ru {
+                "Критическое исключение (Access Violation / Page Fault)"
+            } else {
+                "Unhandled Exception (Access Violation / Page Fault)"
+            })
+            .to_string(),
+            detail: (if ru {
+                "Часто лечится сменой версии Proton (например, Proton-CachyOS или свежий GE-Proton) либо установкой vcrun2022 в префикс."
+            } else {
+                "Often resolved by switching Proton versions (e.g., Proton-CachyOS or latest GE-Proton) or installing vcrun2022."
+            })
+            .to_string(),
+            action_kind: Some("winetricks".to_string()),
+            action_arg: Some("vcrun2022".to_string()),
+            action_label: Some(
+                (if ru {
+                    "Установить vcrun2022 (Winetricks)"
+                } else {
+                    "Install vcrun2022 (Winetricks)"
+                })
+                .to_string(),
+            ),
+        });
+    }
+
+    items
+}
+
+/// Runs `winetricks <verb>` inside the game's WINEPREFIX (opens kitty terminal if available so user sees progress).
+pub fn install_winetricks_verb(prefix_path: &str, verb: &str) -> Result<(), String> {
+    let clean_verb: String = verb
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect();
+    if clean_verb.is_empty() {
+        return Err("Некорректный пакет Winetricks".to_string());
+    }
+    let _ = std::fs::create_dir_all(prefix_path);
+
+    if has_binary("kitty") {
+        Command::new("kitty")
+            .args([
+                "--title",
+                &format!("Winetricks: {clean_verb}"),
+                "sh",
+                "-c",
+                &format!(
+                    "WINEPREFIX=\"{}\" winetricks -q {}; echo ''; echo 'Готово! Нажми Enter чтобы закрыть...'; read -r _",
+                    prefix_path.replace('"', "\\\""),
+                    clean_verb
+                ),
+            ])
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить kitty + winetricks: {e}"))?;
+    } else if has_binary("winetricks") {
+        Command::new("winetricks")
+            .env("WINEPREFIX", prefix_path)
+            .args(["-q", &clean_verb])
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить winetricks: {e}"))?;
+    } else {
+        return Err("Утилита winetricks не найдена в PATH (установи пакет winetricks)".to_string());
+    }
+    Ok(())
 }
 
 fn has_binary(name: &str) -> bool {

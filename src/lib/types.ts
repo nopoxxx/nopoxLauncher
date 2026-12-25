@@ -1,3 +1,16 @@
+export interface GamescopeConfig {
+  enabled: boolean;
+  width: number | null;
+  height: number | null;
+  outWidth: number | null;
+  outHeight: number | null;
+  fpsLimit: number | null;
+  fsr: boolean;
+  hdr: boolean;
+  adaptiveSync: boolean;
+  fullscreen: boolean;
+}
+
 export interface GameLaunchTarget {
   id: string;
   gameId: string;
@@ -11,6 +24,8 @@ export interface GameLaunchTarget {
   envVars: Record<string, string>;
   dllOverrides: Record<string, string>;
   useGamemode: boolean;
+  useWayland: boolean;
+  gamescope: GamescopeConfig;
   isInstalled: boolean;
   customAchPath: string | null;
 }
@@ -24,6 +39,8 @@ export interface UpdateTargetInput {
   envVars: Record<string, string>;
   dllOverrides: Record<string, string>;
   useGamemode: boolean;
+  useWayland: boolean;
+  gamescope: GamescopeConfig;
   customAchPath: string | null;
 }
 
@@ -179,6 +196,69 @@ export interface BulkArtResult {
   scanned: number;
   updated: number;
   skipped: number;
+}
+
+export interface AntiCheatInfo {
+  status: "Supported" | "Running" | "Planned" | "Broken" | "Denied" | string;
+  anticheats: string[];
+  reference: string | null;
+}
+
+export interface CrashDiagnosisItem {
+  id: string;
+  severity: "error" | "warn" | "tip" | string;
+  title: string;
+  detail: string;
+  actionKind: "winetricks" | "clear_shaders" | string | null;
+  actionArg: string | null;
+  actionLabel: string | null;
+}
+
+export interface GameConfigExport {
+  schemaVersion: number;
+  gameTitle: string;
+  runnerType: string;
+  protonVersion: string | null;
+  useGamemode: boolean;
+  useWayland: boolean;
+  gamescope: GamescopeConfig;
+  envVars: Record<string, string>;
+  dllOverrides: Record<string, string>;
+  customAchPath: string | null;
+}
+
+export interface OrphanedPrefix {
+  name: string;
+  path: string;
+  sizeBytes: number;
+}
+
+export interface GameStorageItem {
+  gameId: string;
+  title: string;
+  gameBytes: number;
+  prefixBytes: number;
+  shaderBytes: number;
+}
+
+export interface StorageBreakdown {
+  gamesBytes: number;
+  prefixesBytes: number;
+  shadersBytes: number;
+  backupsBytes: number;
+  totalBytes: number;
+  orphanedPrefixes: OrphanedPrefix[];
+  topGames: GameStorageItem[];
+}
+
+export interface ExternalLauncherGame {
+  source: "lutris" | "heroic" | string;
+  title: string;
+  runnerType: "umu" | "native" | string;
+  exePath: string;
+  installDir: string | null;
+  winePrefix: string | null;
+  alreadyInLibrary: boolean;
 }
 
 export interface SteamNewsItem {

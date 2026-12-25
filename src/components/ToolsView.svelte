@@ -1,11 +1,14 @@
 <script lang="ts">
   import {
+    AlertTriangle,
     Check,
     Cpu,
     Download,
     Flame,
+    FolderInput,
     Gauge,
     HardDrive,
+    PieChart,
     RefreshCw,
     Save,
     Trash2,
@@ -18,23 +21,27 @@
   import type { Lang } from "../lib/i18n";
   import { smoothScroll } from "../lib/smoothScroll";
   import type {
+    ExternalLauncherGame,
     InstalledProton,
     MangoHudConfig,
     ProtonDownloadProgress,
     ProtonRelease,
     ShaderCacheEntry,
+    StorageBreakdown,
   } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
 
   let {
     lang,
     onNotify,
+    onRefresh,
   }: {
     lang: Lang;
     onNotify: (msg: string) => void;
+    onRefresh: () => Promise<void>;
   } = $props();
 
-  let activeTool = $state<"proton" | "mangohud" | "shaders">("proton");
+  let activeTool = $state<"proton" | "mangohud" | "shaders" | "storage" | "import">("proton");
 
   // Proton Manager state
   let installedProtons = $state<InstalledProton[]>([]);
@@ -57,6 +64,37 @@
   // Shader cache state
   let shaderCaches = $state<ShaderCacheEntry[]>([]);
   let loadingShaders = $state(false);
+
+  // Storage Breakdown state
+  let storageData = $state<StorageBreakdown | null>(null);
+  let loadingStorage = $state(false);
+  let deletingPrefix = $state<string | null>(null);
+
+  // External Launcher Importer state
+  let externalGames = $state<ExternalLauncherGame[]>([]);
+  let scanningExternal = $state(false);
+  let importingExternal = $state(false);
+  let selectedExternalKeys = $state<Set<string>>(new Set());
+  let externalScannedOnce = $state(false);
+
+  function extKey(g: ExternalLauncherGame) {
+    return `${g.source}::${g.exePath}::${g.title}`;
+  }
+
+  const storagePcts = $derived.by(() => {
+    if (!storageData || storageData.totalBytes <= 0) {
+      return { games: 0, prefixes: 0, shaders: 0, backups: 0 };
+    }
+    const tot = storageData.totalBytes;
+    return {
+      games: Math.round((storageData.gamesBytes / tot) * 1000) / 10,
+      prefixes: Math.round((storageData.prefixesBytes / tot) * 1000) / 10,
+      shaders: Math.round((storageData.shadersBytes / tot) * 1000) / 10,
+      backups: Math.round((storageData.backupsBytes / tot) * 1000) / 10,
+    };
+  });
+
+  const selectedExternalCount = $derived(selectedExternalKeys.size);
 
   // MangoHud state
   let hud = $state<MangoHudConfig>({
@@ -190,6 +228,81 @@
     }
   }
 
+  async function loadStorage() {
+    loadingStorage = true;
+    try {
+      storageData = await api.analyzeStorage();
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      loadingStorage = false;
+    }
+  }
+
+  async function handleDeleteOrphanedPrefix(path: string, name: string) {
+    deletingPrefix = path;
+    try {
+      const freed = await api.deleteOrphanedPrefix(path);
+      uiAudio.playSuccess();
+      onNotify(
+        `${lang === "ru" ? "Удалён префикс" : "Deleted prefix"} ${name} (${formatBytes(freed, lang)})`
+      );
+      await loadStorage();
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      deletingPrefix = null;
+    }
+  }
+
+  async function scanExternal() {
+    scanningExternal = true;
+    try {
+      const list = await api.scanExternalLaunchers();
+      externalGames = list;
+      externalScannedOnce = true;
+      const preselected = new Set<string>();
+      for (const g of list) {
+        if (!g.alreadyInLibrary) preselected.add(extKey(g));
+      }
+      selectedExternalKeys = preselected;
+      uiAudio.playClick();
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      scanningExternal = false;
+    }
+  }
+
+  function toggleExternalSelection(g: ExternalLauncherGame) {
+    const k = extKey(g);
+    const next = new Set(selectedExternalKeys);
+    if (next.has(k)) next.delete(k);
+    else next.add(k);
+    selectedExternalKeys = next;
+  }
+
+  async function importSelectedExternal() {
+    const picked = externalGames.filter((g) => selectedExternalKeys.has(extKey(g)));
+    if (picked.length === 0) return;
+    importingExternal = true;
+    try {
+      const count = await api.importExternalGames(picked);
+      uiAudio.playSuccess();
+      onNotify(
+        lang === "ru"
+          ? `Импортировано игр: ${count}`
+          : `Imported ${count} game(s)`
+      );
+      await onRefresh();
+      await scanExternal();
+    } catch (e) {
+      onNotify(String(e));
+    } finally {
+      importingExternal = false;
+    }
+  }
+
   onMount(() => {
     let unlisten: (() => void) | null = null;
     (async () => {
@@ -215,11 +328,13 @@
       </h1>
     </div>
 
-    <div class="glass-pill p-1 rounded-2xl flex items-center gap-1 text-xs">
+    <div class="glass-pill p-1 rounded-2xl flex flex-wrap items-center gap-1 text-xs">
       {#each [
-        { id: "proton", label: lang === "ru" ? "Менеджер Proton" : "Proton Manager", icon: Cpu },
-        { id: "mangohud", label: lang === "ru" ? "Конструктор MangoHud" : "MangoHud Builder", icon: Gauge },
-        { id: "shaders", label: lang === "ru" ? "Кэш шейдеров" : "Shader Cache", icon: Flame },
+        { id: "proton", label: lang === "ru" ? "Proton" : "Proton", icon: Cpu },
+        { id: "mangohud", label: "MangoHud", icon: Gauge },
+        { id: "shaders", label: lang === "ru" ? "Шейдеры" : "Shaders", icon: Flame },
+        { id: "storage", label: lang === "ru" ? "Место на диске" : "Storage", icon: PieChart },
+        { id: "import", label: lang === "ru" ? "Импорт игр" : "Import", icon: FolderInput },
       ] as tab}
         <button
           type="button"
@@ -230,6 +345,8 @@
           onclick={() => {
             uiAudio.playClick();
             activeTool = tab.id as typeof activeTool;
+            if (tab.id === "storage" && !storageData) loadStorage();
+            if (tab.id === "import" && !externalScannedOnce) scanExternal();
           }}
         >
           <tab.icon class="w-3.5 h-3.5" />
@@ -570,7 +687,7 @@
       </div>
 
     <!-- 3. SHADER CACHE MANAGER -->
-    {:else}
+    {:else if activeTool === "shaders"}
       <div class="max-w-4xl mx-auto flex flex-col gap-5 pb-10">
         <div class="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3.5">
@@ -639,6 +756,331 @@
                   </button>
                 </div>
               </div>
+            {/each}
+          </div>
+        {/if}
+      </div>
+
+    <!-- 4. STORAGE BREAKDOWN -->
+    {:else if activeTool === "storage"}
+      <div class="max-w-5xl mx-auto flex flex-col gap-6 pb-10">
+        <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
+          <div class="flex flex-wrap items-center justify-between gap-4">
+            <div class="flex items-center gap-3.5">
+              <div class="p-3 rounded-xl bg-white/5 text-[var(--accent)]">
+                <PieChart class="w-5 h-5" />
+              </div>
+              <div>
+                <div class="text-xs text-[var(--text-secondary)]">
+                  {lang === "ru"
+                    ? "Игры, Wine-префиксы, кэш шейдеров и бэкапы сейвов"
+                    : "Games, Wine prefixes, shader caches & save backups"}
+                </div>
+                <div class="text-xl font-bold">
+                  {storageData ? formatBytes(storageData.totalBytes, lang) : "—"}
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              disabled={loadingStorage}
+              class="btn-primary px-4 py-2 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              onclick={() => {
+                uiAudio.playClick();
+                loadStorage();
+              }}
+            >
+              <RefreshCw class="w-3.5 h-3.5 {loadingStorage ? 'animate-spin' : ''}" />
+              {lang === "ru" ? "Пересчитать" : "Analyze"}
+            </button>
+          </div>
+
+          {#if storageData}
+            <!-- Stacked bar -->
+            <div class="w-full h-4 rounded-full bg-black/40 overflow-hidden flex border border-white/10">
+              {#if storagePcts.games > 0}
+                <div
+                  class="h-full bg-indigo-400 transition-all duration-500"
+                  style="width: {storagePcts.games}%"
+                  title="Games: {formatBytes(storageData.gamesBytes, lang)}"
+                ></div>
+              {/if}
+              {#if storagePcts.prefixes > 0}
+                <div
+                  class="h-full bg-amber-400 transition-all duration-500"
+                  style="width: {storagePcts.prefixes}%"
+                  title="Prefixes: {formatBytes(storageData.prefixesBytes, lang)}"
+                ></div>
+              {/if}
+              {#if storagePcts.shaders > 0}
+                <div
+                  class="h-full bg-rose-400 transition-all duration-500"
+                  style="width: {storagePcts.shaders}%"
+                  title="Shaders: {formatBytes(storageData.shadersBytes, lang)}"
+                ></div>
+              {/if}
+              {#if storagePcts.backups > 0}
+                <div
+                  class="h-full bg-emerald-400 transition-all duration-500"
+                  style="width: {storagePcts.backups}%"
+                  title="Backups: {formatBytes(storageData.backupsBytes, lang)}"
+                ></div>
+              {/if}
+            </div>
+
+            <!-- Category cards -->
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+              <div class="p-3 rounded-xl bg-black/25 border border-white/10">
+                <div class="flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-indigo-400"></span>
+                  <span>{lang === "ru" ? "Игры" : "Games"}</span>
+                </div>
+                <div class="text-sm font-bold mt-1">{formatBytes(storageData.gamesBytes, lang)}</div>
+                <div class="text-[10px] text-[var(--text-secondary)]">{storagePcts.games}%</div>
+              </div>
+              <div class="p-3 rounded-xl bg-black/25 border border-white/10">
+                <div class="flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                  <span>{lang === "ru" ? "Wine-префиксы" : "Wine Prefixes"}</span>
+                </div>
+                <div class="text-sm font-bold mt-1">{formatBytes(storageData.prefixesBytes, lang)}</div>
+                <div class="text-[10px] text-[var(--text-secondary)]">{storagePcts.prefixes}%</div>
+              </div>
+              <div class="p-3 rounded-xl bg-black/25 border border-white/10">
+                <div class="flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-rose-400"></span>
+                  <span>{lang === "ru" ? "Кэш шейдеров" : "Shader Caches"}</span>
+                </div>
+                <div class="text-sm font-bold mt-1">{formatBytes(storageData.shadersBytes, lang)}</div>
+                <div class="text-[10px] text-[var(--text-secondary)]">{storagePcts.shaders}%</div>
+              </div>
+              <div class="p-3 rounded-xl bg-black/25 border border-white/10">
+                <div class="flex items-center gap-2 text-[var(--text-secondary)]">
+                  <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                  <span>{lang === "ru" ? "Бэкапы сейвов" : "Save Backups"}</span>
+                </div>
+                <div class="text-sm font-bold mt-1">{formatBytes(storageData.backupsBytes, lang)}</div>
+                <div class="text-[10px] text-[var(--text-secondary)]">{storagePcts.backups}%</div>
+              </div>
+            </div>
+          {/if}
+        </section>
+
+        <!-- Orphaned prefixes -->
+        {#if storageData}
+          <section class="glass-panel rounded-2xl p-5 flex flex-col gap-3">
+            <div class="flex items-center gap-2 text-sm font-bold">
+              <AlertTriangle class="w-4 h-4 text-amber-300" />
+              <span>
+                {lang === "ru" ? "Осиротевшие Wine-префиксы" : "Orphaned Wine Prefixes"}
+                ({storageData.orphanedPrefixes.length})
+              </span>
+            </div>
+            <p class="text-[11px] text-[var(--text-secondary)]">
+              {lang === "ru"
+                ? "Префиксы внутри ~/.local/share/nopox-launcher/prefixes/, которые больше не привязаны ни к одной игре в библиотеке."
+                : "Managed prefixes in ~/.local/share/nopox-launcher/prefixes/ no longer referenced by any library game."}
+            </p>
+
+            {#if storageData.orphanedPrefixes.length === 0}
+              <div class="text-xs text-emerald-300/90 py-2">
+                {lang === "ru" ? "Осиротевших префиксов не найдено — всё чисто!" : "No orphaned prefixes found — clean!"}
+              </div>
+            {:else}
+              <div class="flex flex-col gap-2">
+                {#each storageData.orphanedPrefixes as pref (pref.path)}
+                  <div class="p-3.5 rounded-xl bg-black/25 border border-amber-400/25 flex items-center justify-between gap-4">
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold truncate">{pref.name}</div>
+                      <div class="text-[11px] font-mono text-[var(--text-secondary)] truncate">{pref.path}</div>
+                    </div>
+                    <div class="flex items-center gap-3 shrink-0">
+                      <span class="text-xs font-bold text-amber-300">{formatBytes(pref.sizeBytes, lang)}</span>
+                      <button
+                        type="button"
+                        disabled={deletingPrefix === pref.path}
+                        class="glass-pill px-3 py-1.5 rounded-xl text-xs text-red-300 hover:bg-red-500/20 flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+                        onclick={() => handleDeleteOrphanedPrefix(pref.path, pref.name)}
+                      >
+                        <Trash2 class="w-3.5 h-3.5" />
+                        <span>{deletingPrefix === pref.path ? "..." : lang === "ru" ? "Удалить" : "Delete"}</span>
+                      </button>
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            {/if}
+          </section>
+
+          <!-- Top heaviest games -->
+          {#if storageData.topGames.length > 0}
+            <section class="glass-panel rounded-2xl p-5 flex flex-col gap-3">
+              <h2 class="text-sm font-bold">
+                {lang === "ru" ? "Самые тяжёлые игры" : "Largest Games"}
+              </h2>
+              <div class="flex flex-col gap-2">
+                {#each storageData.topGames as item (item.gameId)}
+                  <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-4">
+                    <div class="min-w-0">
+                      <div class="text-sm font-semibold truncate">{item.title}</div>
+                      <div class="text-[11px] text-[var(--text-secondary)] flex flex-wrap gap-3 mt-0.5">
+                        <span>{lang === "ru" ? "Игра" : "Game"}: {formatBytes(item.gameBytes, lang)}</span>
+                        {#if item.prefixBytes > 0}
+                          <span>{lang === "ru" ? "Префикс" : "Prefix"}: {formatBytes(item.prefixBytes, lang)}</span>
+                        {/if}
+                        {#if item.shaderBytes > 0}
+                          <span>{lang === "ru" ? "Шейдеры" : "Shaders"}: {formatBytes(item.shaderBytes, lang)}</span>
+                        {/if}
+                      </div>
+                    </div>
+                    <div class="text-sm font-bold text-[var(--accent)] shrink-0">
+                      {formatBytes(item.gameBytes + item.prefixBytes + item.shaderBytes, lang)}
+                    </div>
+                  </div>
+                {/each}
+              </div>
+            </section>
+          {/if}
+        {/if}
+      </div>
+
+    <!-- 5. EXTERNAL LAUNCHER IMPORTER (LUTRIS / HEROIC) -->
+    {:else}
+      <div class="max-w-5xl mx-auto flex flex-col gap-5 pb-10">
+        <section class="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="p-3 rounded-xl bg-white/5 text-[var(--accent)]">
+              <FolderInput class="w-5 h-5" />
+            </div>
+            <div>
+              <h2 class="text-sm font-bold">
+                {lang === "ru" ? "Импорт из Lutris и Heroic" : "Import from Lutris & Heroic"}
+              </h2>
+              <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                {lang === "ru"
+                  ? "Читает ~/.local/share/lutris/pga.db (+ YAML) и конфиги Heroic (Sideload / Legendary) вместе с существующими Wine-префиксами."
+                  : "Scans Lutris pga.db (+ YAML) and Heroic configs (Sideload / Legendary) preserving existing Wine prefixes."}
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-2 text-xs">
+            <button
+              type="button"
+              disabled={scanningExternal}
+              class="glass-pill px-3.5 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+              onclick={scanExternal}
+            >
+              <RefreshCw class="w-3.5 h-3.5 {scanningExternal ? 'animate-spin' : ''}" />
+              <span>{lang === "ru" ? "Сканировать" : "Scan"}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={selectedExternalCount === 0 || importingExternal}
+              class="btn-primary px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
+              onclick={importSelectedExternal}
+            >
+              <Download class="w-3.5 h-3.5" />
+              <span>
+                {importingExternal
+                  ? "..."
+                  : lang === "ru"
+                    ? `Импортировать (${selectedExternalCount})`
+                    : `Import (${selectedExternalCount})`}
+              </span>
+            </button>
+          </div>
+        </section>
+
+        {#if scanningExternal}
+          <div class="glass-panel rounded-2xl p-10 text-center text-xs text-[var(--text-secondary)]">
+            {lang === "ru" ? "Сканирование конфигов Lutris и Heroic..." : "Scanning Lutris & Heroic configs..."}
+          </div>
+        {:else if externalGames.length === 0}
+          <div class="glass-panel rounded-2xl p-10 text-center text-xs text-[var(--text-secondary)]">
+            {lang === "ru"
+              ? "Установленных игр в Lutris или Heroic не обнаружено."
+              : "No installed games detected in Lutris or Heroic."}
+          </div>
+        {:else}
+          <div class="flex items-center justify-between text-xs px-1">
+            <span class="text-[var(--text-secondary)]">
+              {lang === "ru"
+                ? `Найдено: ${externalGames.length}`
+                : `Found: ${externalGames.length}`}
+            </span>
+            <div class="flex items-center gap-2">
+              <button
+                type="button"
+                class="glass-pill px-2.5 py-1 rounded-lg cursor-pointer"
+                onclick={() => {
+                  const next = new Set<string>();
+                  for (const g of externalGames) {
+                    if (!g.alreadyInLibrary) next.add(extKey(g));
+                  }
+                  selectedExternalKeys = next;
+                }}
+              >
+                {lang === "ru" ? "Выбрать новые" : "Select New"}
+              </button>
+              <button
+                type="button"
+                class="glass-pill px-2.5 py-1 rounded-lg cursor-pointer"
+                onclick={() => (selectedExternalKeys = new Set())}
+              >
+                {lang === "ru" ? "Снять все" : "Clear"}
+              </button>
+            </div>
+          </div>
+
+          <div class="flex flex-col gap-2">
+            {#each externalGames as g (extKey(g))}
+              <label
+                class="glass-panel rounded-2xl p-4 flex items-center justify-between gap-4 cursor-pointer border transition-all {selectedExternalKeys.has(
+                  extKey(g)
+                )
+                  ? 'border-[var(--accent)]/60'
+                  : 'border-white/10'}"
+              >
+                <div class="flex items-center gap-3.5 min-w-0">
+                  <input
+                    type="checkbox"
+                    checked={selectedExternalKeys.has(extKey(g))}
+                    onchange={() => toggleExternalSelection(g)}
+                    class="accent-[var(--accent)] w-4 h-4 shrink-0"
+                  />
+                  <div class="min-w-0">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <span class="text-sm font-bold truncate">{g.title}</span>
+                      <span
+                        class="text-[10px] font-bold uppercase px-2 py-0.5 rounded-md {g.source === 'lutris'
+                          ? 'bg-amber-400/20 text-amber-200'
+                          : 'bg-sky-400/20 text-sky-200'}"
+                      >
+                        {g.source}
+                      </span>
+                      <span class="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-white/75">
+                        {g.runnerType}
+                      </span>
+                      {#if g.alreadyInLibrary}
+                        <span class="text-[10px] px-2 py-0.5 rounded-md bg-emerald-400/20 text-emerald-300">
+                          {lang === "ru" ? "Уже в библиотеке" : "In library"}
+                        </span>
+                      {/if}
+                    </div>
+                    <div class="text-[11px] font-mono text-[var(--text-secondary)] truncate mt-1">
+                      {g.exePath}
+                    </div>
+                    {#if g.winePrefix}
+                      <div class="text-[10px] font-mono text-white/45 truncate mt-0.5">
+                        WINEPREFIX: {g.winePrefix}
+                      </div>
+                    {/if}
+                  </div>
+                </div>
+              </label>
             {/each}
           </div>
         {/if}

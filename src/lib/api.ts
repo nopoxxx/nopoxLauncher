@@ -1,18 +1,22 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { open as openDialog } from "@tauri-apps/plugin-dialog";
+import { open as openDialog, save as saveDialog } from "@tauri-apps/plugin-dialog";
 import type {
   AchievementItem,
   AchievementUnlockedEvent,
   AddLocalGameInput,
+  AntiCheatInfo,
   AppSettings,
   Aria2Status,
   BulkArtProgress,
   BulkArtResult,
   Collection,
+  CrashDiagnosisItem,
   DiskLibraryInfo,
   DownloadSource,
+  ExternalLauncherGame,
   Game,
+  GameConfigExport,
   GameLogLine,
   GameMetadataResult,
   GameStateEvent,
@@ -35,6 +39,7 @@ import type {
   ShaderCacheEntry,
   SteamGridAsset,
   SteamNewsItem,
+  StorageBreakdown,
   SyncSteamResult,
   UpdateTargetInput,
 } from "./types";
@@ -200,6 +205,24 @@ export const api = {
   fetchGameMetadata: (gameId: string) =>
     invoke<GameMetadataResult>("fetch_game_metadata", { gameId }),
   extractCoverColor: (source: string) => invoke<string>("extract_cover_color", { source }),
+  fetchAntiCheatInfo: (title: string, steamAppId?: string | null) =>
+    invoke<AntiCheatInfo | null>("fetch_anticheat_info", {
+      title,
+      steamAppId: steamAppId ?? null,
+    }),
+  diagnoseGameLogs: (gameId: string, lang: string) =>
+    invoke<CrashDiagnosisItem[]>("diagnose_game_logs", { gameId, lang }),
+  installWinetricksVerb: (gameId: string, verb: string) =>
+    invoke<void>("install_winetricks_verb", { gameId, verb }),
+  exportGameConfig: (filePath: string, config: GameConfigExport) =>
+    invoke<void>("export_game_config", { filePath, config }),
+  importGameConfig: (filePath: string) =>
+    invoke<GameConfigExport>("import_game_config", { filePath }),
+  analyzeStorage: () => invoke<StorageBreakdown>("analyze_storage"),
+  deleteOrphanedPrefix: (path: string) => invoke<number>("delete_orphaned_prefix", { path }),
+  scanExternalLaunchers: () => invoke<ExternalLauncherGame[]>("scan_external_launchers"),
+  importExternalGames: (items: ExternalLauncherGame[]) =>
+    invoke<number>("import_external_games", { items }),
   autoFetchGameArt: (gameId: string) => invoke<boolean>("auto_fetch_game_art", { gameId }),
   autoFetchAllArt: () => invoke<BulkArtResult>("auto_fetch_all_art"),
 
@@ -221,6 +244,12 @@ export const api = {
       title,
       multiple: false,
       directory: false,
+      filters: extensions ? [{ name: title, extensions }] : undefined,
+    }),
+  saveFile: (title: string, defaultPath: string, extensions?: string[]) =>
+    saveDialog({
+      title,
+      defaultPath,
       filters: extensions ? [{ name: title, extensions }] : undefined,
     }),
   pickDirectory: (title: string) =>

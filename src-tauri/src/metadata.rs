@@ -1,17 +1,148 @@
 use crate::db::Database;
 use crate::models::{
-    BulkArtProgress, BulkArtResult, GameMetadataResult, ProtonDbSummary, SteamGridAsset,
-    SteamNewsItem,
+    AntiCheatInfo, BulkArtProgress, BulkArtResult, GameMetadataResult, ProtonDbSummary,
+    SteamGridAsset, SteamNewsItem,
 };
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
 
 static COVER_COLOR_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+static AWACY_CACHE: OnceLock<Mutex<Option<Vec<Value>>>> = OnceLock::new();
+
+fn awacy_cache_file() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher")
+        .join("awacy_cache.json")
+}
+
+/// Fetches and caches AreWeAntiCheatYet database (memory + 24h local file)
+/// and looks up compatibility status by Steam AppID or normalized title.
+pub async fn fetch_anticheat_info(
+    title: &str,
+    steam_app_id: Option<&str>,
+) -> Result<Option<AntiCheatInfo>, String> {
+    let mem_lock = AWACY_CACHE.get_or_init(|| Mutex::new(None));
+    let mut list_opt = mem_lock.lock().ok().and_then(|g| g.clone());
+
+    if list_opt.is_none() {
+        let cache_path = awacy_cache_file();
+        let disk_fresh = std::fs::metadata(&cache_path)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|mt| mt.elapsed().ok())
+            .map(|e| e < Duration::from_secs(86400))
+            .unwrap_or(false);
+
+        if disk_fresh {
+            if let Ok(raw) = std::fs::read_to_string(&cache_path) {
+                if let Ok(parsed) = serde_json::from_str::<Vec<Value>>(&raw) {
+                    list_opt = Some(parsed);
+                }
+            }
+        }
+    }
+
+    if list_opt.is_none() {
+        let client = build_http_client()?;
+        let url = "https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/HEAD/games.json";
+        let resp = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| format!("AreWeAntiCheatYet request failed: {e}"))?;
+        if resp.status().is_success() {
+            let text = resp.text().await.map_err(|e| e.to_string())?;
+            if let Ok(parsed) = serde_json::from_str::<Vec<Value>>(&text) {
+                let cache_path = awacy_cache_file();
+                if let Some(parent) = cache_path.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&cache_path, &text);
+                list_opt = Some(parsed);
+            }
+        }
+    }
+
+    let Some(entries) = list_opt else {
+        return Ok(None);
+    };
+
+    if let Ok(mut guard) = mem_lock.lock() {
+        if guard.is_none() {
+            *guard = Some(entries.clone());
+        }
+    }
+
+    let app_id_clean = steam_app_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_title: String = title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+
+    let found = entries.iter().find(|item| {
+        if let Some(aid) = app_id_clean {
+            if let Some(sid) = item
+                .get("storeIds")
+                .and_then(|s| s.get("steam"))
+                .and_then(|v| v.as_str())
+            {
+                if sid.trim() == aid {
+                    return true;
+                }
+            }
+        }
+        false
+    }).or_else(|| {
+        if norm_title.len() < 3 {
+            return None;
+        }
+        entries.iter().find(|item| {
+            let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                return false;
+            };
+            let norm: String = name
+                .to_lowercase()
+                .chars()
+                .filter(|c| c.is_alphanumeric())
+                .collect();
+            norm == norm_title
+        })
+    });
+
+    Ok(found.map(|item| {
+        let status = item
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown")
+            .to_string();
+        let anticheats = item
+            .get("anticheats")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let reference = item
+            .get("reference")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string);
+        AntiCheatInfo {
+            status,
+            anticheats,
+            reference,
+        }
+    }))
+}
 
 /// Extracts the true dominant vivid RGB triplet ("r, g, b") directly from a local file
 /// or remote image URL using a 12-hue-bucket weighted histogram (immune to browser CORS taint).

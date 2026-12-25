@@ -826,6 +826,85 @@ pub async fn extract_cover_color(source: String) -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn fetch_anticheat_info(
+    title: String,
+    steam_app_id: Option<String>,
+) -> Result<Option<crate::models::AntiCheatInfo>, String> {
+    metadata::fetch_anticheat_info(&title, steam_app_id.as_deref()).await
+}
+
+#[tauri::command]
+pub fn diagnose_game_logs(
+    state: State<'_, AppState>,
+    game_id: String,
+    lang: String,
+) -> Vec<crate::models::CrashDiagnosisItem> {
+    let logs = state.tracker.get_logs(&game_id);
+    runners::diagnose_game_logs(&logs, &lang)
+}
+
+#[tauri::command]
+pub fn install_winetricks_verb(
+    state: State<'_, AppState>,
+    game_id: String,
+    verb: String,
+) -> Result<(), String> {
+    let game = state
+        .db
+        .get_game(&game_id)?
+        .ok_or_else(|| "Игра не найдена".to_string())?;
+    let prefix = game
+        .targets
+        .iter()
+        .find_map(|t| t.wine_prefix.clone())
+        .ok_or_else(|| "У этой игры нет Wine-префикса".to_string())?;
+    runners::install_winetricks_verb(&prefix, &verb)
+}
+
+#[tauri::command]
+pub fn export_game_config(
+    file_path: String,
+    config: crate::models::GameConfigExport,
+) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?;
+    std::fs::write(&file_path, json).map_err(|e| format!("Не удалось сохранить файл: {e}"))
+}
+
+#[tauri::command]
+pub fn import_game_config(file_path: String) -> Result<crate::models::GameConfigExport, String> {
+    let raw =
+        std::fs::read_to_string(&file_path).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("Некорректный формат .nopox.json: {e}"))
+}
+
+#[tauri::command]
+pub fn analyze_storage(
+    state: State<'_, AppState>,
+) -> Result<crate::models::StorageBreakdown, String> {
+    disks::analyze_storage(&state.db)
+}
+
+#[tauri::command]
+pub fn delete_orphaned_prefix(path: String) -> Result<u64, String> {
+    disks::delete_orphaned_prefix(&path)
+}
+
+#[tauri::command]
+pub fn scan_external_launchers(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::ExternalLauncherGame>, String> {
+    crate::importers::external::scan_external_launchers(&state.db)
+}
+
+#[tauri::command]
+pub fn import_external_games(
+    state: State<'_, AppState>,
+    items: Vec<crate::models::ExternalLauncherGame>,
+) -> Result<usize, String> {
+    crate::importers::external::import_external_games(&state.db, &items)
+}
+
+#[tauri::command]
 pub async fn auto_fetch_game_art(
     state: State<'_, AppState>,
     game_id: String,
