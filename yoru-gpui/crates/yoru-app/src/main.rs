@@ -1036,8 +1036,8 @@ impl YoruApp {
                                         .rounded_full()
                                         .bg(t.emerald),
                                 )
-                                .child(if self.palette.source == "inir" {
-                                    "iNiR Sync"
+                                .child(if self.palette.source != "fallback" {
+                                    "Theme Sync"
                                 } else {
                                     "Night Lobby"
                                 }),
