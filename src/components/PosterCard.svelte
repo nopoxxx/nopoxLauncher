@@ -16,6 +16,7 @@
     onQuickPlay,
     onHoverGame,
     onLeaveGame,
+    onContextMenu,
   }: {
     game: Game;
     lang: Lang;
@@ -24,26 +25,62 @@
     staggerIndex?: number;
     onOpen: (g: Game) => void;
     onQuickPlay: (g: Game) => void;
-    onHoverGame?: (g: Game, img: HTMLImageElement | null) => void;
+    onHoverGame?: (g: Game, rawCoverSource: string | null, img: HTMLImageElement | null) => void;
     onLeaveGame?: () => void;
+    onContextMenu?: (e: MouseEvent, g: Game) => void;
   } = $props();
 
   let imgEl: HTMLImageElement | undefined = $state();
-
-  let imgFailed = $state(false);
+  let coverIdx = $state(0);
   let tiltX = $state(0);
   let tiltY = $state(0);
   let foilX = $state(50);
   let foilY = $state(50);
   let hovering = $state(false);
 
-  const isPrism = $derived(game.id === "prism-minecraft" || game.targets.some((t) => t.runnerType === "prism"));
+  const isPrism = $derived(
+    game.id === "prism-minecraft" || game.targets.some((t) => t.runnerType === "prism")
+  );
   const isPlatinum = $derived(
     game.achievementTotal > 0 && game.achievementUnlocked >= game.achievementTotal
   );
-  const coverSrc = $derived(
-    resolveMediaSrc(game.coverPath) ?? (isPrism ? "/assets/minecraft-poster.jpg" : null)
+
+  // Resilient cover candidate chain so classic/uninstalled Steam games never end up blank
+  const coverCandidates = $derived.by(() => {
+    const list: string[] = [];
+    const pushUnique = (u: string | null | undefined) => {
+      if (u && !list.includes(u)) list.push(u);
+    };
+    pushUnique(game.coverPath);
+    if (isPrism) {
+      pushUnique("/assets/minecraft-poster.jpg");
+    }
+    const appId = game.steamAppId?.trim();
+    if (appId) {
+      pushUnique(
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_600x900.jpg`
+      );
+      pushUnique(
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_capsule.jpg`
+      );
+      pushUnique(
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`
+      );
+    }
+    return list;
+  });
+
+  $effect(() => {
+    // Reset fallback index whenever game or custom cover changes
+    void game.id;
+    void game.coverPath;
+    coverIdx = 0;
+  });
+
+  const activeRawCover = $derived(
+    coverIdx < coverCandidates.length ? coverCandidates[coverIdx] : null
   );
+  const coverSrc = $derived(resolveMediaSrc(activeRawCover));
   const isInstalled = $derived(game.targets.some((t) => t.isInstalled));
   const runnerLabel = $derived(
     game.targets.length > 1
@@ -81,16 +118,16 @@
   role="button"
   tabindex="0"
   data-poster-game-id={game.id}
-  class="card-stagger group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/30 {isPlatinum
+  class="{staggerIndex < 14 ? 'card-stagger' : ''} group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/35 {isPlatinum
     ? 'holo-card'
     : 'poster-card'} {compact ? 'w-40 shrink-0' : 'w-full'}"
-  style="aspect-ratio: 2 / 3; --card-idx: {Math.min(staggerIndex, 10)};{isPlatinum
+  style="aspect-ratio: 2 / 3;{staggerIndex < 14 ? ` --card-idx: ${staggerIndex};` : ''}{isPlatinum
     ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '90ms' : '520ms'} cubic-bezier(0.14, 0.88, 0.22, 1);`
     : ''}"
   onmouseenter={() => {
     hovering = true;
     uiAudio.playHover();
-    onHoverGame?.(game, imgEl ?? null);
+    onHoverGame?.(game, activeRawCover, imgEl ?? null);
   }}
   onmousemove={handlePointerMove}
   onmouseleave={() => {
@@ -101,6 +138,11 @@
     uiAudio.playClick();
     onOpen(game);
   }}
+  oncontextmenu={(e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    onContextMenu?.(e, game);
+  }}
   onkeydown={(e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
@@ -109,14 +151,19 @@
     }
   }}
 >
-  {#if coverSrc && !imgFailed}
+  {#if coverSrc}
     <img
       bind:this={imgEl}
       src={coverSrc}
       alt={game.title}
       loading="lazy"
-      onerror={() => (imgFailed = true)}
-      class="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-106 {!isInstalled ? 'opacity-55 grayscale-[40%]' : ''}"
+      decoding="async"
+      onerror={() => {
+        if (coverIdx < coverCandidates.length) {
+          coverIdx++;
+        }
+      }}
+      class="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-106 {!isInstalled ? 'opacity-65' : ''}"
     />
   {:else}
     <div
@@ -125,9 +172,13 @@
         ? "background: radial-gradient(circle at 30% 20%, rgba(52, 211, 153, 0.42), transparent 60%), linear-gradient(155deg, #132c22 0%, #0d161b 100%);"
         : "background: linear-gradient(155deg, rgba(var(--rgb-primary-container), 0.7), rgba(var(--rgb-surface), 0.95));"}
     >
-      <span class="text-base font-extrabold tracking-wide leading-snug text-white/95 line-clamp-3">{game.title}</span>
+      <span class="text-base font-extrabold tracking-wide leading-snug text-white/95 line-clamp-3">
+        {game.title}
+      </span>
       {#if isPrism}
-        <span class="text-[10px] uppercase tracking-widest text-emerald-300/80 mt-1.5">PrismLauncher</span>
+        <span class="text-[10px] uppercase tracking-widest text-emerald-300/80 mt-1.5">
+          PrismLauncher
+        </span>
       {/if}
     </div>
   {/if}
@@ -140,12 +191,12 @@
     ></div>
   {/if}
 
-  <!-- Top badges -->
+  <!-- Top badges (no backdrop-blur on cards — keeps 100+ card scrolling silky smooth!) -->
   <div class="absolute top-2.5 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
     <div class="flex items-center gap-1">
       <span
-        class="text-[10px] font-semibold px-2 py-0.5 rounded-md backdrop-blur-md border border-white/15 flex items-center gap-1"
-        style="background: rgba(10, 12, 18, 0.72);"
+        class="text-[10px] font-semibold px-2 py-0.5 rounded-md border border-white/15 flex items-center gap-1"
+        style="background: rgba(10, 12, 18, 0.82);"
       >
         {#if game.targets.length > 1}
           <Layers class="w-2.5 h-2.5 text-[var(--accent)]" />
@@ -155,19 +206,19 @@
       {#if isPlatinum}
         <span
           class="text-[10px] font-extrabold px-2 py-0.5 rounded-md border border-cyan-200/60 text-cyan-100 flex items-center gap-1 shadow-lg"
-          style="background: linear-gradient(135deg, rgba(56, 189, 248, 0.65), rgba(192, 132, 252, 0.65));"
+          style="background: linear-gradient(135deg, rgba(56, 189, 248, 0.72), rgba(192, 132, 252, 0.72));"
         >
           <Trophy class="w-2.5 h-2.5" /> 100%
         </span>
       {/if}
       {#if isRunning}
-        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/85 text-black animate-pulse">
+        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/90 text-black animate-pulse">
           LIVE
         </span>
       {/if}
     </div>
     {#if game.isPinned}
-      <span class="p-1 rounded-md bg-black/65 backdrop-blur-md text-[var(--accent)]">
+      <span class="p-1 rounded-md bg-black/78 text-[var(--accent)]">
         <Pin class="w-3 h-3" />
       </span>
     {/if}
@@ -177,7 +228,7 @@
   <div
     class="absolute inset-x-0 bottom-0 p-3 pt-10 bg-gradient-to-t from-black/95 via-black/60 to-transparent flex flex-col gap-1.5"
   >
-    <div class="text-xs font-semibold text-white truncate drop-shadow">{game.title}</div>
+    <div class="text-xs font-semibold text-white truncate">{game.title}</div>
     <div class="flex items-center justify-between text-[11px] text-white/70">
       <span>{game.totalPlaytimeSec > 0 ? formatPlaytime(game.totalPlaytimeSec, lang) : ""}</span>
       {#if isInstalled}

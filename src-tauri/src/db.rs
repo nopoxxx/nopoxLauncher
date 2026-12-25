@@ -586,19 +586,21 @@ impl Database {
             let cover = input.cover_path.clone().or_else(|| {
                 clean_app_id.map(|id| {
                     format!(
-                        "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_600x900_2x.jpg"
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/library_600x900.jpg"
                     )
                 })
             });
             let hero = input.hero_path.clone().or_else(|| {
                 clean_app_id.map(|id| {
                     format!(
-                        "https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/library_hero.jpg"
+                        "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/library_hero.jpg"
                     )
                 })
             });
             let logo = clean_app_id.map(|id| {
-                format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{id}/logo.png")
+                format!(
+                    "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{id}/logo.png"
+                )
             });
 
             conn.execute(

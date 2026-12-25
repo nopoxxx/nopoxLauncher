@@ -353,6 +353,12 @@
   });
 </script>
 
+<svelte:window
+  oncontextmenu={(e) => {
+    e.preventDefault();
+  }}
+/>
+
 {#if isLogWindow}
   <LogWindow gameId={logWindowGameId} gameTitle={logWindowTitle} lang={settings.language} />
 {:else}
@@ -445,6 +451,28 @@
                 onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
                 onOpenAddModal={() => (showAddModal = true)}
                 onSyncSteam={handleSyncSteam}
+                onOpenArtModal={(g) => (artModalGame = g)}
+                onTogglePin={async (gid) => {
+                  await api.togglePinGame(gid);
+                  await refreshAll();
+                }}
+                onToggleHide={async (gid) => {
+                  await api.toggleHideGame(gid);
+                  await refreshAll();
+                }}
+                onDeleteGame={async (gid) => {
+                  await api.deleteGame(gid);
+                  await refreshAll();
+                }}
+                onToggleGameCollection={async (gid, cid) => {
+                  await api.toggleGameCollection(gid, cid);
+                  await refreshAll();
+                }}
+                onCreateManualCollection={async (name) => {
+                  const created = await api.createCollection(name, null, null);
+                  await refreshAll();
+                  return created.id;
+                }}
                 onCreateSmartCollection={async (name, filter: SmartFilterConfig) => {
                   const created = await api.createCollection(name, "smart", JSON.stringify(filter));
                   await refreshAll();

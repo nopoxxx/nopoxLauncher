@@ -821,6 +821,11 @@ pub async fn fetch_game_metadata(
 }
 
 #[tauri::command]
+pub async fn extract_cover_color(source: String) -> Result<String, String> {
+    metadata::extract_cover_color(&source).await
+}
+
+#[tauri::command]
 pub async fn auto_fetch_game_art(
     state: State<'_, AppState>,
     game_id: String,

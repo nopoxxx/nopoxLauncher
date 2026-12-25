@@ -104,17 +104,23 @@ fn resolve_steam_art(steam_root: &Path, app_id: &str) -> (String, String, String
     let cover = local_cover
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| {
-            format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/library_600x900_2x.jpg")
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_600x900.jpg"
+            )
         });
     let hero = local_hero
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| {
-            format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/library_hero.jpg")
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/library_hero.jpg"
+            )
         });
     let logo = local_logo
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_else(|| {
-            format!("https://cdn.cloudflare.steamstatic.com/steam/apps/{app_id}/logo.png")
+            format!(
+                "https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/{app_id}/logo.png"
+            )
         });
 
     (cover, hero, logo)

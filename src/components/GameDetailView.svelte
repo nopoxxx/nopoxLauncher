@@ -113,8 +113,8 @@
   let newTag = $state("");
   let editingHltb = $state(false);
   let hltbInputHours = $state("");
-  let heroFailed = $state(false);
-  let logoFailed = $state(false);
+  let heroIdx = $state(0);
+  let logoIdx = $state(0);
 
   const isPrismGame = $derived(
     game.id === "prism-minecraft" || game.targets.some((t) => t.runnerType === "prism")
@@ -131,12 +131,43 @@
   const targetOptions = $derived(
     game.targets.map((tgt) => ({ value: tgt.id, label: `${tgt.label} (${tgt.runnerType})` }))
   );
+
+  const heroCandidates = $derived.by(() => {
+    const list: string[] = [];
+    const push = (u: string | null | undefined) => {
+      if (u && !list.includes(u)) list.push(u);
+    };
+    push(game.heroPath);
+    if (isPrismGame) push("/assets/minecraft-hero.jpg");
+    const appId = game.steamAppId?.trim();
+    if (appId) {
+      push(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/library_hero.jpg`);
+      push(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/header.jpg`);
+    }
+    push(game.coverPath);
+    return list;
+  });
+
+  const logoCandidates = $derived.by(() => {
+    const list: string[] = [];
+    const push = (u: string | null | undefined) => {
+      if (u && !list.includes(u)) list.push(u);
+    };
+    push(game.logoPath);
+    if (isPrismGame) push("/assets/minecraft-logo.png");
+    const appId = game.steamAppId?.trim();
+    if (appId) {
+      push(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/logo.png`);
+      push(`https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${appId}/logo_2x.png`);
+    }
+    return list;
+  });
+
   const heroSrc = $derived(
-    resolveMediaSrc(game.heroPath) ??
-      (isPrismGame ? "/assets/minecraft-hero.jpg" : resolveMediaSrc(game.coverPath))
+    heroIdx < heroCandidates.length ? resolveMediaSrc(heroCandidates[heroIdx]) : null
   );
   const logoSrc = $derived(
-    resolveMediaSrc(game.logoPath) ?? (isPrismGame ? "/assets/minecraft-logo.svg" : null)
+    logoIdx < logoCandidates.length ? resolveMediaSrc(logoCandidates[logoIdx]) : null
   );
   const tier = $derived((protonDb?.tier ?? game.protondbTier ?? "").toLowerCase());
   const achUnlockedCount = $derived(achievements.filter((a) => a.unlocked).length);
@@ -170,8 +201,8 @@
         ? game.defaultTargetId
         : game.targets[0]?.id ?? "";
     selectedTargetId = def;
-    heroFailed = false;
-    logoFailed = false;
+    heroIdx = 0;
+    logoIdx = 0;
     news = [];
     protonDb = null;
 
@@ -384,12 +415,14 @@
 <div {@attach smoothScroll} class="scroll-gpu h-full overflow-y-auto relative">
   <!-- Hero Banner 16:9 -->
   <div class="detail-hero-enter paint-contain relative w-full h-[340px] overflow-hidden">
-    {#if heroSrc && !heroFailed}
+    {#if heroSrc}
       <img
         src={heroSrc}
         alt={game.title}
         decoding="async"
-        onerror={() => (heroFailed = true)}
+        onerror={() => {
+          if (heroIdx < heroCandidates.length) heroIdx++;
+        }}
         class="w-full h-full object-cover object-center"
       />
     {:else}
@@ -496,12 +529,14 @@
     <!-- Bottom Hero Title + Play / Debug / Logs / Panic Kill Row -->
     <div class="absolute bottom-6 left-8 right-8 flex flex-wrap items-end justify-between gap-6">
       <div class="flex flex-col gap-2.5 max-w-2xl">
-        {#if logoSrc && !logoFailed}
+        {#if logoSrc}
           <img
             src={logoSrc}
             alt={game.title}
             decoding="async"
-            onerror={() => (logoFailed = true)}
+            onerror={() => {
+              if (logoIdx < logoCandidates.length) logoIdx++;
+            }}
             class="max-h-24 max-w-md object-contain object-left drop-shadow-[0_6px_22px_rgba(0,0,0,0.85)]"
           />
         {:else}

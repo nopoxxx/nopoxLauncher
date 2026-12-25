@@ -1,6 +1,7 @@
 @import "tailwindcss";
 
 :root {
+  color-scheme: dark;
   --rgb-primary: 180, 151, 255;
   --rgb-on-primary: 26, 17, 46;
   --rgb-primary-container: 60, 43, 107;
@@ -315,6 +316,7 @@ body,
 }
 
 .poster-card {
+  contain: layout style paint;
   transition: transform calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
     box-shadow calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
     border-color calc(380ms * var(--motion-scale, 1)) ease;
@@ -358,6 +360,18 @@ body,
 
 .holo-card:hover .holo-foil {
   opacity: 0.65;
+}
+
+/* Hide ugly light GTK spin buttons on number inputs */
+input[type="number"]::-webkit-inner-spin-button,
+input[type="number"]::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+input[type="number"] {
+  -moz-appearance: textfield;
+  appearance: textfield;
 }
 
 /* Custom sleek scrollbars */

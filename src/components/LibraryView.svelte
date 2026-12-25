@@ -1,12 +1,21 @@
 <script lang="ts">
   import {
+    Check,
+    ExternalLink,
+    Eye,
     EyeOff,
     Filter,
+    FolderPlus,
+    Image,
+    Layers,
+    Pin,
+    Play,
     Plus,
     RotateCcw,
     Save,
     Search,
     Sparkles,
+    Trash2,
     X,
     Zap,
   } from "lucide-svelte";
@@ -24,11 +33,7 @@
     type SmartFilterConfig,
   } from "../lib/smartFilters";
   import { smoothScroll } from "../lib/smoothScroll";
-  import {
-    extractDominantRgb,
-    hashTitleToAmbientRgb,
-    setDynamicAmbientColor,
-  } from "../lib/theme";
+  import { resolveAmbientColorForGame, setDynamicAmbientColor } from "../lib/theme";
   import type { Collection, Game } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
@@ -44,6 +49,12 @@
     onQuickPlay,
     onOpenAddModal,
     onSyncSteam,
+    onOpenArtModal,
+    onTogglePin,
+    onToggleHide,
+    onDeleteGame,
+    onToggleGameCollection,
+    onCreateManualCollection,
     onCreateSmartCollection,
     onUpdateSmartCollection,
   }: {
@@ -57,6 +68,12 @@
     onQuickPlay: (g: Game) => void;
     onOpenAddModal: () => void;
     onSyncSteam: () => void;
+    onOpenArtModal: (g: Game) => void;
+    onTogglePin: (gid: string) => Promise<void>;
+    onToggleHide: (gid: string) => Promise<void>;
+    onDeleteGame: (gid: string) => Promise<void>;
+    onToggleGameCollection: (gid: string, cid: string) => Promise<void>;
+    onCreateManualCollection: (name: string) => Promise<string>;
     onCreateSmartCollection: (name: string, filter: SmartFilterConfig) => Promise<void>;
     onUpdateSmartCollection: (collectionId: string, filter: SmartFilterConfig) => Promise<void>;
   } = $props();
@@ -65,12 +82,29 @@
   let filterMenuRoot: HTMLDivElement | undefined = $state();
   let autoColName = $state("");
   let savingAutoCol = $state(false);
+
+  // Dynamic ambient hover state (with token guard for async Rust color extraction)
   let ambientTimer: number | null = null;
+  let hoverToken = 0;
+
+  // Custom Card Right-Click Context Menu
+  let ctxMenu = $state<{ x: number; y: number; gameId: string } | null>(null);
+  let ctxMenuEl: HTMLDivElement | undefined = $state();
+  let ctxQuickColName = $state("");
+  let pendingDeleteGame = $state<Game | null>(null);
+
+  // Manual Collection Game Picker Modal
+  let showPickerModal = $state(false);
+  let pickerSearch = $state("");
 
   const activeCollection = $derived(
     selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null
   );
   const activeSmartCollectionFilter = $derived(parseCollectionFilter(activeCollection));
+  const manualCollections = $derived(collections.filter((c) => !c.filterJson));
+  const ctxGame = $derived(
+    ctxMenu ? games.find((g) => g.id === ctxMenu!.gameId) ?? null : null
+  );
 
   // When switching into an auto-collection, populate the editor draft with its filter
   let filterDraft = $state<SmartFilterConfig>(cloneSmartFilter(libraryState.smartFilter));
@@ -131,27 +165,43 @@
     }
   }
 
-  function handlePosterHover(g: Game, img: HTMLImageElement | null) {
+  function handlePosterHover(g: Game, rawCoverSource: string | null, img: HTMLImageElement | null) {
     if (!dynamicAmbientEnabled) return;
     if (ambientTimer !== null) clearTimeout(ambientTimer);
-    ambientTimer = window.setTimeout(() => {
-      const rgb =
-        (img ? extractDominantRgb(img, g.id) : null) ?? hashTitleToAmbientRgb(g.title);
-      setDynamicAmbientColor(rgb);
-    }, 160);
+    const myToken = ++hoverToken;
+    ambientTimer = window.setTimeout(async () => {
+      const rgb = await resolveAmbientColorForGame(g.id, rawCoverSource, img, g.title);
+      if (myToken === hoverToken) {
+        setDynamicAmbientColor(rgb);
+      }
+    }, 150);
   }
 
   function handlePosterLeave() {
+    hoverToken++;
     if (ambientTimer !== null) {
       clearTimeout(ambientTimer);
       ambientTimer = null;
     }
     ambientTimer = window.setTimeout(() => {
       setDynamicAmbientColor(null);
-    }, 380);
+    }, 420);
+  }
+
+  function openCardContextMenu(e: MouseEvent, g: Game) {
+    uiAudio.playClick();
+    const menuW = 264;
+    const menuH = 420;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const x = Math.max(12, Math.min(e.clientX, vw - menuW - 12));
+    const y = Math.max(12, Math.min(e.clientY, vh - menuH - 12));
+    ctxQuickColName = "";
+    ctxMenu = { x, y, gameId: g.id };
   }
 
   onDestroy(() => {
+    hoverToken++;
     if (ambientTimer !== null) clearTimeout(ambientTimer);
     setDynamicAmbientColor(null);
   });
@@ -199,7 +249,6 @@
       if (libraryState.showHidden ? !g.isHidden : g.isHidden) return false;
       if (libraryState.installedOnly && !g.targets.some((t) => t.isInstalled)) return false;
 
-      // Manual collection vs Auto-collection
       if (selectedCollectionId && !activeSmartCollectionFilter) {
         if (!g.collections.includes(selectedCollectionId)) return false;
       }
@@ -237,6 +286,13 @@
     const pinned = filteredGames.filter((g) => g.isPinned);
     const recent = filteredGames.filter((g) => !g.isPinned && g.lastPlayedAt && g.lastPlayedAt > 0);
     return [...pinned, ...recent].slice(0, 8);
+  });
+
+  const pickerGames = $derived.by(() => {
+    const q = pickerSearch.trim().toLowerCase();
+    return games
+      .filter((g) => !g.isHidden && (!q || g.title.toLowerCase().includes(q)))
+      .sort((a, b) => a.title.localeCompare(b.title));
   });
 
   function setCardSize(sz: "S" | "M" | "L") {
@@ -299,10 +355,14 @@
       if (r.bottom < rootRect.top || r.top > rootRect.bottom) return;
 
       const isPrism = g.id === "prism-minecraft" || g.targets.some((t) => t.runnerType === "prism");
+      const img = el.querySelector("img");
       spawned.push({
         key: `${g.id}-${idx}`,
         game: g,
-        coverSrc: resolveMediaSrc(g.coverPath) ?? (isPrism ? "/assets/minecraft-poster.jpg" : null),
+        coverSrc:
+          img?.currentSrc ||
+          resolveMediaSrc(g.coverPath) ||
+          (isPrism ? "/assets/minecraft-poster.jpg" : null),
         x: r.left - rootRect.left,
         y: r.top - rootRect.top,
         vx: (Math.random() - 0.5) * 160,
@@ -372,16 +432,33 @@
     if (filterMenuOpen && filterMenuRoot && !filterMenuRoot.contains(e.target as Node)) {
       filterMenuOpen = false;
     }
+    if (ctxMenu && ctxMenuEl && !ctxMenuEl.contains(e.target as Node)) {
+      ctxMenu = null;
+    }
   }
 
   function handleWindowKeydown(e: KeyboardEvent) {
-    if (filterMenuOpen && e.key === "Escape") {
-      filterMenuOpen = false;
-      return;
-    }
-    if (gravityActive && e.key === "Escape") {
-      stopGravityMode();
-      return;
+    if (e.key === "Escape") {
+      if (ctxMenu) {
+        ctxMenu = null;
+        return;
+      }
+      if (pendingDeleteGame) {
+        pendingDeleteGame = null;
+        return;
+      }
+      if (showPickerModal) {
+        showPickerModal = false;
+        return;
+      }
+      if (filterMenuOpen) {
+        filterMenuOpen = false;
+        return;
+      }
+      if (gravityActive) {
+        stopGravityMode();
+        return;
+      }
     }
     if ((e.target as HTMLElement)?.tagName === "INPUT") return;
     if (e.code === KONAMI_CODES[konamiIdx]) {
@@ -717,7 +794,7 @@
     </div>
   </header>
 
-  <!-- Compact Sub-bar: Active Filter Summary + Poster Scale (S / M / L) -->
+  <!-- Compact Sub-bar: Active Collection Actions / Filter Summary + Poster Scale (S / M / L) -->
   <div class="px-8 py-2.5 flex items-center justify-between gap-4 text-xs">
     <div class="flex items-center gap-2 flex-wrap min-h-[26px]">
       {#if activeSmartCollectionFilter && activeCollection}
@@ -725,7 +802,21 @@
           <Zap class="w-3 h-3" />
           <span>{lang === "ru" ? "Автоколлекция" : "Auto-Collection"}: {activeCollection.name}</span>
         </span>
+      {:else if activeCollection}
+        <button
+          type="button"
+          class="glass-pill px-3 py-1 rounded-lg text-[11px] font-semibold text-[var(--accent)] flex items-center gap-1.5 cursor-pointer"
+          onclick={() => {
+            uiAudio.playClick();
+            pickerSearch = "";
+            showPickerModal = true;
+          }}
+        >
+          <FolderPlus class="w-3.5 h-3.5" />
+          <span>{lang === "ru" ? "Добавить игры в коллекцию" : "Add Games to Collection"}</span>
+        </button>
       {/if}
+
       {#if activeFilterCount > 0}
         <button
           type="button"
@@ -806,6 +897,33 @@
           </button>
         </div>
       </div>
+    {:else if activeCollection && !activeSmartCollectionFilter && filteredGames.length === 0 && !libraryState.search.trim()}
+      <div class="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-20 gap-4">
+        <div
+          class="w-14 h-14 rounded-2xl flex items-center justify-center"
+          style="background: rgba(var(--rgb-primary), 0.16); color: var(--accent);"
+        >
+          <Layers class="w-7 h-7" />
+        </div>
+        <h2 class="text-lg font-bold"># {activeCollection.name}</h2>
+        <p class="text-xs text-[var(--text-secondary)] leading-relaxed">
+          {lang === "ru"
+            ? "В этой коллекции пока нет игр. Выбери игры через кнопку ниже или кликни ПКМ по любой карточке в библиотеке."
+            : "This collection has no games yet. Pick games below or right-click any game card in your library."}
+        </p>
+        <button
+          type="button"
+          class="btn-primary px-5 py-2.5 rounded-xl text-xs flex items-center gap-2 cursor-pointer"
+          onclick={() => {
+            uiAudio.playClick();
+            pickerSearch = "";
+            showPickerModal = true;
+          }}
+        >
+          <FolderPlus class="w-4 h-4" />
+          <span>{lang === "ru" ? "Выбрать игры" : "Pick Games"}</span>
+        </button>
+      </div>
     {:else}
       <!-- Pinned & Recent Shelf -->
       {#if pinnedAndRecent.length > 0}
@@ -825,6 +943,7 @@
                 onQuickPlay={onQuickPlay}
                 onHoverGame={handlePosterHover}
                 onLeaveGame={handlePosterLeave}
+                onContextMenu={openCardContextMenu}
               />
             {/each}
           </div>
@@ -863,12 +982,298 @@
               onQuickPlay={onQuickPlay}
               onHoverGame={handlePosterHover}
               onLeaveGame={handlePosterLeave}
+              onContextMenu={openCardContextMenu}
             />
           {/each}
         </div>
       </section>
     {/if}
   </div>
+
+  <!-- Custom Right-Click Context Menu for Game Cards -->
+  {#if ctxMenu && ctxGame}
+    <div
+      bind:this={ctxMenuEl}
+      class="dropdown-enter fixed z-[65] w-[264px] rounded-2xl p-2 shadow-2xl border flex flex-col gap-1 text-xs select-none"
+      style="left: {ctxMenu.x}px; top: {ctxMenu.y}px; transform-origin: top left; background: rgba(var(--rgb-surface-container), 0.97); border-color: rgba(var(--rgb-outline), 0.45); backdrop-filter: blur(16px);"
+    >
+      <div class="px-2.5 py-1.5 text-[11px] font-bold text-white/90 truncate border-b border-white/10 mb-0.5">
+        {ctxGame.title}
+      </div>
+
+      {#if ctxGame.targets.some((t) => t.isInstalled)}
+        <button
+          type="button"
+          class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 flex items-center gap-2.5 font-semibold text-[var(--accent)] cursor-pointer transition-colors"
+          onclick={() => {
+            uiAudio.playLaunch();
+            const g = ctxGame;
+            ctxMenu = null;
+            onQuickPlay(g);
+          }}
+        >
+          <Play class="w-3.5 h-3.5 fill-current" />
+          <span>{t(lang, "play")}</span>
+        </button>
+      {/if}
+
+      <button
+        type="button"
+        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 flex items-center gap-2.5 cursor-pointer transition-colors"
+        onclick={() => {
+          uiAudio.playClick();
+          const g = ctxGame;
+          ctxMenu = null;
+          onOpenGame(g);
+        }}
+      >
+        <ExternalLink class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+        <span>{lang === "ru" ? "Открыть страницу игры" : "Open Game Page"}</span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 flex items-center gap-2.5 cursor-pointer transition-colors"
+        onclick={async () => {
+          uiAudio.playClick();
+          const gid = ctxGame.id;
+          ctxMenu = null;
+          await onTogglePin(gid);
+        }}
+      >
+        <Pin class="w-3.5 h-3.5 {ctxGame.isPinned ? 'text-[var(--accent)]' : 'text-[var(--text-secondary)]'}" />
+        <span>{ctxGame.isPinned ? t(lang, "unpin") : t(lang, "pin")}</span>
+      </button>
+
+      <button
+        type="button"
+        class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 flex items-center gap-2.5 cursor-pointer transition-colors"
+        onclick={() => {
+          uiAudio.playClick();
+          const g = ctxGame;
+          ctxMenu = null;
+          onOpenArtModal(g);
+        }}
+      >
+        <Image class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+        <span>{t(lang, "customizeArt")}</span>
+      </button>
+
+      <!-- Manual Collections Section inside Context Menu -->
+      <div class="my-1 pt-1.5 border-t border-white/10 flex flex-col gap-1">
+        <div class="px-2.5 text-[10px] uppercase tracking-wider font-semibold text-[var(--text-secondary)] flex items-center gap-1.5">
+          <Layers class="w-3 h-3" />
+          <span>{lang === "ru" ? "Добавить в коллекцию" : "Add to Collection"}</span>
+        </div>
+
+        {#if manualCollections.length > 0}
+          <div class="max-h-36 overflow-y-auto flex flex-col gap-0.5 pr-0.5">
+            {#each manualCollections as col (col.id)}
+              <button
+                type="button"
+                class="w-full text-left px-2.5 py-1.5 rounded-xl hover:bg-white/10 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                style={ctxGame.collections.includes(col.id)
+                  ? "color: var(--text-primary);"
+                  : "color: var(--text-secondary);"}
+                onclick={async () => {
+                  uiAudio.playClick();
+                  await onToggleGameCollection(ctxGame.id, col.id);
+                }}
+              >
+                <span class="truncate"># {col.name}</span>
+                {#if ctxGame.collections.includes(col.id)}
+                  <Check class="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                {/if}
+              </button>
+            {/each}
+          </div>
+        {/if}
+
+        <form
+          class="px-1.5 pt-1 flex items-center gap-1.5"
+          onsubmit={async (e) => {
+            e.preventDefault();
+            const name = ctxQuickColName.trim();
+            if (!name || !ctxGame) return;
+            uiAudio.playSuccess();
+            const newColId = await onCreateManualCollection(name);
+            await onToggleGameCollection(ctxGame.id, newColId);
+            ctxQuickColName = "";
+          }}
+        >
+          <input
+            type="text"
+            bind:value={ctxQuickColName}
+            placeholder={lang === "ru" ? "+ Новая коллекция..." : "+ New collection..."}
+            class="flex-1 min-w-0 px-2.5 py-1.5 rounded-lg bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)] text-[11px]"
+          />
+          <button
+            type="submit"
+            disabled={!ctxQuickColName.trim()}
+            class="glass-pill p-1.5 rounded-lg cursor-pointer disabled:opacity-40"
+          >
+            <Plus class="w-3 h-3 text-[var(--accent)]" />
+          </button>
+        </form>
+      </div>
+
+      <div class="pt-1 border-t border-white/10 flex flex-col gap-0.5">
+        <button
+          type="button"
+          class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-white/10 flex items-center gap-2.5 cursor-pointer transition-colors"
+          onclick={async () => {
+            uiAudio.playClick();
+            const gid = ctxGame.id;
+            ctxMenu = null;
+            await onToggleHide(gid);
+          }}
+        >
+          {#if ctxGame.isHidden}
+            <Eye class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>{t(lang, "unhide")}</span>
+          {:else}
+            <EyeOff class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+            <span>{t(lang, "hide")}</span>
+          {/if}
+        </button>
+
+        <button
+          type="button"
+          class="w-full text-left px-2.5 py-2 rounded-xl hover:bg-red-500/20 text-red-300 flex items-center gap-2.5 cursor-pointer transition-colors"
+          onclick={() => {
+            uiAudio.playClick();
+            pendingDeleteGame = ctxGame;
+            ctxMenu = null;
+          }}
+        >
+          <Trash2 class="w-3.5 h-3.5" />
+          <span>{t(lang, "deleteGame")}</span>
+        </button>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Confirm Delete Game Modal (from context menu) -->
+  {#if pendingDeleteGame}
+    <div
+      class="modal-backdrop-enter fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div class="modal-card-enter glass-panel-strong w-full max-w-sm rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
+        <div class="flex items-center gap-2.5 text-sm font-bold text-red-300">
+          <Trash2 class="w-4 h-4 shrink-0" />
+          <span>{t(lang, "deleteGame")}?</span>
+        </div>
+        <p class="text-xs text-[var(--text-secondary)] leading-relaxed">
+          {lang === "ru"
+            ? `Убрать «${pendingDeleteGame.title}» из библиотеки лаунчера? Файлы игры на диске затронуты не будут.`
+            : `Remove "${pendingDeleteGame.title}" from the launcher library? Game files on disk will not be deleted.`}
+        </p>
+        <div class="flex justify-end gap-2.5 pt-2 border-t border-white/10 text-xs">
+          <button
+            type="button"
+            class="glass-pill px-4 py-2 rounded-xl cursor-pointer"
+            onclick={() => {
+              uiAudio.playBack();
+              pendingDeleteGame = null;
+            }}
+          >
+            {t(lang, "cancel")}
+          </button>
+          <button
+            type="button"
+            class="px-4 py-2 rounded-xl font-semibold bg-red-500/85 hover:bg-red-500 text-white transition-colors cursor-pointer"
+            onclick={async () => {
+              if (!pendingDeleteGame) return;
+              uiAudio.playClick();
+              const gid = pendingDeleteGame.id;
+              pendingDeleteGame = null;
+              await onDeleteGame(gid);
+            }}
+          >
+            {lang === "ru" ? "Удалить" : "Remove"}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  <!-- Bulk Game Picker Modal for Manual Collections -->
+  {#if showPickerModal && activeCollection && !activeSmartCollectionFilter}
+    <div
+      class="modal-backdrop-enter fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+    >
+      <div class="modal-card-enter glass-panel-strong w-full max-w-lg max-h-[80vh] rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
+        <div class="flex items-center justify-between">
+          <div class="flex items-center gap-2 text-sm font-bold">
+            <FolderPlus class="w-4 h-4 text-[var(--accent)]" />
+            <span># {activeCollection.name}</span>
+          </div>
+          <button
+            type="button"
+            class="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer"
+            onclick={() => (showPickerModal = false)}
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
+
+        <div class="relative">
+          <Search class="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+          <input
+            type="text"
+            bind:value={pickerSearch}
+            placeholder={lang === "ru" ? "Найти игру..." : "Filter games..."}
+            class="w-full pl-9 pr-3 py-2 rounded-xl text-xs bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)]"
+          />
+        </div>
+
+        <div class="flex-1 overflow-y-auto flex flex-col gap-1 pr-1 min-h-[200px]">
+          {#each pickerGames as g (g.id)}
+            <button
+              type="button"
+              class="w-full text-left px-3 py-2.5 rounded-xl border transition-colors flex items-center justify-between gap-3 text-xs cursor-pointer"
+              style={g.collections.includes(activeCollection.id)
+                ? "background: rgba(var(--rgb-primary), 0.18); border-color: rgba(var(--rgb-primary), 0.45); color: var(--text-primary);"
+                : "background: rgba(0, 0, 0, 0.22); border-color: rgba(255, 255, 255, 0.06); color: var(--text-secondary);"}
+              onclick={async () => {
+                uiAudio.playClick();
+                await onToggleGameCollection(g.id, activeCollection.id);
+              }}
+            >
+              <span class="truncate font-medium">{g.title}</span>
+              <span
+                class="w-5 h-5 rounded-lg flex items-center justify-center shrink-0 border"
+                style={g.collections.includes(activeCollection.id)
+                  ? "background: rgb(var(--rgb-primary)); border-color: rgb(var(--rgb-primary)); color: var(--accent-fg);"
+                  : "border-color: rgba(255, 255, 255, 0.2);"}
+              >
+                {#if g.collections.includes(activeCollection.id)}
+                  <Check class="w-3.5 h-3.5" />
+                {/if}
+              </span>
+            </button>
+          {/each}
+        </div>
+
+        <div class="flex justify-end pt-2 border-t border-white/10">
+          <button
+            type="button"
+            class="btn-primary px-5 py-2 rounded-xl text-xs cursor-pointer"
+            onclick={() => {
+              uiAudio.playClick();
+              showPickerModal = false;
+            }}
+          >
+            {lang === "ru" ? "Готово" : "Done"}
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 
   <!-- Seamless Konami Code 2D Gravity Overlay -->
   {#if gravityActive}

@@ -5,9 +5,133 @@ use crate::models::{
 };
 use serde::Deserialize;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use tauri::{AppHandle, Emitter};
+
+static COVER_COLOR_CACHE: OnceLock<Mutex<HashMap<String, String>>> = OnceLock::new();
+
+/// Extracts the true dominant vivid RGB triplet ("r, g, b") directly from a local file
+/// or remote image URL using a 12-hue-bucket weighted histogram (immune to browser CORS taint).
+pub async fn extract_cover_color(source: &str) -> Result<String, String> {
+    let key = source.trim();
+    if key.is_empty() {
+        return Err("Empty cover source".to_string());
+    }
+    let cache = COVER_COLOR_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(key) {
+            return Ok(hit.clone());
+        }
+    }
+
+    let bytes: Vec<u8> = if key.starts_with("http://") || key.starts_with("https://") {
+        let client = reqwest::Client::builder()
+            .user_agent("nopoxLauncher/0.2.1 (Linux)")
+            .timeout(Duration::from_secs(6))
+            .build()
+            .map_err(|e| e.to_string())?;
+        let resp = client.get(key).send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("HTTP {}", resp.status()));
+        }
+        resp.bytes().await.map_err(|e| e.to_string())?.to_vec()
+    } else if Path::new(key).is_file() {
+        std::fs::read(key).map_err(|e| e.to_string())?
+    } else {
+        return Err("Unsupported or missing cover path".to_string());
+    };
+
+    let key_owned = key.to_string();
+    let rgb = tokio::task::spawn_blocking(move || compute_dominant_rgb(&bytes))
+        .await
+        .map_err(|e| e.to_string())??;
+
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key_owned, rgb.clone());
+    }
+    Ok(rgb)
+}
+
+fn compute_dominant_rgb(bytes: &[u8]) -> Result<String, String> {
+    let img = image::load_from_memory(bytes).map_err(|e| format!("Decode failed: {e}"))?;
+    let small = img.thumbnail(36, 36).to_rgba8();
+
+    // 12 hue buckets (30 deg each): accumulate (weight, r*w, g*w, b*w)
+    let mut buckets = [(0.0f64, 0.0f64, 0.0f64, 0.0f64); 12];
+    let mut fallback = (0.0f64, 0.0f64, 0.0f64, 0.0f64);
+
+    for px in small.pixels() {
+        let [r8, g8, b8, a8] = px.0;
+        if a8 < 160 {
+            continue;
+        }
+        let r = r8 as f64 / 255.0;
+        let g = g8 as f64 / 255.0;
+        let b = b8 as f64 / 255.0;
+        let max = r.max(g).max(b);
+        let min = r.min(g).min(b);
+        let delta = max - min;
+        let luma = 0.299 * r + 0.587 * g + 0.114 * b;
+
+        if luma > 0.12 && luma < 0.90 {
+            fallback.0 += 1.0;
+            fallback.1 += r8 as f64;
+            fallback.2 += g8 as f64;
+            fallback.3 += b8 as f64;
+        }
+
+        if luma < 0.14 || luma > 0.88 || max < 0.18 {
+            continue;
+        }
+        let sat = if max > 0.0 { delta / max } else { 0.0 };
+        if sat < 0.24 {
+            continue;
+        }
+
+        let mut hue = if delta == 0.0 {
+            0.0
+        } else if (max - r).abs() < f64::EPSILON {
+            60.0 * (((g - b) / delta).rem_euclid(6.0))
+        } else if (max - g).abs() < f64::EPSILON {
+            60.0 * (((b - r) / delta) + 2.0)
+        } else {
+            60.0 * (((r - g) / delta) + 4.0)
+        };
+        if hue < 0.0 {
+            hue += 360.0;
+        }
+
+        let idx = ((hue / 30.0).floor() as usize).min(11);
+        let mid_luma_bonus = 1.0 - (luma - 0.52).abs();
+        let w = sat * sat * (0.4 + 0.6 * mid_luma_bonus);
+        buckets[idx].0 += w;
+        buckets[idx].1 += r8 as f64 * w;
+        buckets[idx].2 += g8 as f64 * w;
+        buckets[idx].3 += b8 as f64 * w;
+    }
+
+    let best = buckets
+        .iter()
+        .max_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal))
+        .copied()
+        .unwrap_or((0.0, 0.0, 0.0, 0.0));
+
+    let (w, sr, sg, sb) = if best.0 > 0.5 {
+        best
+    } else if fallback.0 > 0.5 {
+        fallback
+    } else {
+        return Ok("140, 155, 195".to_string());
+    };
+
+    let r = (sr / w).clamp(0.0, 255.0).round() as u8;
+    let g = (sg / w).clamp(0.0, 255.0).round() as u8;
+    let b = (sb / w).clamp(0.0, 255.0).round() as u8;
+    Ok(format!("{r}, {g}, {b}"))
+}
 
 #[derive(Deserialize)]
 struct SteamNewsEnvelope {

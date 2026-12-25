@@ -199,6 +199,7 @@ export const api = {
   ) => invoke<SteamGridAsset[]>("search_steamgriddb", { query, steamAppId, kind }),
   fetchGameMetadata: (gameId: string) =>
     invoke<GameMetadataResult>("fetch_game_metadata", { gameId }),
+  extractCoverColor: (source: string) => invoke<string>("extract_cover_color", { source }),
   autoFetchGameArt: (gameId: string) => invoke<boolean>("auto_fetch_game_art", { gameId }),
   autoFetchAllArt: () => invoke<BulkArtResult>("auto_fetch_all_art"),
 

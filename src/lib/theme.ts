@@ -1,3 +1,4 @@
+import { api } from "./api";
 import { setScrollMotionPreset } from "./smoothScroll";
 import type { InirPalette } from "./types";
 
@@ -132,6 +133,44 @@ export function hashTitleToAmbientRgb(title: string): string {
   else if (hue < 300) [r, g, b] = [x, 0, c];
   else [r, g, b] = [c, 0, x];
   return `${Math.round((r + m) * 255)}, ${Math.round((g + m) * 255)}, ${Math.round((b + m) * 255)}`;
+}
+
+export async function resolveAmbientColorForGame(
+  cacheKey: string,
+  rawSource: string | null,
+  imgEl: HTMLImageElement | null,
+  fallbackTitle: string
+): Promise<string> {
+  const cached = ambientColorCache.get(cacheKey);
+  if (cached) return cached;
+
+  // 1. For same-origin bundled assets (/assets/...), instant local canvas extraction
+  if (rawSource?.startsWith("/assets/") && imgEl) {
+    const localRgb = extractDominantRgb(imgEl, cacheKey);
+    if (localRgb) return localRgb;
+  }
+
+  // 2. For remote Steam/SGDB URLs & local filesystem paths, decode true pixels in Rust (immune to CORS)
+  if (rawSource && !rawSource.startsWith("/assets/")) {
+    try {
+      const rgb = await api.extractCoverColor(rawSource);
+      if (rgb) {
+        ambientColorCache.set(cacheKey, rgb);
+        return rgb;
+      }
+    } catch {
+      // fall through
+    }
+  }
+
+  // 3. Fallback: try canvas if image loaded, otherwise neutral title hue
+  if (imgEl) {
+    const localRgb = extractDominantRgb(imgEl, cacheKey);
+    if (localRgb) return localRgb;
+  }
+  const fb = hashTitleToAmbientRgb(fallbackTitle);
+  ambientColorCache.set(cacheKey, fb);
+  return fb;
 }
 
 let activeAmbientSlot: "a" | "b" = "a";
