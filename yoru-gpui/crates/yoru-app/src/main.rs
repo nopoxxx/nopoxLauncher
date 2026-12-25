@@ -2118,7 +2118,14 @@ impl YoruApp {
 
         page = page.child(hero);
 
-        let mut body = div().px_8().py_6().flex().flex_col().gap_5();
+        let mut body = div()
+            .w_full()
+            .max_w(px(1280.0))
+            .px_8()
+            .py_6()
+            .flex()
+            .flex_col()
+            .gap_6();
 
         // 2. 4-Card Meta Strip with Lucide icons in rounded white/5 boxes (exact v0.2.5)
         body = body.child(
@@ -3243,7 +3250,7 @@ impl YoruApp {
         }
 
         body = body.child(div().flex().gap_6().child(left_col).child(right_col));
-        page.child(body)
+        page.child(div().w_full().flex().justify_center().child(body))
     }
 
     fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4119,13 +4126,6 @@ impl Render for YoruApp {
 
         // 240Hz Dynamic Ambient background wash
         let (ar, ag, ab, aa) = self.ambient_current;
-        let ambient_hsla: Hsla = gpui::Rgba {
-            r: ar,
-            g: ag,
-            b: ab,
-            a: aa,
-        }
-        .into();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -4144,16 +4144,79 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Top-only Dynamic Ambient glow (no side washes)
-            .when(aa > 0.004, |el| {
-                el.child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(ambient_hsla, 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.85),
-                    )),
-                )
-            })
+            // True radial-gradient ambient bubbles on GPU (1:1 with v0.2.5 app.css):
+            // Base iNiR bubbles (top-left primary + bottom-right secondary)
+            // + Dynamic Ambient bubbles (top-center-right 58%,16% + bottom-left 15%,88%)
+            .child(
+                div().absolute().inset_0().child(
+                    gpui::canvas(
+                        |_, _, _| {},
+                        {
+                            let base_primary = t.primary;
+                            let base_secondary = t.secondary;
+                            move |bounds, _, window, _| {
+                                let w: f32 = bounds.size.width.into();
+                                let h: f32 = bounds.size.height.into();
+                                if w <= 1.0 || h <= 1.0 {
+                                    return;
+                                }
+                                let ox: f32 = bounds.origin.x.into();
+                                let oy: f32 = bounds.origin.y.into();
+
+                                // Base subtle iNiR theme bubbles (always present)
+                                paint_radial_bubble(
+                                    window,
+                                    ox + w * 0.10,
+                                    oy + h * 0.0,
+                                    w * 0.66,
+                                    h * 0.50,
+                                    base_primary,
+                                    0.14,
+                                );
+                                paint_radial_bubble(
+                                    window,
+                                    ox + w * 0.95,
+                                    oy + h * 1.0,
+                                    w * 0.50,
+                                    h * 0.44,
+                                    base_secondary,
+                                    0.10,
+                                );
+
+                                // Dynamic game cover ambient bubbles (top + bottom-left)
+                                if aa > 0.004 {
+                                    let amb_base: Hsla = gpui::Rgba {
+                                        r: ar,
+                                        g: ag,
+                                        b: ab,
+                                        a: 1.0,
+                                    }
+                                    .into();
+                                    paint_radial_bubble(
+                                        window,
+                                        ox + w * 0.58,
+                                        oy + h * 0.16,
+                                        w * 0.59,
+                                        h * 0.50,
+                                        amb_base,
+                                        aa,
+                                    );
+                                    paint_radial_bubble(
+                                        window,
+                                        ox + w * 0.15,
+                                        oy + h * 0.88,
+                                        w * 0.44,
+                                        h * 0.41,
+                                        amb_base,
+                                        aa * 0.58,
+                                    );
+                                }
+                            }
+                        },
+                    )
+                    .size_full(),
+                ),
+            )
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -4299,6 +4362,67 @@ impl Render for YoruApp {
         }
 
         root
+    }
+}
+
+fn paint_radial_bubble(
+    window: &mut Window,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    color: Hsla,
+    peak_alpha: f32,
+) {
+    let peak = peak_alpha.clamp(0.0, 0.95);
+    if peak <= 0.002 || rx <= 1.0 || ry <= 1.0 {
+        return;
+    }
+    const RINGS: usize = 22;
+    const K: f32 = 0.55228475;
+    let falloff = |u: f32| -> f32 {
+        let t = (1.0 - u).clamp(0.0, 1.0);
+        peak * t * t
+    };
+    for i in (1..=RINGS).rev() {
+        let u_out = i as f32 / RINGS as f32;
+        let u_in = (i - 1) as f32 / RINGS as f32;
+        let f_out = falloff(u_out);
+        let f_in = falloff(u_in);
+        let step_a = ((f_in - f_out) / (1.0 - f_out).max(0.001)).clamp(0.0, 1.0);
+        if step_a <= 0.0005 {
+            continue;
+        }
+        let ex = rx * u_out;
+        let ey = ry * u_out;
+        let kx = ex * K;
+        let ky = ey * K;
+        let mut pb = gpui::PathBuilder::fill();
+        pb.move_to(gpui::point(px(cx), px(cy - ey)));
+        pb.cubic_bezier_to(
+            gpui::point(px(cx + ex), px(cy)),
+            gpui::point(px(cx + kx), px(cy - ey)),
+            gpui::point(px(cx + ex), px(cy - ky)),
+        );
+        pb.cubic_bezier_to(
+            gpui::point(px(cx), px(cy + ey)),
+            gpui::point(px(cx + ex), px(cy + ky)),
+            gpui::point(px(cx + kx), px(cy + ey)),
+        );
+        pb.cubic_bezier_to(
+            gpui::point(px(cx - ex), px(cy)),
+            gpui::point(px(cx - kx), px(cy + ey)),
+            gpui::point(px(cx - ex), px(cy + ky)),
+        );
+        pb.cubic_bezier_to(
+            gpui::point(px(cx), px(cy - ey)),
+            gpui::point(px(cx - ex), px(cy - ky)),
+            gpui::point(px(cx - kx), px(cy - ey)),
+        );
+        pb.close();
+        if let Ok(path) = pb.build() {
+            window.paint_path(path, Hsla { a: step_a, ..color });
+        }
     }
 }
 
