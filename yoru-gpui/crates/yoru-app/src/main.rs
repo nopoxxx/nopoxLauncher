@@ -1,5 +1,6 @@
 mod assets;
 mod mascot;
+mod modals;
 mod theme;
 
 use assets::{EmbeddedSprites, YoruAssets};
@@ -10,6 +11,7 @@ use gpui::{
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 use mascot::{render_math_cat, CatAnimState};
+use modals::{ActiveModal, AddGameForm, GameConfigForm, SmartFilter};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -29,7 +31,9 @@ use yoru_core::models::{
     SaveBackupEntry, ShaderCacheEntry, SteamNewsItem,
 };
 use yoru_core::prefix_tools;
-use yoru_core::runners::{launch_game_target, panic_kill_game, RunningTracker};
+use yoru_core::runners::{
+    launch_game_target, list_installed_protons, panic_kill_game, InstalledProton, RunningTracker,
+};
 use yoru_core::theme_sync;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -122,6 +126,12 @@ struct YoruApp {
 
     // Card Right-Click Context Menu
     ctx_menu: Option<(String, f32, f32)>, // (game_id, x, y)
+
+    // Batch 1 Modals & Smart Filters
+    installed_protons: Vec<InstalledProton>,
+    active_modal: Option<ActiveModal>,
+    show_smart_filters: bool,
+    smart_filter: SmartFilter,
 
     // Downloads Screen Data (aria2c + SQLite FTS5)
     aria2_status: Option<Aria2Status>,
@@ -284,6 +294,10 @@ impl YoruApp {
             ambient_last_rgb: None,
             ambient_pending: None,
             ctx_menu: None,
+            installed_protons: list_installed_protons(),
+            active_modal: None,
+            show_smart_filters: false,
+            smart_filter: SmartFilter::default(),
             aria2_status: None,
             dl_sources,
             dl_query: String::new(),
@@ -488,7 +502,111 @@ impl YoruApp {
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
+        // Modal keyboard handling takes priority
+        if let Some(ref mut modal) = self.active_modal {
+            if key == "escape" {
+                self.active_modal = None;
+                cx.notify();
+                return;
+            }
+            let paste_str = if event.keystroke.modifiers.control && key.eq_ignore_ascii_case("v") {
+                cx.read_from_clipboard().and_then(|c| c.text())
+            } else {
+                None
+            };
+            match modal {
+                ActiveModal::AddGame(form) => {
+                    if key == "tab" {
+                        form.focused_field = (form.focused_field + 1) % 3;
+                        cx.notify();
+                        return;
+                    }
+                    let target_str = match form.focused_field {
+                        0 => &mut form.title,
+                        1 => &mut form.exe_path,
+                        _ => &mut form.wine_prefix,
+                    };
+                    if let Some(p) = paste_str {
+                        target_str.push_str(p.trim());
+                        cx.notify();
+                    } else if key == "backspace" {
+                        target_str.pop();
+                        cx.notify();
+                    } else if let Some(ref ch) = event.keystroke.key_char {
+                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                            target_str.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+                ActiveModal::GameConfig(form) => {
+                    if key == "tab" {
+                        form.focused_field = (form.focused_field + 1) % 5;
+                        cx.notify();
+                        return;
+                    }
+                    let target_str = match form.focused_field {
+                        0 => &mut form.label,
+                        1 => &mut form.exe_path,
+                        2 => &mut form.wine_prefix,
+                        3 => &mut form.env_vars_str,
+                        _ => &mut form.dll_overrides_str,
+                    };
+                    if let Some(p) = paste_str {
+                        target_str.push_str(p.trim());
+                        cx.notify();
+                    } else if key == "backspace" {
+                        target_str.pop();
+                        cx.notify();
+                    } else if let Some(ref ch) = event.keystroke.key_char {
+                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                            target_str.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+                ActiveModal::CreateCollection { name, .. } => {
+                    if key == "enter" {
+                        self.submit_create_collection(cx);
+                        return;
+                    }
+                    if let Some(p) = paste_str {
+                        name.push_str(p.trim());
+                        cx.notify();
+                    } else if key == "backspace" {
+                        name.pop();
+                        cx.notify();
+                    } else if let Some(ref ch) = event.keystroke.key_char {
+                        if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                            name.push_str(ch);
+                            cx.notify();
+                        }
+                    }
+                }
+                ActiveModal::ConfirmDeleteCollection { id, name } => {
+                    if key == "enter" {
+                        let cid = id.clone();
+                        let cname = name.clone();
+                        self.active_modal = None;
+                        let _ = self.db.delete_collection(&cid);
+                        if self.selected_collection_id.as_deref() == Some(cid.as_str()) {
+                            self.selected_collection_id = None;
+                        }
+                        self.refresh_data();
+                        self.toast(format!("Коллекция «{cname}» удалена"));
+                        cx.notify();
+                    }
+                }
+            }
+            return;
+        }
+
         if key == "escape" {
+            if self.show_smart_filters {
+                self.show_smart_filters = false;
+                cx.notify();
+                return;
+            }
             if self.dl_search_focused {
                 self.dl_search_focused = false;
                 cx.notify();
@@ -531,6 +649,86 @@ impl YoruApp {
                 cx.notify();
             }
         }
+    }
+
+    fn submit_create_collection(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveModal::CreateCollection {
+            name,
+            from_smart_filter,
+        }) = self.active_modal.clone()
+        else {
+            return;
+        };
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            self.toast("Введите название коллекции");
+            cx.notify();
+            return;
+        }
+        let filter_json = if from_smart_filter {
+            serde_json::to_string(&self.smart_filter).ok()
+        } else {
+            None
+        };
+        match self
+            .db
+            .create_collection(trimmed, None, filter_json.as_deref())
+        {
+            Ok(col) => {
+                self.active_modal = None;
+                self.refresh_data();
+                self.selected_collection_id = Some(col.id);
+                self.section = NavSection::Library;
+                self.toast(format!("Коллекция «{}» создана", col.name));
+            }
+            Err(e) => self.toast(e),
+        }
+        cx.notify();
+    }
+
+    fn submit_add_game(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveModal::AddGame(form)) = self.active_modal.clone() else {
+            return;
+        };
+        if form.title.trim().is_empty() || form.exe_path.trim().is_empty() {
+            self.toast("Укажите название и путь к файлу игры");
+            cx.notify();
+            return;
+        }
+        let input = form.to_input();
+        match self.db.add_local_game(&input) {
+            Ok(new_id) => {
+                self.active_modal = None;
+                self.refresh_data();
+                if let Some(g) = self.games.iter().find(|x| x.id == new_id).cloned() {
+                    art_cache::prefetch_missing_covers(
+                        vec![g.clone()],
+                        self.settings.steamgriddb_api_key.clone(),
+                        self.events.clone(),
+                    );
+                    self.open_game(&g, cx);
+                }
+                self.toast(format!("Игра «{}» добавлена!", input.title));
+            }
+            Err(e) => self.toast(e),
+        }
+        cx.notify();
+    }
+
+    fn submit_game_config(&mut self, cx: &mut Context<Self>) {
+        let Some(ActiveModal::GameConfig(form)) = self.active_modal.clone() else {
+            return;
+        };
+        let input = form.to_input();
+        match self.db.update_launch_target(&input) {
+            Ok(_) => {
+                self.active_modal = None;
+                self.refresh_data();
+                self.toast("Настройки запуска сохранены");
+            }
+            Err(e) => self.toast(e),
+        }
+        cx.notify();
     }
 
     fn run_fts5_search(&mut self) {
@@ -616,18 +814,28 @@ impl YoruApp {
 
     fn filtered_games(&self) -> Vec<Game> {
         let q = self.search_query.trim().to_lowercase();
+        let active_col_smart: Option<SmartFilter> = self
+            .selected_collection_id
+            .as_deref()
+            .and_then(|cid| self.collections.iter().find(|c| c.id == cid))
+            .and_then(|c| c.filter_json.as_deref())
+            .and_then(|j| serde_json::from_str::<SmartFilter>(j).ok());
+
         let mut list: Vec<Game> = self
             .games
             .iter()
             .filter(|g| if self.show_hidden { g.is_hidden } else { !g.is_hidden })
             .filter(|g| !self.installed_only || g.targets.iter().any(|t| t.is_installed))
             .filter(|g| {
-                if let Some(ref cid) = self.selected_collection_id {
+                if let Some(ref sf) = active_col_smart {
+                    sf.matches(g)
+                } else if let Some(ref cid) = self.selected_collection_id {
                     g.collections.contains(cid)
                 } else {
                     true
                 }
             })
+            .filter(|g| !self.smart_filter.is_active() || self.smart_filter.matches(g))
             .filter(|g| {
                 if q.is_empty() {
                     true
@@ -1111,42 +1319,96 @@ impl YoruApp {
                         .child("КОЛЛЕКЦИИ"),
                 )
                 .child(
-                    svg()
-                        .path("icons/folder-plus.svg")
-                        .size(px(14.0))
-                        .text_color(t.text_secondary),
+                    div()
+                        .id("btn-new-collection")
+                        .p_1()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .hover(|s| s.bg(t.primary_alpha(0.18)))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.active_modal = Some(ActiveModal::CreateCollection {
+                                name: String::new(),
+                                from_smart_filter: false,
+                            });
+                            cx.notify();
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/folder-plus.svg")
+                                .size(px(14.0))
+                                .text_color(t.text_secondary),
+                        ),
                 ),
         );
         for col in &self.collections {
             let cid = col.id.clone();
+            let cid_del = col.id.clone();
+            let cname_del = col.name.clone();
+            let is_smart = col.filter_json.is_some();
             let active = self.selected_collection_id.as_deref() == Some(col.id.as_str());
             cols = cols.child(
                 div()
-                    .id(SharedString::from(format!("col-{}", col.id)))
-                    .px_3()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_1()
+                    .px_2()
                     .py_1()
                     .rounded_lg()
-                    .cursor_pointer()
-                    .text_xs()
                     .bg(if active {
                         t.primary_alpha(0.2)
                     } else {
                         rgba(0x00000000).into()
                     })
-                    .text_color(if active {
-                        t.text_primary
-                    } else {
-                        t.text_secondary
-                    })
-                    .hover(|s| s.bg(t.primary_alpha(0.12)).text_color(t.text_primary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.section = NavSection::Library;
-                        this.selected_collection_id = Some(cid.clone());
-                        this.selected_game_id = None;
-                        this.trigger_page_transition();
-                        cx.notify();
-                    }))
-                    .child(format!("# {}", col.name)),
+                    .hover(|s| s.bg(t.primary_alpha(0.12)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("col-{}", col.id)))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .text_xs()
+                            .truncate()
+                            .text_color(if active {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.section = NavSection::Library;
+                                this.selected_collection_id = Some(cid.clone());
+                                this.selected_game_id = None;
+                                this.trigger_page_transition();
+                                cx.notify();
+                            }))
+                            .child(if is_smart {
+                                format!("⚡ {}", col.name)
+                            } else {
+                                format!("# {}", col.name)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("del-col-{}", col.id)))
+                            .p_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .opacity(0.45)
+                            .hover(|s| s.opacity(1.0).bg(t.error_alpha(0.2)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_modal = Some(ActiveModal::ConfirmDeleteCollection {
+                                    id: cid_del.clone(),
+                                    name: cname_del.clone(),
+                                });
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/trash-2.svg")
+                                    .size(px(12.0))
+                                    .text_color(t.error),
+                            ),
+                    ),
             );
         }
         top = top.child(cols);
@@ -1473,6 +1735,46 @@ impl YoruApp {
                     )
                     .child(
                         div()
+                            .id("btn-smart-filters")
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .text_xs()
+                            .bg(if self.show_smart_filters || self.smart_filter.is_active() {
+                                t.primary_alpha(0.22)
+                            } else {
+                                t.surface_container
+                            })
+                            .border_1()
+                            .border_color(if self.smart_filter.is_active() {
+                                t.primary
+                            } else {
+                                t.border_subtle
+                            })
+                            .text_color(t.text_primary)
+                            .hover(|s| s.border_color(t.primary_alpha(0.5)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.show_smart_filters = !this.show_smart_filters;
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/sliders.svg")
+                                    .size(px(13.0))
+                                    .text_color(if self.smart_filter.is_active() {
+                                        t.primary
+                                    } else {
+                                        t.text_secondary
+                                    }),
+                            )
+                            .child("Умные фильтры"),
+                    )
+                    .child(
+                        div()
                             .id("cycle-sort")
                             .px_3()
                             .py_2()
@@ -1546,7 +1848,8 @@ impl YoruApp {
                             .bg(t.primary)
                             .text_color(t.on_primary)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.toast("Модалка «Добавить игру» переносится следующим шагом");
+                                this.installed_protons = list_installed_protons();
+                                this.active_modal = Some(ActiveModal::AddGame(AddGameForm::default()));
                                 cx.notify();
                             }))
                             .child(
@@ -1659,6 +1962,186 @@ impl YoruApp {
             .on_scroll(cx.listener(Self::handle_library_wheel))
             .child(body);
 
+        let smart_panel = if self.show_smart_filters {
+            let sf = &self.smart_filter;
+            let runner_opts: [(Option<&str>, &str); 5] = [
+                (None, "Все"),
+                (Some("steam"), "Steam"),
+                (Some("umu"), "Proton (umu)"),
+                (Some("native"), "Native"),
+                (Some("prism"), "Minecraft"),
+            ];
+            let play_opts: [(Option<&str>, &str); 4] = [
+                (None, "Любое"),
+                (Some("unplayed"), "Неигранные"),
+                (Some("short"), "< 5 ч"),
+                (Some("long"), "20+ ч"),
+            ];
+            Some(
+                div()
+                    .mx_8()
+                    .mb_2()
+                    .p_4()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(div().text_xs().text_color(t.text_secondary).child("Раннер:"))
+                                    .children(runner_opts.into_iter().map(|(val, lbl)| {
+                                        let active = sf.runner.as_deref() == val;
+                                        let v_owned = val.map(str::to_string);
+                                        div()
+                                            .id(SharedString::from(format!("sf-run-{lbl}")))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(if active {
+                                                t.primary_alpha(0.25)
+                                            } else {
+                                                t.surface_high
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                t.primary
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.smart_filter.runner = v_owned.clone();
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(div().text_xs().text_color(t.text_secondary).child("Время:"))
+                                    .children(play_opts.into_iter().map(|(val, lbl)| {
+                                        let active = sf.playtime.as_deref() == val;
+                                        let v_owned = val.map(str::to_string);
+                                        div()
+                                            .id(SharedString::from(format!("sf-pt-{lbl}")))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(if active {
+                                                t.primary_alpha(0.25)
+                                            } else {
+                                                t.surface_high
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                t.primary
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.smart_filter.playtime = v_owned.clone();
+                                                cx.notify();
+                                            }))
+                                            .child(lbl)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .id("sf-pinned")
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if sf.pinned_only {
+                                        t.primary_alpha(0.25)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if sf.pinned_only {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.smart_filter.pinned_only = !this.smart_filter.pinned_only;
+                                        cx.notify();
+                                    }))
+                                    .child("Закреплённые"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("sf-reset")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(t.surface_high)
+                                    .text_color(t.text_secondary)
+                                    .hover(|s| s.text_color(t.text_primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.smart_filter = SmartFilter::default();
+                                        cx.notify();
+                                    }))
+                                    .child("Сбросить"),
+                            )
+                            .child(
+                                div()
+                                    .id("sf-save-col")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .bg(t.primary)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_modal = Some(ActiveModal::CreateCollection {
+                                            name: String::new(),
+                                            from_smart_filter: true,
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child("⚡ В авто-коллекцию"),
+                            ),
+                    ),
+            )
+        } else {
+            None
+        };
+
         div()
             .flex_1()
             .h_full()
@@ -1666,6 +2149,7 @@ impl YoruApp {
             .flex_col()
             .overflow_hidden()
             .child(header)
+            .when_some(smart_panel, |el, p| el.child(p))
             .child(subbar)
             .child(scroll_area)
     }
@@ -1812,7 +2296,8 @@ impl YoruApp {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .when(active_target.is_some(), |el| {
+                            .when_some(active_target.clone(), |el, tgt_cfg| {
+                                let g_cfg = game.clone();
                                 el.child(
                                     div()
                                         .id("detail-config")
@@ -1830,8 +2315,11 @@ impl YoruApp {
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(t.text_primary)
                                         .hover(|s| s.border_color(t.primary))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toast("Настройки запуска игры (скоро в v1.0.0)");
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.installed_protons = list_installed_protons();
+                                            this.active_modal = Some(ActiveModal::GameConfig(
+                                                GameConfigForm::from_target(&g_cfg, &tgt_cfg),
+                                            ));
                                             cx.notify();
                                         }))
                                         .child(
@@ -2967,18 +3455,23 @@ impl YoruApp {
                                         active_target.label, active_target.runner_type
                                     )),
                             )
-                            .child(
+                            .child({
+                                let g_cfg2 = game.clone();
+                                let tgt_cfg2 = active_target.clone();
                                 div()
                                     .id("target-configure-link")
                                     .cursor_pointer()
                                     .text_xs()
                                     .text_color(t.primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toast("Настройки запуска игры (скоро в v1.0.0)");
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.installed_protons = list_installed_protons();
+                                        this.active_modal = Some(ActiveModal::GameConfig(
+                                            GameConfigForm::from_target(&g_cfg2, &tgt_cfg2),
+                                        ));
                                         cx.notify();
                                     }))
-                                    .child("Настроить"),
-                            ),
+                                    .child("Настроить")
+                            }),
                     );
 
                 if let Some(ref dir) = active_target.install_dir {
@@ -4171,6 +4664,816 @@ impl YoruApp {
         }
         bar_row
     }
+
+    fn render_active_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let modal = self.active_modal.clone()?;
+        let t = &self.theme;
+
+        let card = match modal {
+            ActiveModal::CreateCollection {
+                name,
+                from_smart_filter,
+            } => div()
+                .w(px(420.0))
+                .p_6()
+                .rounded_2xl()
+                .bg(rgb(0x141724))
+                .border_1()
+                .border_color(t.border_strong)
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child(if from_smart_filter {
+                            "⚡ Новая авто-коллекция"
+                        } else {
+                            "Новая коллекция"
+                        }),
+                )
+                .child(
+                    div()
+                        .px_3p5()
+                        .py_2p5()
+                        .rounded_xl()
+                        .bg(t.surface_high)
+                        .border_1()
+                        .border_color(t.primary)
+                        .text_sm()
+                        .text_color(if name.is_empty() {
+                            t.text_secondary
+                        } else {
+                            t.text_primary
+                        })
+                        .child(if name.is_empty() {
+                            "Введите название коллекции...".to_string()
+                        } else {
+                            format!("{name}|")
+                        }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("modal-col-cancel")
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.surface_high)
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_modal = None;
+                                    cx.notify();
+                                }))
+                                .child("Отмена"),
+                        )
+                        .child(
+                            div()
+                                .id("modal-col-submit")
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.primary)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.on_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.submit_create_collection(cx);
+                                }))
+                                .child("Создать"),
+                        ),
+                ),
+
+            ActiveModal::ConfirmDeleteCollection { id, name } => div()
+                .w(px(400.0))
+                .p_6()
+                .rounded_2xl()
+                .bg(rgb(0x141724))
+                .border_1()
+                .border_color(t.error_alpha(0.5))
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child("Удалить коллекцию?"),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(format!(
+                            "Коллекция «{name}» будет удалена. Сами игры останутся в библиотеке."
+                        )),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("modal-delcol-cancel")
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.surface_high)
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.active_modal = None;
+                                    cx.notify();
+                                }))
+                                .child("Отмена"),
+                        )
+                        .child(
+                            div()
+                                .id("modal-delcol-confirm")
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.error)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(rgb(0x1a090d))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.active_modal = None;
+                                    let _ = this.db.delete_collection(&id);
+                                    if this.selected_collection_id.as_deref() == Some(id.as_str()) {
+                                        this.selected_collection_id = None;
+                                    }
+                                    this.refresh_data();
+                                    this.toast(format!("Коллекция «{name}» удалена"));
+                                    cx.notify();
+                                }))
+                                .child("Удалить"),
+                        ),
+                ),
+
+            ActiveModal::AddGame(form) => {
+                let mut protons_row = div().flex().flex_wrap().gap_1p5();
+                let is_def = form.proton_version.is_none();
+                protons_row = protons_row.child(
+                    div()
+                        .id("add-proton-default")
+                        .px_2p5()
+                        .py_1()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .text_xs()
+                        .bg(if is_def { t.primary_alpha(0.25) } else { t.surface_high })
+                        .border_1()
+                        .border_color(if is_def { t.primary } else { t.border_subtle })
+                        .text_color(t.text_primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                f.proton_version = None;
+                            }
+                            cx.notify();
+                        }))
+                        .child("Авто"),
+                );
+                for p in self.installed_protons.iter().take(10) {
+                    let pname = p.name.clone();
+                    let active = form.proton_version.as_deref() == Some(p.name.as_str());
+                    protons_row = protons_row.child(
+                        div()
+                            .id(SharedString::from(format!("add-pr-{}", p.name)))
+                            .px_2p5()
+                            .py_1()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(if active { t.primary_alpha(0.25) } else { t.surface_high })
+                            .border_1()
+                            .border_color(if active { t.primary } else { t.border_subtle })
+                            .text_color(t.text_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                    f.proton_version = Some(pname.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(p.name.clone()),
+                    );
+                }
+
+                div()
+                    .w(px(560.0))
+                    .p_6()
+                    .rounded_2xl()
+                    .bg(rgb(0x141724))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child("Добавить локальную игру"),
+                    )
+                    .child(modal_input_row(
+                        t,
+                        "add-f-title",
+                        "Название игры",
+                        &form.title,
+                        "Например: Balatro",
+                        form.focused_field == 0,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                f.focused_field = 0;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(div().flex_1().child(modal_input_row(
+                                t,
+                                "add-f-exe",
+                                "Путь к .exe или бинарнику (Ctrl+V или выбрать)",
+                                &form.exe_path,
+                                "/mnt/Games/Game/game.exe",
+                                form.focused_field == 1,
+                                cx.listener(|this, _, _, cx| {
+                                    if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                        f.focused_field = 1;
+                                    }
+                                    cx.notify();
+                                }),
+                            )))
+                            .child(
+                                div()
+                                    .id("add-pick-exe")
+                                    .px_3()
+                                    .py_2p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.primary))
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|_, _, _, cx| {
+                                        let bg = cx.background_executor().clone();
+                                        cx.spawn(async move |view, cx| {
+                                            let picked = bg
+                                                .spawn(async {
+                                                    modals::pick_file_native(
+                                                        "Выберите исполняемый файл игры",
+                                                    )
+                                                })
+                                                .await;
+                                            if let Some(path) = picked {
+                                                let _ = view.update(cx, |app, cx| {
+                                                    if let Some(ActiveModal::AddGame(ref mut f)) =
+                                                        app.active_modal
+                                                    {
+                                                        f.exe_path = path.clone();
+                                                        if f.title.trim().is_empty() {
+                                                            if let Some(stem) =
+                                                                std::path::Path::new(&path)
+                                                                    .file_stem()
+                                                                    .and_then(|s| s.to_str())
+                                                            {
+                                                                f.title = stem.to_string();
+                                                            }
+                                                        }
+                                                    }
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
+                                    }))
+                                    .child("Обзор..."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().text_xs().text_color(t.text_secondary).child("Раннер:"))
+                            .children([("umu", "Proton (umu)"), ("native", "Linux Native")].map(
+                                |(rid, lbl)| {
+                                    let active = form.runner_type == rid;
+                                    div()
+                                        .id(SharedString::from(format!("add-run-{rid}")))
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .bg(if active {
+                                            t.primary_alpha(0.25)
+                                        } else {
+                                            t.surface_high
+                                        })
+                                        .border_1()
+                                        .border_color(if active {
+                                            t.primary
+                                        } else {
+                                            t.border_subtle
+                                        })
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(ActiveModal::AddGame(ref mut f)) =
+                                                this.active_modal
+                                            {
+                                                f.runner_type = rid.to_string();
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .id("add-gamemode")
+                                    .ml_auto()
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if form.use_gamemode {
+                                        t.emerald_alpha(0.2)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if form.use_gamemode {
+                                        t.emerald
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::AddGame(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.use_gamemode = !f.use_gamemode;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if form.use_gamemode {
+                                        "✓ GameMode"
+                                    } else {
+                                        "GameMode"
+                                    }),
+                            ),
+                    )
+                    .when(form.runner_type == "umu", |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child("Версия Proton:"),
+                                )
+                                .child(protons_row),
+                        )
+                        .child(modal_input_row(
+                            t,
+                            "add-f-pfx",
+                            "Wine префикс (необязательно — создастся автоматически)",
+                            &form.wine_prefix,
+                            "Автоматический префикс",
+                            form.focused_field == 2,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                    f.focused_field = 2;
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("add-cancel")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Отмена"),
+                            )
+                            .child(
+                                div()
+                                    .id("add-submit")
+                                    .px_5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_add_game(cx);
+                                    }))
+                                    .child("Добавить игру"),
+                            ),
+                    )
+            }
+
+            ActiveModal::GameConfig(form) => {
+                let mut protons_row = div().flex().flex_wrap().gap_1p5();
+                let is_def = form.proton_version.is_none();
+                protons_row = protons_row.child(
+                    div()
+                        .id("cfg-proton-default")
+                        .px_2p5()
+                        .py_1()
+                        .rounded_lg()
+                        .cursor_pointer()
+                        .text_xs()
+                        .bg(if is_def { t.primary_alpha(0.25) } else { t.surface_high })
+                        .border_1()
+                        .border_color(if is_def { t.primary } else { t.border_subtle })
+                        .text_color(t.text_primary)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal {
+                                f.proton_version = None;
+                            }
+                            cx.notify();
+                        }))
+                        .child("Авто"),
+                );
+                for p in self.installed_protons.iter().take(12) {
+                    let pname = p.name.clone();
+                    let active = form.proton_version.as_deref() == Some(p.name.as_str());
+                    protons_row = protons_row.child(
+                        div()
+                            .id(SharedString::from(format!("cfg-pr-{}", p.name)))
+                            .px_2p5()
+                            .py_1()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(if active { t.primary_alpha(0.25) } else { t.surface_high })
+                            .border_1()
+                            .border_color(if active { t.primary } else { t.border_subtle })
+                            .text_color(t.text_primary)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal
+                                {
+                                    f.proton_version = Some(pname.clone());
+                                }
+                                cx.notify();
+                            }))
+                            .child(p.name.clone()),
+                    );
+                }
+
+                div()
+                    .w(px(620.0))
+                    .p_6()
+                    .rounded_2xl()
+                    .bg(rgb(0x141724))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(format!("Настройки запуска — {}", form.game_title)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("cfg-gamemode")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if form.use_gamemode {
+                                        t.emerald_alpha(0.2)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if form.use_gamemode {
+                                        t.emerald
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.use_gamemode = !f.use_gamemode;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if form.use_gamemode {
+                                        "✓ GameMode"
+                                    } else {
+                                        "GameMode"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("cfg-wayland")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if form.use_wayland {
+                                        t.primary_alpha(0.25)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if form.use_wayland {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.use_wayland = !f.use_wayland;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if form.use_wayland {
+                                        "✓ PROTON_ENABLE_WAYLAND"
+                                    } else {
+                                        "PROTON_ENABLE_WAYLAND"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("cfg-gamescope")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if form.gamescope_enabled {
+                                        t.primary_alpha(0.25)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if form.gamescope_enabled {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::GameConfig(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.gamescope_enabled = !f.gamescope_enabled;
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if form.gamescope_enabled {
+                                        format!("✓ Gamescope ({}x{})", form.gamescope_w, form.gamescope_h)
+                                    } else {
+                                        "Gamescope".to_string()
+                                    }),
+                            ),
+                    )
+                    .when(form.runner_type != "steam", |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child("Версия Proton / Wine:"),
+                                )
+                                .child(protons_row),
+                        )
+                        .child(modal_input_row(
+                            t,
+                            "cfg-f-exe",
+                            "Исполняемый файл",
+                            &form.exe_path,
+                            "/mnt/Games/.../game.exe",
+                            form.focused_field == 1,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal
+                                {
+                                    f.focused_field = 1;
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(modal_input_row(
+                            t,
+                            "cfg-f-pfx",
+                            "Wine префикс",
+                            &form.wine_prefix,
+                            "~/.local/share/yoru/prefixes/...",
+                            form.focused_field == 2,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal
+                                {
+                                    f.focused_field = 2;
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .child(modal_input_row(
+                        t,
+                        "cfg-f-env",
+                        "Переменные окружения (KEY=VAL; KEY2=VAL2)",
+                        &form.env_vars_str,
+                        "MANGOHUD=1; DXVK_ASYNC=1",
+                        form.focused_field == 3,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal {
+                                f.focused_field = 3;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "cfg-f-dll",
+                        "WINEDLLOVERRIDES (dll=n,b; ...)",
+                        &form.dll_overrides_str,
+                        "dinput8=n,b; version=n,b",
+                        form.focused_field == 4,
+                        cx.listener(|this, _, _, cx| {
+                            if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal {
+                                f.focused_field = 4;
+                            }
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("cfg-cancel")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.active_modal = None;
+                                        cx.notify();
+                                    }))
+                                    .child("Отмена"),
+                            )
+                            .child(
+                                div()
+                                    .id("cfg-submit")
+                                    .px_5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.submit_game_config(cx);
+                                    }))
+                                    .child("Сохранить"),
+                            ),
+                    )
+            }
+        };
+
+        Some(
+            div()
+                .id("modal-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(rgba(0x06070cb8))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.active_modal = None;
+                        cx.notify();
+                    }),
+                )
+                .child(
+                    div()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .child(card),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn modal_input_row(
+    t: &YoruTheme,
+    id: &'static str,
+    label: &'static str,
+    value: &str,
+    placeholder: &'static str,
+    focused: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .child(div().text_xs().text_color(t.text_secondary).child(label))
+        .child(
+            div()
+                .id(id)
+                .px_3p5()
+                .py_2()
+                .rounded_xl()
+                .cursor_pointer()
+                .bg(t.surface_high)
+                .border_1()
+                .border_color(if focused { t.primary } else { t.border_subtle })
+                .text_xs()
+                .truncate()
+                .text_color(if value.is_empty() {
+                    t.text_secondary
+                } else {
+                    t.text_primary
+                })
+                .on_click(on_click)
+                .child(if value.is_empty() {
+                    if focused {
+                        "|".to_string()
+                    } else {
+                        placeholder.to_string()
+                    }
+                } else if focused {
+                    format!("{value}|")
+                } else {
+                    value.to_string()
+                }),
+        )
 }
 
 impl Render for YoruApp {
@@ -4297,94 +5600,141 @@ impl Render for YoruApp {
                 let pin_lbl = if cg.is_pinned { "Открепить" } else { "Закрепить" };
                 let hide_lbl = if cg.is_hidden { "Показать" } else { "Скрыть" };
 
-                root = root.child(
+                let manual_cols: Vec<_> = self
+                    .collections
+                    .iter()
+                    .filter(|c| c.filter_json.is_none())
+                    .cloned()
+                    .collect();
+                let mut menu_box = div()
+                    .absolute()
+                    .left(px(mx.min(1140.0)))
+                    .top(px(my.min(620.0)))
+                    .w(px(212.0))
+                    .p_2()
+                    .rounded_2xl()
+                    .bg(rgb(0x181b28))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id("ctx-play")
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.primary)
+                            .hover(|s| s.bg(t.primary_alpha(0.18)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ctx_menu = None;
+                                this.launch_game(&g_play, cx);
+                            }))
+                            .child("▶ Играть"),
+                    )
+                    .child(
+                        div()
+                            .id("ctx-pin")
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(t.text_primary)
+                            .hover(|s| s.bg(t.surface_high))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ctx_menu = None;
+                                let _ = this.db.toggle_pin(&gid_pin);
+                                this.refresh_data();
+                                cx.notify();
+                            }))
+                            .child(pin_lbl),
+                    )
+                    .child(
+                        div()
+                            .id("ctx-hide")
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .text_xs()
+                            .text_color(t.text_primary)
+                            .hover(|s| s.bg(t.surface_high))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.ctx_menu = None;
+                                let _ = this.db.toggle_hide(&gid_hide);
+                                this.refresh_data();
+                                cx.notify();
+                            }))
+                            .child(hide_lbl),
+                    );
+                if !manual_cols.is_empty() {
+                    menu_box = menu_box.child(
+                        div()
+                            .my_1()
+                            .h(px(1.0))
+                            .w_full()
+                            .bg(t.border_subtle),
+                    );
+                    for col in manual_cols.into_iter().take(6) {
+                        let in_col = cg.collections.contains(&col.id);
+                        let gid_c = cg.id.clone();
+                        let col_id = col.id.clone();
+                        let col_name = col.name.clone();
+                        menu_box = menu_box.child(
+                            div()
+                                .id(SharedString::from(format!("ctx-col-{}", col.id)))
+                                .px_3()
+                                .py_1p5()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(if in_col { t.primary } else { t.text_secondary })
+                                .hover(|s| s.bg(t.surface_high).text_color(t.text_primary))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ctx_menu = None;
+                                    let _ = this.db.toggle_game_collection(&gid_c, &col_id);
+                                    this.refresh_data();
+                                    this.toast(if in_col {
+                                        format!("Убрано из «{col_name}»")
+                                    } else {
+                                        format!("Добавлено в «{col_name}»")
+                                    });
+                                    cx.notify();
+                                }))
+                                .child(format!("{} # {}", if in_col { "✓" } else { "+" }, col.name)),
+                        );
+                    }
+                }
+                menu_box = menu_box.child(
                     div()
-                        .absolute()
-                        .left(px(mx.min(1140.0)))
-                        .top(px(my.min(680.0)))
-                        .w(px(196.0))
-                        .p_2()
-                        .rounded_2xl()
-                        .bg(rgb(0x181b28))
-                        .border_1()
-                        .border_color(t.border_strong)
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .id("ctx-play")
-                                .px_3()
-                                .py_2()
-                                .rounded_xl()
-                                .cursor_pointer()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.primary)
-                                .hover(|s| s.bg(t.primary_alpha(0.18)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ctx_menu = None;
-                                    this.launch_game(&g_play, cx);
-                                }))
-                                .child("▶ Играть"),
-                        )
-                        .child(
-                            div()
-                                .id("ctx-pin")
-                                .px_3()
-                                .py_2()
-                                .rounded_xl()
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(t.text_primary)
-                                .hover(|s| s.bg(t.surface_high))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ctx_menu = None;
-                                    let _ = this.db.toggle_pin(&gid_pin);
-                                    this.refresh_data();
-                                    cx.notify();
-                                }))
-                                .child(pin_lbl),
-                        )
-                        .child(
-                            div()
-                                .id("ctx-hide")
-                                .px_3()
-                                .py_2()
-                                .rounded_xl()
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(t.text_primary)
-                                .hover(|s| s.bg(t.surface_high))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ctx_menu = None;
-                                    let _ = this.db.toggle_hide(&gid_hide);
-                                    this.refresh_data();
-                                    cx.notify();
-                                }))
-                                .child(hide_lbl),
-                        )
-                        .child(
-                            div()
-                                .id("ctx-del")
-                                .px_3()
-                                .py_2()
-                                .rounded_xl()
-                                .cursor_pointer()
-                                .text_xs()
-                                .text_color(t.error)
-                                .hover(|s| s.bg(t.error_alpha(0.18)))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.ctx_menu = None;
-                                    let _ = this.db.delete_game(&gid_del);
-                                    this.refresh_data();
-                                    this.toast("Игра удалена из библиотеки");
-                                    cx.notify();
-                                }))
-                                .child("Удалить"),
-                        ),
+                        .id("ctx-del")
+                        .px_3()
+                        .py_2()
+                        .rounded_xl()
+                        .cursor_pointer()
+                        .text_xs()
+                        .text_color(t.error)
+                        .hover(|s| s.bg(t.error_alpha(0.18)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.ctx_menu = None;
+                            let _ = this.db.delete_game(&gid_del);
+                            this.refresh_data();
+                            this.toast("Игра удалена из библиотеки");
+                            cx.notify();
+                        }))
+                        .child("Удалить"),
                 );
+                root = root.child(menu_box);
             }
+        }
+
+        if let Some(modal_el) = self.render_active_modal(cx) {
+            root = root.child(modal_el);
         }
 
         if let Some(msg) = active_toast {

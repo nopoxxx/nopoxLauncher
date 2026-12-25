@@ -497,3 +497,61 @@ fn has_binary(name: &str) -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false)
 }
+
+#[derive(Debug, Clone)]
+pub struct InstalledProton {
+    pub name: String,
+    pub path: String,
+    pub source: String,
+}
+
+pub fn list_installed_protons() -> Vec<InstalledProton> {
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let data = dirs::data_local_dir().unwrap_or_else(|| home.join(".local/share"));
+    let dirs_to_scan: Vec<(PathBuf, &str)> = vec![
+        (home.join(".local/share/Steam/compatibilitytools.d"), "user"),
+        (home.join(".steam/root/compatibilitytools.d"), "user"),
+        (
+            home.join(".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d"),
+            "flatpak",
+        ),
+        (data.join("yoru/runners"), "custom"),
+        (data.join("nopox-launcher/runners"), "custom"),
+        (PathBuf::from("/usr/share/steam/compatibilitytools.d"), "system"),
+        (PathBuf::from("/usr/local/share/steam/compatibilitytools.d"), "system"),
+        (home.join(".local/share/Steam/steamapps/common"), "steam"),
+    ];
+
+    let mut out = Vec::new();
+    let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
+    for (root, source) in dirs_to_scan {
+        let Ok(entries) = std::fs::read_dir(&root) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if !p.is_dir() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_string();
+            let lower = name.to_ascii_lowercase();
+            let is_proton = p.join("proton").exists()
+                || p.join("compatibilitytool.vdf").exists()
+                || lower.contains("proton");
+            if !is_proton {
+                continue;
+            }
+            let canon = std::fs::canonicalize(&p).unwrap_or_else(|_| p.clone());
+            if !seen.insert(canon) {
+                continue;
+            }
+            out.push(InstalledProton {
+                name,
+                path: p.to_string_lossy().to_string(),
+                source: source.to_string(),
+            });
+        }
+    }
+    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out
+}

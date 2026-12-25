@@ -6829,6 +6829,7 @@ dependencies = [
  "gpui_platform",
  "image",
  "reqwest",
+ "serde",
  "serde_json",
  "tokio",
  "yoru-core",
