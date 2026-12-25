@@ -36,12 +36,15 @@
     PrismInstance,
   } from "./lib/types";
 
-  // Check if this WebviewWindow was spawned as a dedicated Debug Log Window
+  // Check if this WebviewWindow was spawned as a dedicated Debug Log Window or Launch Splash
   const urlParams =
     typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
   const isLogWindow = urlParams?.get("window") === "logs";
+  const isLaunchSplashWindow = urlParams?.get("window") === "launch";
   const logWindowGameId = urlParams?.get("gameId") ?? "";
   const logWindowTitle = urlParams?.get("title") ?? logWindowGameId;
+  const launchSplashTargetId = urlParams?.get("targetId") ?? null;
+  const launchSplashSubtitle = urlParams?.get("subtitle") ?? null;
 
   let activeSection = $state<NavSection>("library");
   let selectedCollectionId = $state<string | null>(null);
@@ -78,35 +81,7 @@
   let addPrefillExe = $state("");
   let artModalGame = $state<Game | null>(null);
   let pendingDeleteCol = $state<Collection | null>(null);
-  let launchOverlay = $state<{
-    gameId: string;
-    targetId: string | null;
-    subtitle: string | null;
-    status: "starting" | "running" | "error";
-    errorMessage: string | null;
-  } | null>(null);
-  let launchHideTimer: ReturnType<typeof setTimeout> | null = null;
   let toast = $state<string | null>(null);
-
-  const launchOverlayGame = $derived(
-    launchOverlay ? games.find((g) => g.id === launchOverlay!.gameId) ?? null : null
-  );
-  const launchOverlayTarget = $derived.by(() => {
-    if (!launchOverlay || !launchOverlayGame) return null;
-    return (
-      launchOverlayGame.targets.find((t) => t.id === launchOverlay!.targetId) ??
-      launchOverlayGame.targets[0] ??
-      null
-    );
-  });
-
-  function scheduleLaunchOverlayHide(delayMs: number) {
-    if (launchHideTimer) clearTimeout(launchHideTimer);
-    launchHideTimer = setTimeout(() => {
-      launchOverlay = null;
-      launchHideTimer = null;
-    }, delayMs);
-  }
 
   let palette = $state<InirPalette>({
     source: "default",
@@ -226,43 +201,12 @@
   }
 
   async function handleLaunchGame(gameId: string, targetId?: string | null, debugMode = false) {
-    if (launchHideTimer) {
-      clearTimeout(launchHideTimer);
-      launchHideTimer = null;
-    }
-    const g = games.find((x) => x.id === gameId);
-    const chosenTarget =
-      g?.targets.find((t) => t.id === targetId) ??
-      g?.targets.find((t) => t.id === g.defaultTargetId) ??
-      g?.targets[0] ??
-      null;
-
-    launchOverlay = {
-      gameId,
-      targetId: chosenTarget?.id ?? targetId ?? null,
-      subtitle: debugMode ? (settings.language === "ru" ? "Режим дебага (PROTON_LOG=1)" : "Debug mode") : null,
-      status: "starting",
-      errorMessage: null,
-    };
-
     try {
       await api.launchGame(gameId, targetId, debugMode);
       await refreshAll();
-      if (launchOverlay && launchOverlay.gameId === gameId) {
-        if (chosenTarget?.runnerType === "steam") {
-          launchOverlay = { ...launchOverlay, status: "running" };
-          scheduleLaunchOverlayHide(1800);
-        } else if (runningGameIds.has(gameId)) {
-          launchOverlay = { ...launchOverlay, status: "running" };
-          scheduleLaunchOverlayHide(1300);
-        }
-      }
     } catch (e) {
-      const msg = String(e);
-      if (launchOverlay && launchOverlay.gameId === gameId) {
-        launchOverlay = { ...launchOverlay, status: "error", errorMessage: msg };
-      }
-      showToast(msg);
+      api.closeLaunchSplash().catch(() => {});
+      showToast(String(e));
     }
   }
 
@@ -414,7 +358,7 @@
           applyInirPalette(updated, settings.glassOpacity);
         });
 
-        if (isLogWindow) return;
+        if (isLogWindow || isLaunchSplashWindow) return;
 
         unlistenBulkArt = await api.onBulkArtProgress((p) => {
           bulkArtProgress = p;
@@ -455,21 +399,6 @@
           }
           runningGameIds = next;
           runningStartedAt = nextStarted;
-          if (launchOverlay && launchOverlay.gameId === evt.gameId) {
-            if (evt.state === "running") {
-              launchOverlay = { ...launchOverlay, status: "running" };
-              scheduleLaunchOverlayHide(1300);
-            } else if (evt.state === "crashed") {
-              launchOverlay = {
-                ...launchOverlay,
-                status: "error",
-                errorMessage:
-                  settings.language === "ru"
-                    ? "Игра завершилась с ошибкой — открыто окно логов"
-                    : "Game exited with an error — Log Window opened",
-              };
-            }
-          }
           if (evt.state === "crashed") {
             showToast(
               settings.language === "ru"
@@ -526,6 +455,14 @@
 
 {#if isLogWindow}
   <LogWindow gameId={logWindowGameId} gameTitle={logWindowTitle} lang={settings.language} />
+{:else if isLaunchSplashWindow}
+  <LaunchOverlay
+    gameId={logWindowGameId}
+    fallbackTitle={logWindowTitle}
+    targetId={launchSplashTargetId}
+    subtitle={launchSplashSubtitle}
+    lang={settings.language}
+  />
 {:else}
   <div class="app-shell w-screen h-screen flex overflow-hidden">
     <!-- Dual-layer GPU ambient crossfade -->
@@ -588,27 +525,13 @@
                 onOpenLogs={(gid) => api.openLogWindow(gid).catch((e) => showToast(String(e)))}
                 onLaunchPrism={async (id) => {
                   const inst = prismInstances.find((x) => x.id === id);
-                  if (launchHideTimer) clearTimeout(launchHideTimer);
-                  launchOverlay = {
-                    gameId: selectedGame.id,
-                    targetId: null,
-                    subtitle: inst ? inst.name : null,
-                    status: "starting",
-                    errorMessage: null,
-                  };
+                  api.openLaunchSplash(selectedGame.id, null, inst?.name ?? null).catch(() => {});
                   try {
                     await api.launchPrismInstance(id);
                     await refreshAll();
-                    if (launchOverlay && launchOverlay.gameId === selectedGame.id) {
-                      launchOverlay = { ...launchOverlay, status: "running" };
-                      scheduleLaunchOverlayHide(1700);
-                    }
                   } catch (e) {
-                    const msg = String(e);
-                    if (launchOverlay) {
-                      launchOverlay = { ...launchOverlay, status: "error", errorMessage: msg };
-                    }
-                    showToast(msg);
+                    api.closeLaunchSplash().catch(() => {});
+                    showToast(String(e));
                   }
                 }}
                 onOpenPrismSettings={async (id) => {
@@ -747,30 +670,6 @@
       {/if}
     </main>
   </div>
-
-  {#if launchOverlay && launchOverlayGame}
-    <LaunchOverlay
-      game={launchOverlayGame}
-      target={launchOverlayTarget}
-      subtitle={launchOverlay.subtitle}
-      status={launchOverlay.status}
-      errorMessage={launchOverlay.errorMessage}
-      lang={settings.language}
-      onDismiss={() => {
-        if (launchHideTimer) clearTimeout(launchHideTimer);
-        launchOverlay = null;
-      }}
-      onOpenLogs={() =>
-        launchOverlay && api.openLogWindow(launchOverlay.gameId).catch((e) => showToast(String(e)))}
-      onCancelKill={() => {
-        if (!launchOverlay) return;
-        const gid = launchOverlay.gameId;
-        if (launchHideTimer) clearTimeout(launchHideTimer);
-        launchOverlay = null;
-        handlePanicKill(gid);
-      }}
-    />
-  {/if}
 
   {#if showAddModal}
     <AddGameModal

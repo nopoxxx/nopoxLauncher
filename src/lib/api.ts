@@ -77,6 +77,13 @@ export const api = {
     invoke<number>("launch_game", { gameId, targetId: targetId ?? null, debugMode }),
   panicKillGame: (gameId: string) => invoke<number>("panic_kill_game", { gameId }),
   openLogWindow: (gameId: string) => invoke<void>("open_log_window", { gameId }),
+  openLaunchSplash: (gameId: string, targetId?: string | null, subtitle?: string | null) =>
+    invoke<void>("open_launch_splash", {
+      gameId,
+      targetId: targetId ?? null,
+      subtitle: subtitle ?? null,
+    }),
+  closeLaunchSplash: () => invoke<void>("close_launch_splash"),
   getGameLogs: (gameId: string) => invoke<GameLogLine[]>("get_game_logs", { gameId }),
   clearGameLogs: (gameId: string) => invoke<void>("clear_game_logs", { gameId }),
   buildAiDebugPrompt: (gameId: string, lang: string) =>

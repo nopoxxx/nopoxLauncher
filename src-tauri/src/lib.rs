@@ -181,6 +181,8 @@ pub fn run() {
             commands::launch_game,
             commands::panic_kill_game,
             commands::open_log_window,
+            commands::open_launch_splash,
+            commands::close_launch_splash,
             commands::get_game_logs,
             commands::clear_game_logs,
             commands::build_ai_debug_prompt,

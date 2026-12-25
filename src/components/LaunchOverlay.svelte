@@ -1,7 +1,7 @@
 <script lang="ts">
+  import { getCurrentWindow } from "@tauri-apps/api/window";
   import {
     AlertTriangle,
-    CheckCircle2,
     Gamepad2,
     Loader2,
     Monitor,
@@ -11,48 +11,55 @@
     X,
   } from "lucide-svelte";
   import { onDestroy, onMount } from "svelte";
-  import { resolveMediaSrc } from "../lib/api";
+  import { api, resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import type { Lang } from "../lib/i18n";
-  import type { Game, GameLaunchTarget } from "../lib/types";
+  import type { Game } from "../lib/types";
 
   let {
-    game,
-    target = null,
+    gameId,
+    fallbackTitle,
+    targetId = null,
     subtitle = null,
-    status = "starting",
-    errorMessage = null,
     lang,
-    onDismiss,
-    onOpenLogs,
-    onCancelKill,
   }: {
-    game: Game;
-    target?: GameLaunchTarget | null;
+    gameId: string;
+    fallbackTitle: string;
+    targetId?: string | null;
     subtitle?: string | null;
-    status: "starting" | "running" | "error";
-    errorMessage?: string | null;
     lang: Lang;
-    onDismiss: () => void;
-    onOpenLogs?: () => void;
-    onCancelKill?: () => void;
   } = $props();
 
+  let game = $state<Game | null>(null);
+  let status = $state<"starting" | "error">("starting");
+  let errorMessage = $state<string | null>(null);
   let stageIndex = $state(0);
   let stageTimer: ReturnType<typeof setInterval> | null = null;
+  let unlistenState: (() => void) | null = null;
   let coverFailed = $state(false);
   let heroFailed = $state(false);
+  let logoFailed = $state(false);
+
+  const title = $derived(game?.title ?? fallbackTitle);
+  const target = $derived.by(() => {
+    if (!game) return null;
+    if (targetId) {
+      const exact = game.targets.find((t) => t.id === targetId);
+      if (exact) return exact;
+    }
+    return game.targets.find((t) => t.id === game!.defaultTargetId) ?? game.targets[0] ?? null;
+  });
 
   const isPrism = $derived(
-    game.id === "prism-minecraft" || game.targets.some((t) => t.runnerType === "prism")
+    gameId === "prism-minecraft" || (game?.targets.some((t) => t.runnerType === "prism") ?? false)
   );
-  const runnerType = $derived(target?.runnerType ?? game.targets[0]?.runnerType ?? "native");
+  const runnerType = $derived(target?.runnerType ?? "umu");
 
   const stages = $derived.by(() => {
     if (isPrism) {
       return lang === "ru"
-        ? ["Подготовка сборки PrismLauncher...", "Инициализация Java и модов...", "Запуск Minecraft..."]
-        : ["Preparing PrismLauncher instance...", "Initializing Java & mods...", "Launching Minecraft..."];
+        ? ["Подготовка сборки PrismLauncher...", "Инициализация Java и модов...", "Ожидание окна Minecraft..."]
+        : ["Preparing PrismLauncher instance...", "Initializing Java & mods...", "Waiting for Minecraft window..."];
     }
     if (runnerType === "steam") {
       return lang === "ru"
@@ -64,34 +71,31 @@
         ? [
             "Подготовка Wine-префикса и Proton...",
             "Применение WINEDLLOVERRIDES и кэша шейдеров...",
-            "Запуск исполняемого файла игры...",
+            "Ожидание окна игры...",
           ]
         : [
             "Preparing Wine prefix & Proton...",
             "Applying WINEDLLOVERRIDES & shader cache...",
-            "Starting game executable...",
+            "Waiting for game window...",
           ];
     }
     return lang === "ru"
-      ? ["Подготовка окружения...", "Запуск нативного бинарника...", "Ожидание окна игры..."]
-      : ["Preparing environment...", "Starting native binary...", "Waiting for game window..."];
+      ? ["Подготовка окружения...", "Запуск процесса...", "Ожидание окна игры..."]
+      : ["Preparing environment...", "Starting process...", "Waiting for game window..."];
   });
 
   const currentStageText = $derived.by(() => {
     if (status === "error") {
-      return errorMessage || (lang === "ru" ? "Не удалось запустить игру" : "Failed to launch game");
-    }
-    if (status === "running") {
-      return lang === "ru" ? "Игра запущена — приятной игры!" : "Game is running — have fun!";
+      return errorMessage || (lang === "ru" ? "Игра завершилась с ошибкой" : "Game exited with an error");
     }
     return stages[Math.min(stageIndex, stages.length - 1)];
   });
 
   const heroSrc = $derived.by(() => {
     if (heroFailed) return null;
-    if (game.heroPath) return resolveMediaSrc(game.heroPath);
+    if (game?.heroPath) return resolveMediaSrc(game.heroPath);
     if (isPrism) return "/assets/minecraft-hero.jpg";
-    if (game.steamAppId) {
+    if (game?.steamAppId) {
       return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.steamAppId}/library_hero.jpg`;
     }
     return null;
@@ -99,24 +103,23 @@
 
   const coverSrc = $derived.by(() => {
     if (coverFailed) return null;
-    if (game.coverPath) return resolveMediaSrc(game.coverPath);
+    if (game?.coverPath) return resolveMediaSrc(game.coverPath);
     if (isPrism) return "/assets/minecraft-poster.jpg";
-    if (game.steamAppId) {
+    if (game?.steamAppId) {
       return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.steamAppId}/library_600x900.jpg`;
     }
     return null;
   });
 
   const logoSrc = $derived.by(() => {
-    if (game.logoPath) return resolveMediaSrc(game.logoPath);
+    if (logoFailed) return null;
+    if (game?.logoPath) return resolveMediaSrc(game.logoPath);
     if (isPrism) return "/assets/minecraft-logo.png";
-    if (game.steamAppId) {
+    if (game?.steamAppId) {
       return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${game.steamAppId}/logo.png`;
     }
     return null;
   });
-
-  let logoFailed = $state(false);
 
   const techBadges = $derived.by(() => {
     const list: string[] = [];
@@ -135,237 +138,220 @@
     return list;
   });
 
-  onMount(() => {
+  function closeWindow() {
+    getCurrentWindow().close();
+  }
+
+  onMount(async () => {
+    const all = await api.listGames().catch(() => []);
+    game = all.find((g) => g.id === gameId) ?? null;
+
     stageTimer = setInterval(() => {
       if (status === "starting" && stageIndex < stages.length - 1) {
         stageIndex += 1;
       }
-    }, 950);
+    }, 1100);
+
+    unlistenState = await api.onGameState((evt) => {
+      if (evt.gameId !== gameId) return;
+      if (evt.state === "crashed") {
+        status = "error";
+        errorMessage =
+          lang === "ru"
+            ? "Игра завершилась с ошибкой — проверь окно логов"
+            : "Game crashed — check the Log Window";
+      } else if (evt.state === "stopped") {
+        closeWindow();
+      }
+    });
   });
 
   onDestroy(() => {
     if (stageTimer) clearInterval(stageTimer);
+    unlistenState?.();
   });
 </script>
 
-<div
-  class="modal-backdrop-enter fixed inset-0 z-[85] bg-black/70 backdrop-blur-md flex items-center justify-center p-4"
-  role="dialog"
-  aria-modal="true"
-  tabindex="-1"
-  onclick={(e) => {
-    if (e.target === e.currentTarget) {
-      uiAudio.playBack();
-      onDismiss();
-    }
-  }}
+<svelte:window
   onkeydown={(e) => {
-    if (e.key === "Escape") {
-      uiAudio.playBack();
-      onDismiss();
-    }
+    if (e.key === "Escape") closeWindow();
   }}
+/>
+
+<div
+  class="w-screen h-screen flex flex-col overflow-hidden select-none rounded-2xl border shadow-2xl {status ===
+  'error'
+    ? 'border-red-400/55'
+    : 'border-white/15'}"
+  style="background: rgba(var(--rgb-surface-container), 0.95);"
 >
-  <div
-    class="modal-card-enter glass-panel-strong w-full max-w-lg rounded-3xl overflow-hidden shadow-2xl border transition-colors duration-300 {status ===
-    'running'
-      ? 'border-emerald-400/55'
-      : status === 'error'
-        ? 'border-red-400/55'
-        : 'border-white/15'}"
-  >
-    <!-- Top Blurred Hero Header -->
-    <div class="relative h-36 overflow-hidden">
-      {#if heroSrc}
-        <img
-          src={heroSrc}
-          alt={game.title}
-          onerror={() => (heroFailed = true)}
-          class="w-full h-full object-cover scale-105 opacity-75"
-        />
+  <!-- Draggable Top Hero Header -->
+  <div class="relative h-[132px] overflow-hidden shrink-0" data-tauri-drag-region>
+    {#if heroSrc}
+      <img
+        src={heroSrc}
+        alt={title}
+        onerror={() => (heroFailed = true)}
+        class="w-full h-full object-cover scale-105 opacity-75 pointer-events-none"
+      />
+    {:else}
+      <div
+        class="w-full h-full pointer-events-none"
+        style="background: radial-gradient(circle at 30% 20%, rgba(var(--rgb-primary), 0.45), rgba(var(--rgb-surface-dim), 0.96) 75%);"
+      ></div>
+    {/if}
+    <div
+      class="absolute inset-0 pointer-events-none"
+      style="background: linear-gradient(180deg, rgba(10,12,18,0.22) 0%, rgba(16,18,26,0.97) 100%);"
+    ></div>
+
+    <button
+      type="button"
+      class="absolute top-3 right-3 p-1.5 rounded-xl bg-black/45 hover:bg-black/75 text-white/80 hover:text-white cursor-pointer z-10"
+      title={lang === "ru" ? "Скрыть" : "Hide"}
+      onclick={closeWindow}
+    >
+      <X class="w-4 h-4" />
+    </button>
+
+    <!-- Poster + Logo / Title -->
+    <div class="absolute bottom-3 left-4 right-4 flex items-end gap-3.5 pointer-events-none">
+      <div
+        class="w-16 h-24 rounded-xl overflow-hidden bg-black/60 border border-white/20 shadow-xl shrink-0 flex items-center justify-center"
+      >
+        {#if coverSrc}
+          <img
+            src={coverSrc}
+            alt={title}
+            onerror={() => (coverFailed = true)}
+            class="w-full h-full object-cover"
+          />
+        {:else}
+          <Gamepad2 class="w-7 h-7 text-[var(--accent)]" />
+        {/if}
+      </div>
+
+      <div class="min-w-0 flex-1 pb-0.5">
+        {#if logoSrc}
+          <img
+            src={logoSrc}
+            alt={title}
+            onerror={() => (logoFailed = true)}
+            class="max-h-10 max-w-[260px] object-contain object-left drop-shadow-[0_3px_12px_rgba(0,0,0,0.85)]"
+          />
+        {:else}
+          <h2 class="text-lg font-extrabold truncate leading-tight">{title}</h2>
+        {/if}
+
+        {#if subtitle}
+          <div class="text-[11px] text-white/80 truncate mt-0.5">{subtitle}</div>
+        {/if}
+
+        <div class="flex flex-wrap items-center gap-1.5 mt-1.5">
+          {#each techBadges as badge}
+            <span
+              class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-black/55 border border-white/15 text-white/85 flex items-center gap-1"
+            >
+              {#if badge === "Gamescope"}
+                <Monitor class="w-2.5 h-2.5 text-[var(--accent)]" />
+              {:else if badge === "Wayland"}
+                <Sparkles class="w-2.5 h-2.5 text-[var(--accent)]" />
+              {/if}
+              {badge}
+            </span>
+          {/each}
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Body: Status + Progress + Actions -->
+  <div class="flex-1 px-4 py-3.5 flex flex-col justify-between gap-2.5">
+    <div class="flex items-center gap-3">
+      {#if status === "error"}
+        <div class="w-8 h-8 rounded-xl bg-red-500/20 border border-red-400/45 text-red-300 flex items-center justify-center shrink-0">
+          <AlertTriangle class="w-4 h-4" />
+        </div>
       {:else}
         <div
-          class="w-full h-full"
-          style="background: radial-gradient(circle at 30% 20%, rgba(var(--rgb-primary), 0.45), rgba(var(--rgb-surface-dim), 0.96) 75%);"
-        ></div>
-      {/if}
-      <div
-        class="absolute inset-0"
-        style="background: linear-gradient(180deg, rgba(10,12,18,0.22) 0%, rgba(18,20,29,0.96) 100%);"
-      ></div>
-
-      <button
-        type="button"
-        class="absolute top-3.5 right-3.5 p-1.5 rounded-xl bg-black/45 hover:bg-black/70 text-white/80 hover:text-white cursor-pointer"
-        title={lang === "ru" ? "Свернуть окно запуска" : "Hide launch overlay"}
-        onclick={() => {
-          uiAudio.playBack();
-          onDismiss();
-        }}
-      >
-        <X class="w-4 h-4" />
-      </button>
-
-      <!-- Poster + Logo / Title -->
-      <div class="absolute bottom-3 left-5 right-5 flex items-end gap-4">
-        <div
-          class="w-16 h-24 rounded-xl overflow-hidden bg-black/60 border shadow-xl shrink-0 flex items-center justify-center {status ===
-          'running'
-            ? 'border-emerald-400/70'
-            : 'border-white/20'}"
+          class="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 border border-white/10"
+          style="background: rgba(var(--rgb-primary), 0.16); color: var(--accent);"
         >
-          {#if coverSrc}
-            <img
-              src={coverSrc}
-              alt={game.title}
-              onerror={() => (coverFailed = true)}
-              class="w-full h-full object-cover"
-            />
-          {:else}
-            <Gamepad2 class="w-7 h-7 text-[var(--accent)]" />
-          {/if}
+          <Loader2 class="w-4 h-4 animate-spin" />
         </div>
+      {/if}
 
-        <div class="min-w-0 flex-1 pb-1">
-          {#if logoSrc && !logoFailed}
-            <img
-              src={logoSrc}
-              alt={game.title}
-              onerror={() => (logoFailed = true)}
-              class="max-h-11 max-w-[260px] object-contain object-left drop-shadow-[0_3px_12px_rgba(0,0,0,0.85)]"
-            />
-          {:else}
-            <h2 class="text-xl font-extrabold truncate leading-tight">{game.title}</h2>
-          {/if}
-
-          {#if subtitle}
-            <div class="text-xs text-white/80 truncate mt-0.5">{subtitle}</div>
-          {/if}
-
-          <div class="flex flex-wrap items-center gap-1.5 mt-2">
-            {#each techBadges as badge}
-              <span
-                class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-black/55 border border-white/15 text-white/85 flex items-center gap-1"
-              >
-                {#if badge === "Gamescope"}
-                  <Monitor class="w-2.5 h-2.5 text-[var(--accent)]" />
-                {:else if badge === "Wayland"}
-                  <Sparkles class="w-2.5 h-2.5 text-[var(--accent)]" />
-                {/if}
-                {badge}
-              </span>
-            {/each}
-          </div>
+      <div class="min-w-0 flex-1">
+        <div class="text-xs font-bold {status === 'error' ? 'text-red-300' : 'text-white'}">
+          {status === "error"
+            ? lang === "ru"
+              ? "Ошибка запуска"
+              : "Launch Error"
+            : lang === "ru"
+              ? "Запуск игры..."
+              : "Launching..."}
+        </div>
+        <div class="text-[11px] text-[var(--text-secondary)] truncate mt-0.5">
+          {currentStageText}
         </div>
       </div>
     </div>
 
-    <!-- Body: Animated Launch Status + Progress -->
-    <div class="p-5 flex flex-col gap-4">
-      <div class="flex items-center gap-3">
-        {#if status === "running"}
-          <div class="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-400/45 text-emerald-300 flex items-center justify-center shrink-0">
-            <CheckCircle2 class="w-5 h-5" />
-          </div>
-        {:else if status === "error"}
-          <div class="w-9 h-9 rounded-xl bg-red-500/20 border border-red-400/45 text-red-300 flex items-center justify-center shrink-0">
-            <AlertTriangle class="w-5 h-5" />
-          </div>
-        {:else}
-          <div
-            class="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 border border-white/10"
-            style="background: rgba(var(--rgb-primary), 0.16); color: var(--accent);"
+    <!-- Indeterminate GPU Bar -->
+    <div class="w-full h-1.5 rounded-full bg-black/45 overflow-hidden relative">
+      {#if status === "error"}
+        <div class="h-full w-full bg-red-400/80"></div>
+      {:else}
+        <div class="launch-indeterminate-bar h-full rounded-full"></div>
+      {/if}
+    </div>
+
+    <!-- Footer Controls -->
+    <div class="flex items-center justify-between gap-2 text-xs">
+      <div class="flex items-center gap-1.5">
+        {#if runnerType !== "steam" && !isPrism}
+          <button
+            type="button"
+            class="glass-pill px-2.5 py-1 rounded-lg flex items-center gap-1 cursor-pointer text-[11px]"
+            onclick={() => {
+              uiAudio.playClick();
+              api.openLogWindow(gameId).catch(() => {});
+            }}
           >
-            <Loader2 class="w-5 h-5 animate-spin" />
-          </div>
+            <Terminal class="w-3 h-3 text-[var(--accent)]" />
+            <span>{lang === "ru" ? "Логи" : "Logs"}</span>
+          </button>
         {/if}
 
-        <div class="min-w-0 flex-1">
-          <div
-            class="text-xs font-bold {status === 'running'
-              ? 'text-emerald-300'
-              : status === 'error'
-                ? 'text-red-300'
-                : 'text-white'}"
+        {#if status !== "error" && !isPrism}
+          <button
+            type="button"
+            class="glass-pill px-2.5 py-1 rounded-lg text-red-300 hover:bg-red-500/20 flex items-center gap-1 cursor-pointer text-[11px]"
+            onclick={() => {
+              uiAudio.playClick();
+              api.panicKillGame(gameId).catch(() => {});
+              closeWindow();
+            }}
           >
-            {status === "running"
-              ? lang === "ru"
-                ? "Запущено"
-                : "Running"
-              : status === "error"
-                ? lang === "ru"
-                  ? "Ошибка запуска"
-                  : "Launch Error"
-                : lang === "ru"
-                  ? "Запуск игры..."
-                  : "Launching..."}
-          </div>
-          <div class="text-xs text-[var(--text-secondary)] truncate mt-0.5" title={currentStageText}>
-            {currentStageText}
-          </div>
-        </div>
-      </div>
-
-      <!-- Progress Bar -->
-      <div class="w-full h-1.5 rounded-full bg-black/45 overflow-hidden relative">
-        {#if status === "running"}
-          <div class="h-full w-full bg-emerald-400 transition-all duration-300"></div>
-        {:else if status === "error"}
-          <div class="h-full w-full bg-red-400/80"></div>
-        {:else}
-          <div class="launch-indeterminate-bar h-full rounded-full"></div>
+            <Skull class="w-3 h-3" />
+            <span>{lang === "ru" ? "Отменить" : "Cancel"}</span>
+          </button>
         {/if}
       </div>
 
-      <!-- Actions -->
-      <div class="flex items-center justify-between gap-2 pt-1 text-xs">
-        <div class="flex items-center gap-2">
-          {#if onOpenLogs && runnerType !== "steam" && !isPrism}
-            <button
-              type="button"
-              class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
-              onclick={() => {
-                uiAudio.playClick();
-                onOpenLogs();
-              }}
-            >
-              <Terminal class="w-3.5 h-3.5 text-[var(--accent)]" />
-              <span>{lang === "ru" ? "Логи" : "Logs"}</span>
-            </button>
-          {/if}
-
-          {#if onCancelKill && status !== "error" && !isPrism}
-            <button
-              type="button"
-              class="glass-pill px-3 py-1.5 rounded-xl text-red-300 hover:bg-red-500/20 flex items-center gap-1.5 cursor-pointer"
-              onclick={() => {
-                uiAudio.playClick();
-                onCancelKill();
-              }}
-            >
-              <Skull class="w-3.5 h-3.5" />
-              <span>{lang === "ru" ? "Отменить" : "Cancel"}</span>
-            </button>
-          {/if}
-        </div>
-
-        <button
-          type="button"
-          class="glass-pill px-4 py-1.5 rounded-xl font-medium cursor-pointer"
-          onclick={() => {
-            uiAudio.playBack();
-            onDismiss();
-          }}
-        >
-          {status === "error"
-            ? lang === "ru"
-              ? "Закрыть"
-              : "Close"
-            : lang === "ru"
-              ? "Свернуть"
-              : "Hide"}
-        </button>
-      </div>
+      <button
+        type="button"
+        class="glass-pill px-3 py-1 rounded-lg font-medium cursor-pointer text-[11px]"
+        onclick={closeWindow}
+      >
+        {status === "error"
+          ? lang === "ru"
+            ? "Закрыть"
+            : "Close"
+          : lang === "ru"
+            ? "Скрыть"
+            : "Hide"}
+      </button>
     </div>
   </div>
 </div>

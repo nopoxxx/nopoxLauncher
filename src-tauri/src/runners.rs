@@ -119,6 +119,148 @@ pub fn open_log_window(app: &AppHandle, game_id: &str, game_title: &str) -> Resu
     Ok(())
 }
 
+fn query_niri_windows() -> Option<Vec<(u64, String, String)>> {
+    let out = Command::new("niri")
+        .args(["msg", "-j", "windows"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let val: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
+    let arr = val.as_array()?;
+    let mut res = Vec::with_capacity(arr.len());
+    for w in arr {
+        let id = w.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
+        let app_id = w
+            .get("app_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let title = w
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        if id > 0 {
+            res.push((id, app_id, title));
+        }
+    }
+    Some(res)
+}
+
+static LAUNCH_SPLASH_GEN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn is_ignored_splash_trigger(app_id: &str, title: &str) -> bool {
+    let a = app_id.to_ascii_lowercase();
+    let t = title.to_ascii_lowercase();
+    if a.contains("nopox") || t.starts_with("launching —") || t.starts_with("logs —") {
+        return true;
+    }
+    // Ignore Steam's own client / updater / shader-processing dialogs (real games have `steam_app_<id>` or their own app_id)
+    if a == "steam" || a == "steamwebhelper" {
+        return true;
+    }
+    if a == "org.prismlauncher.prismlauncher" && t.contains("prism launcher") {
+        return true;
+    }
+    false
+}
+
+pub fn close_launch_splash_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("launch-splash") {
+        let _ = win.destroy();
+    }
+}
+
+/// Opens a standalone floating frameless launch splash window (fixed-size so Wayland/niri floats it)
+/// and automatically closes it the instant the actual game window appears on the compositor.
+pub fn open_launch_splash_window(
+    app: &AppHandle,
+    game_id: &str,
+    game_title: &str,
+    target_id: Option<&str>,
+    subtitle: Option<&str>,
+) -> Result<(), String> {
+    let gen = LAUNCH_SPLASH_GEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+    let baseline: std::collections::HashSet<u64> = query_niri_windows()
+        .map(|list| list.into_iter().map(|(id, _, _)| id).collect())
+        .unwrap_or_default();
+    let has_niri = !baseline.is_empty()
+        || Command::new("which")
+            .arg("niri")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+
+    // Replace any previous launch splash synchronously
+    close_launch_splash_window(app);
+
+    let mut url = format!(
+        "index.html?window=launch&gameId={}&title={}",
+        url_encode(game_id),
+        url_encode(game_title)
+    );
+    if let Some(tid) = target_id.filter(|s| !s.trim().is_empty()) {
+        url.push_str(&format!("&targetId={}", url_encode(tid)));
+    }
+    if let Some(sub) = subtitle.filter(|s| !s.trim().is_empty()) {
+        url.push_str(&format!("&subtitle={}", url_encode(sub)));
+    }
+
+    WebviewWindowBuilder::new(app, "launch-splash", WebviewUrl::App(url.into()))
+        .title(format!("Launching — {game_title}"))
+        .inner_size(480.0, 264.0)
+        .min_inner_size(480.0, 264.0)
+        .max_inner_size(480.0, 264.0)
+        .decorations(false)
+        .transparent(true)
+        .resizable(false)
+        .always_on_top(true)
+        .center()
+        .build()
+        .map_err(|e| format!("Не удалось открыть окно запуска: {e}"))?;
+
+    let app_w = app.clone();
+    std::thread::spawn(move || {
+        if !has_niri {
+            std::thread::sleep(std::time::Duration::from_millis(3200));
+            if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                close_launch_splash_window(&app_w);
+            }
+            return;
+        }
+
+        // Wait up to 90 seconds polling niri every 250ms for the real game window to appear
+        let start = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(450));
+        while start.elapsed() < std::time::Duration::from_secs(90) {
+            if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) != gen {
+                break;
+            }
+            if app_w.get_webview_window("launch-splash").is_none() {
+                break;
+            }
+            if let Some(windows) = query_niri_windows() {
+                let game_window_appeared = windows.iter().any(|(id, app_id, title)| {
+                    !baseline.contains(id) && !is_ignored_splash_trigger(app_id, title)
+                });
+                if game_window_appeared {
+                    // Brief grace so the first frame of the game window is mapped smoothly
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    if LAUNCH_SPLASH_GEN.load(std::sync::atomic::Ordering::SeqCst) == gen {
+                        close_launch_splash_window(&app_w);
+                    }
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+    });
+
+    Ok(())
+}
+
 fn url_encode(s: &str) -> String {
     let mut out = String::new();
     for b in s.as_bytes() {
@@ -193,6 +335,13 @@ pub fn launch_game_target(
     if debug_mode {
         let _ = open_log_window(&app, &game_id, &game_title);
     }
+
+    let sub = if debug_mode {
+        Some("Debug (PROTON_LOG=1)")
+    } else {
+        None
+    };
+    let _ = open_launch_splash_window(&app, &game_id, &game_title, Some(&target_id), sub);
 
     tracker.push_log(
         &app,
@@ -546,7 +695,10 @@ pub fn launch_game_target(
                 }
 
                 if quick_crash {
+                    close_launch_splash_window(&app_c);
                     let _ = open_log_window(&app_c, &game_id, &game_title);
+                } else {
+                    close_launch_splash_window(&app_c);
                 }
 
                 let _ = app_c.emit(

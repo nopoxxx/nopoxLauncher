@@ -136,6 +136,33 @@ pub fn open_log_window(
 }
 
 #[tauri::command]
+pub fn open_launch_splash(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: String,
+    target_id: Option<String>,
+    subtitle: Option<String>,
+) -> Result<(), String> {
+    let title = state
+        .db
+        .get_game(&game_id)?
+        .map(|g| g.title)
+        .unwrap_or_else(|| game_id.clone());
+    runners::open_launch_splash_window(
+        &app,
+        &game_id,
+        &title,
+        target_id.as_deref(),
+        subtitle.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn close_launch_splash(app: AppHandle) {
+    runners::close_launch_splash_window(&app);
+}
+
+#[tauri::command]
 pub fn get_game_logs(state: State<'_, AppState>, game_id: String) -> Vec<GameLogLine> {
     state.tracker.get_logs(&game_id)
 }
