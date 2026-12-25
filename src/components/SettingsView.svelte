@@ -6,6 +6,7 @@
     ExternalLink,
     FolderOpen,
     GitBranch,
+    Globe,
     HardDrive,
     MessageSquare,
     Palette,
@@ -16,6 +17,7 @@
     Trophy,
     Volume2,
     Wand2,
+    Zap,
   } from "lucide-svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
@@ -28,6 +30,7 @@
     AppSettings,
     BulkArtProgress,
     DiskLibraryInfo,
+    DownloadSource,
     GitSyncStatus,
     InirPalette,
   } from "../lib/types";
@@ -89,6 +92,10 @@
   });
   let savedFlash = $state(false);
   let disksInfo = $state<DiskLibraryInfo[]>([]);
+  let downloadSources = $state<DownloadSource[]>([]);
+  let newSourceUrl = $state("");
+  let busySources = $state(false);
+  let sourceMessage = $state<string | null>(null);
   let gitStatus = $state<GitSyncStatus | null>(null);
   let gitBusy = $state(false);
   let gitMessage = $state<string | null>(null);
@@ -98,13 +105,59 @@
   });
 
   onMount(async () => {
-    const [d, g] = await Promise.all([
+    const [d, g, src] = await Promise.all([
       api.listLibraryDisks().catch(() => []),
       api.getGitSyncStatus().catch(() => null),
+      api.listDownloadSources().catch(() => []),
     ]);
     disksInfo = d;
     gitStatus = g;
+    downloadSources = src;
   });
+
+  async function handleAddSource() {
+    const url = newSourceUrl.trim();
+    if (!url) return;
+    busySources = true;
+    sourceMessage = null;
+    try {
+      const src = await api.addDownloadSource(url);
+      newSourceUrl = "";
+      downloadSources = await api.listDownloadSources();
+      uiAudio.playSuccess();
+      sourceMessage =
+        draft.language === "ru"
+          ? `${src.name}: проиндексировано ${src.itemCount} записей (SQLite FTS5)`
+          : `${src.name}: indexed ${src.itemCount} entries (SQLite FTS5)`;
+    } catch (e) {
+      sourceMessage = String(e);
+    } finally {
+      busySources = false;
+    }
+  }
+
+  async function handleRefreshSources() {
+    busySources = true;
+    sourceMessage = null;
+    try {
+      downloadSources = await api.refreshDownloadSources();
+      uiAudio.playSuccess();
+      sourceMessage =
+        draft.language === "ru"
+          ? "Индекс всех источников обновлён!"
+          : "All sources re-indexed!";
+    } catch (e) {
+      sourceMessage = String(e);
+    } finally {
+      busySources = false;
+    }
+  }
+
+  async function handleDeleteSource(sourceId: string) {
+    await api.deleteDownloadSource(sourceId);
+    downloadSources = await api.listDownloadSources();
+    uiAudio.playClick();
+  }
 
   async function addDiskDir() {
     const p = await api.pickDirectory("Choose Game Library Folder / Disk");
@@ -703,6 +756,98 @@
           </div>
         {/each}
       </div>
+    </section>
+
+    <!-- Download JSON Sources (SQLite FTS5) -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-bold flex items-center gap-2">
+            <Globe class="w-4 h-4 text-[var(--accent)]" />
+            <span>
+              {draft.language === "ru"
+                ? "Источники загрузок (JSON-каталоги)"
+                : "Download Sources (JSON Feeds)"}
+            </span>
+            <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-400/15 text-emerald-300 flex items-center gap-1">
+              <Zap class="w-2.5 h-2.5" />
+              SQLite FTS5
+            </span>
+          </h2>
+          <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+            {draft.language === "ru"
+              ? "Встроенных списков нет — добавляй URL совместимых JSON-каталогов. Они локально индексируются в FTS5 для мгновенного поиска на вкладке «Загрузки»."
+              : "No built-in lists — add compatible external JSON feed URLs. They are indexed locally in FTS5 for instant search in Downloads."}
+          </p>
+        </div>
+
+        {#if downloadSources.length > 0}
+          <button
+            type="button"
+            disabled={busySources}
+            class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+            onclick={handleRefreshSources}
+          >
+            <RefreshCw class="w-3.5 h-3.5 {busySources ? 'animate-spin' : ''}" />
+            <span>{draft.language === "ru" ? "Обновить индекс" : "Re-index All"}</span>
+          </button>
+        {/if}
+      </div>
+
+      <form
+        class="flex gap-2"
+        onsubmit={(e) => {
+          e.preventDefault();
+          handleAddSource();
+        }}
+      >
+        <input
+          type="url"
+          bind:value={newSourceUrl}
+          placeholder="https://example.com/source.json"
+          class="flex-1 px-3.5 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+        />
+        <button
+          type="submit"
+          disabled={busySources || !newSourceUrl.trim()}
+          class="btn-primary px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+        >
+          <Plus class="w-3.5 h-3.5" />
+          <span>{draft.language === "ru" ? "Добавить источник" : "Add Source"}</span>
+        </button>
+      </form>
+
+      {#if downloadSources.length > 0}
+        <div class="flex flex-col gap-2">
+          {#each downloadSources as src (src.id)}
+            <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-semibold flex items-center gap-2">
+                  <span class="truncate">{src.name}</span>
+                  <span class="text-[10px] px-2 py-0.5 rounded-md bg-white/10 text-[var(--text-secondary)]">
+                    {src.itemCount}
+                  </span>
+                </div>
+                <div class="text-[10px] font-mono text-[var(--text-secondary)] truncate mt-0.5">
+                  {src.url}
+                </div>
+              </div>
+              <button
+                type="button"
+                class="p-2 rounded-xl hover:bg-red-500/20 text-red-400 cursor-pointer shrink-0"
+                title={draft.language === "ru" ? "Удалить источник" : "Remove source"}
+                onclick={() => handleDeleteSource(src.id)}
+              >
+                <Trash2 class="w-3.5 h-3.5" />
+              </button>
+            </div>
+          {/each}
+        </div>
+      {/if}
+
+      {#if sourceMessage}
+        <div class="text-[11px] text-[var(--accent)]">{sourceMessage}</div>
+      {/if}
     </section>
 
     <!-- Git Sync (Private Repo) -->

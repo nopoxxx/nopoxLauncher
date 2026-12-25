@@ -1064,9 +1064,90 @@ pub fn open_external(target: String) -> Result<(), String> {
     if trimmed.is_empty() {
         return Ok(());
     }
+
+    let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            home.join(rest).to_string_lossy().to_string()
+        } else {
+            trimmed.to_string()
+        }
+    } else {
+        trimmed.to_string()
+    };
+
+    let is_url = expanded.starts_with("http://")
+        || expanded.starts_with("https://")
+        || expanded.starts_with("steam://")
+        || expanded.starts_with("magnet:");
+
+    if !is_url {
+        let path = std::path::Path::new(&expanded);
+        let dir_to_open = if path.is_dir() {
+            Some(path.to_path_buf())
+        } else if path.is_file() {
+            path.parent().map(|p| p.to_path_buf())
+        } else {
+            None
+        };
+
+        if let Some(dir) = dir_to_open {
+            // Check whether xdg-mime default for inode/directory was hijacked by an IDE/editor (e.g. codium.desktop)
+            let default_mime = std::process::Command::new("xdg-mime")
+                .args(["query", "default", "inode/directory"])
+                .output()
+                .ok()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
+                .unwrap_or_default();
+
+            let editor_hijack = default_mime.is_empty()
+                || ["code", "codium", "cursor", "zed", "kate", "vim", "nvim", "sublime"]
+                    .iter()
+                    .any(|ed| default_mime.contains(ed));
+
+            if editor_hijack {
+                let file_managers = [
+                    "nautilus",
+                    "dolphin",
+                    "thunar",
+                    "nemo",
+                    "pcmanfm-qt",
+                    "pcmanfm",
+                    "cosmic-files",
+                    "caja",
+                ];
+                for fm in file_managers {
+                    let exists = std::process::Command::new("which")
+                        .arg(fm)
+                        .output()
+                        .map(|o| o.status.success())
+                        .unwrap_or(false);
+                    if exists {
+                        std::process::Command::new(fm)
+                            .arg(&dir)
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .map_err(|e| format!("Не удалось открыть папку через {fm}: {e}"))?;
+                        return Ok(());
+                    }
+                }
+            }
+
+            std::process::Command::new("xdg-open")
+                .arg(&dir)
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Не удалось открыть папку '{}': {e}", dir.display()))?;
+            return Ok(());
+        }
+    }
+
     std::process::Command::new("xdg-open")
-        .arg(trimmed)
+        .arg(&expanded)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
         .spawn()
-        .map_err(|e| format!("Не удалось открыть '{trimmed}' через xdg-open: {e}"))?;
+        .map_err(|e| format!("Не удалось открыть '{expanded}' через xdg-open: {e}"))?;
     Ok(())
 }

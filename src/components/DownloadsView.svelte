@@ -15,6 +15,7 @@
     PlusCircle,
     RefreshCw,
     Search,
+    Settings,
     Trash2,
     Wand2,
     Zap,
@@ -41,12 +42,14 @@
     lang,
     onNotify,
     onRefresh,
+    onOpenSettings,
     onOpenAddWithPrefill,
   }: {
     settings: AppSettings;
     lang: Lang;
     onNotify: (msg: string) => void;
     onRefresh: () => Promise<void>;
+    onOpenSettings: () => void;
     onOpenAddWithPrefill: (title: string, exePath: string) => void;
   } = $props();
 
@@ -64,16 +67,14 @@
   let maxDownKbps = $state(0);
   let maxUpKbps = $state(0);
 
-  // User JSON download sources (SQLite FTS5-backed)
+  // User JSON download sources (managed in Settings, searched here via SQLite FTS5)
   let sources = $state<DownloadSource[]>([]);
-  let newSourceUrl = $state("");
   let sourceQuery = $state("");
   let sourceSort = $state("relevance");
   let activeSourceFilter = $state<string | null>(null);
   let sourceResults = $state<HydraDownloadEntry[]>([]);
   let totalSourceMatches = $state(0);
   let searchElapsedMs = $state(0);
-  let busySources = $state(false);
   let extractingGid = $state<string | null>(null);
 
   // Torrent File Tree Picker modal state
@@ -164,41 +165,6 @@
       onNotify(lang === "ru" ? "Лимиты скорости обновлены" : "Speed limits updated");
     } catch (e) {
       onNotify(String(e));
-    }
-  }
-
-  async function handleAddSource() {
-    const url = newSourceUrl.trim();
-    if (!url) return;
-    busySources = true;
-    try {
-      const src = await api.addDownloadSource(url);
-      newSourceUrl = "";
-      sources = await api.listDownloadSources();
-      await runSourceSearch();
-      uiAudio.playSuccess();
-      onNotify(
-        lang === "ru"
-          ? `${src.name}: проиндексировано ${src.itemCount} записей (FTS5)`
-          : `${src.name}: indexed ${src.itemCount} entries (FTS5)`
-      );
-    } catch (e) {
-      onNotify(String(e));
-    } finally {
-      busySources = false;
-    }
-  }
-
-  async function handleRefreshSources() {
-    busySources = true;
-    try {
-      sources = await api.refreshDownloadSources();
-      await runSourceSearch();
-      uiAudio.playSuccess();
-    } catch (e) {
-      onNotify(String(e));
-    } finally {
-      busySources = false;
     }
   }
 
@@ -546,7 +512,12 @@
                       type="button"
                       class="glass-pill p-2 rounded-xl cursor-pointer"
                       title={dl.dir}
-                      onclick={() => api.openLocalPath(dl.dir)}
+                      onclick={() => {
+                        uiAudio.playClick();
+                        api
+                          .openLocalPath(dl.dir || selectedDestDir || settings.defaultDownloadDir)
+                          .catch((e) => onNotify(String(e)));
+                      }}
                     >
                       <FolderOpen class="w-3.5 h-3.5" />
                     </button>
@@ -583,65 +554,42 @@
         {/if}
       </section>
 
-      <!-- User-Added Custom JSON Sources (SQLite FTS5 Indexed) -->
+      <!-- Catalog Search (sources are managed in Settings) -->
       <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h2 class="text-sm font-bold flex items-center gap-2">
-              <Globe class="w-4 h-4 text-[var(--accent)]" />
-              <span>
-                {lang === "ru"
-                  ? "Пользовательские JSON-каталоги загрузок"
-                  : "Custom JSON Download Sources"}
-              </span>
+          <h2 class="text-sm font-bold flex items-center gap-2">
+            <Globe class="w-4 h-4 text-[var(--accent)]" />
+            <span>
+              {lang === "ru" ? "Поиск по подключённым каталогам" : "Search Connected Catalogs"}
+            </span>
+            {#if sources.length > 0}
               <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-400/15 text-emerald-300 flex items-center gap-1">
                 <Zap class="w-2.5 h-2.5" />
                 SQLite FTS5
               </span>
-            </h2>
-            <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
-              {lang === "ru"
-                ? "Встроенных списков нет — подключённые JSON-каталоги локально индексируются в SQLite FTS5 для мгновенного поиска."
-                : "No built-in lists — connected JSON feeds are indexed locally in SQLite FTS5 for instant search."}
-            </p>
-          </div>
-          {#if sources.length > 0}
-            <button
-              type="button"
-              disabled={busySources}
-              class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
-              onclick={handleRefreshSources}
-            >
-              <RefreshCw class="w-3.5 h-3.5 {busySources ? 'animate-spin' : ''}" />
-              <span>{lang === "ru" ? "Обновить индекс" : "Re-index All"}</span>
-            </button>
-          {/if}
+            {/if}
+          </h2>
+
+          <button
+            type="button"
+            class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+            onclick={onOpenSettings}
+          >
+            <Settings class="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>{lang === "ru" ? "Источники в Настройках" : "Manage Sources"}</span>
+          </button>
         </div>
 
-        <form
-          class="flex gap-2 text-xs"
-          onsubmit={(e) => {
-            e.preventDefault();
-            handleAddSource();
-          }}
-        >
-          <input
-            type="url"
-            bind:value={newSourceUrl}
-            placeholder="https://example.com/source.json"
-            class="flex-1 px-3.5 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
-          />
-          <button
-            type="submit"
-            disabled={busySources || !newSourceUrl.trim()}
-            class="glass-pill px-4 py-2 rounded-xl font-medium cursor-pointer disabled:opacity-45"
-          >
-            + {lang === "ru" ? "Добавить источник" : "Add Source"}
-          </button>
-        </form>
-
-        {#if sources.length > 0}
-          <!-- Filter pills per source -->
+        {#if sources.length === 0}
+          <div class="text-xs text-[var(--text-secondary)] py-3 flex items-center justify-between gap-3">
+            <span>
+              {lang === "ru"
+                ? "Источники загрузок ещё не подключены — добавь JSON-каталоги в Настройках."
+                : "No download sources connected yet — add JSON feeds in Settings."}
+            </span>
+          </div>
+        {:else}
+          <!-- Filter pills per source (read-only selection) -->
           <div class="flex flex-wrap items-center gap-2">
             <button
               type="button"
@@ -659,37 +607,21 @@
             </button>
 
             {#each sources as src (src.id)}
-              <div
-                class="px-3 py-1.5 rounded-xl text-xs flex items-center gap-2 border transition-colors"
+              <button
+                type="button"
+                class="px-3 py-1.5 rounded-xl text-xs flex items-center gap-2 border transition-colors cursor-pointer"
                 style={activeSourceFilter === src.id
                   ? "background: rgba(var(--rgb-primary), 0.24); border-color: rgba(var(--rgb-primary), 0.5); color: var(--text-primary);"
-                  : "background: rgba(var(--rgb-surface-highest), 0.5); border-color: var(--border-subtle);"}
+                  : "background: rgba(var(--rgb-surface-highest), 0.5); border-color: var(--border-subtle); color: var(--text-secondary);"}
+                onclick={() => {
+                  uiAudio.playClick();
+                  activeSourceFilter = activeSourceFilter === src.id ? null : src.id;
+                  runSourceSearch();
+                }}
               >
-                <button
-                  type="button"
-                  class="font-semibold cursor-pointer"
-                  onclick={() => {
-                    uiAudio.playClick();
-                    activeSourceFilter = activeSourceFilter === src.id ? null : src.id;
-                    runSourceSearch();
-                  }}
-                >
-                  {src.name}
-                </button>
-                <span class="text-[10px] text-[var(--text-secondary)]">({src.itemCount})</span>
-                <button
-                  type="button"
-                  class="text-red-400 hover:text-red-300 cursor-pointer"
-                  onclick={async () => {
-                    await api.deleteDownloadSource(src.id);
-                    if (activeSourceFilter === src.id) activeSourceFilter = null;
-                    sources = await api.listDownloadSources();
-                    await runSourceSearch();
-                  }}
-                >
-                  <Trash2 class="w-3 h-3" />
-                </button>
-              </div>
+                <span class="font-semibold">{src.name}</span>
+                <span class="text-[10px] opacity-70">({src.itemCount})</span>
+              </button>
             {/each}
           </div>
 

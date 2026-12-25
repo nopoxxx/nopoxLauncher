@@ -508,6 +508,10 @@
               lang={settings.language}
               onNotify={showToast}
               onRefresh={refreshAll}
+              onOpenSettings={() => {
+                uiAudio.playClick();
+                activeSection = "settings";
+              }}
               onOpenAddWithPrefill={(title, exePath) => {
                 addPrefillTitle = title;
                 addPrefillExe = exePath;
