@@ -138,6 +138,7 @@ struct YoruApp {
     game_achievements: Vec<AchievementItem>,
     game_sessions: Vec<PlaySession>,
     game_news: Vec<SteamNewsItem>,
+    news_loaded_at: Option<Instant>,
 
     // Mathematical Cat Mascot State (continuous spring targets)
     mascot_enabled: bool,
@@ -295,6 +296,7 @@ impl YoruApp {
             game_achievements: Vec::new(),
             game_sessions: Vec::new(),
             game_news: Vec::new(),
+            news_loaded_at: None,
             mascot_enabled: true,
             mascot_bubbles: true,
             pet_t: 0.0,
@@ -580,6 +582,7 @@ impl YoruApp {
             .list_play_sessions(Some(&game.id))
             .unwrap_or_default();
         self.game_news.clear();
+        self.news_loaded_at = None;
         self.apply_ambient_for_game(Some(game));
         self.trigger_page_transition();
         art_cache::prefetch_detail_art(game.clone(), self.events.clone());
@@ -601,6 +604,7 @@ impl YoruApp {
                 let _ = view.update(cx, |app, cx| {
                     if app.selected_game_id.as_deref() == Some(gid_expected.as_str()) {
                         app.game_news = items;
+                        app.news_loaded_at = Some(Instant::now());
                         cx.notify();
                     }
                 });
@@ -2601,11 +2605,21 @@ impl YoruApp {
                         }),
                 );
             } else {
-                for item in self.game_news.iter().take(6) {
+                let news_elapsed = self
+                    .news_loaded_at
+                    .map(|t0| t0.elapsed().as_secs_f32())
+                    .unwrap_or(10.0);
+                for (idx, item) in self.game_news.iter().take(6).enumerate() {
+                    let delay = idx as f32 * 0.065;
+                    let prog = ((news_elapsed - delay) / 0.42).clamp(0.0, 1.0);
+                    let ease = 1.0 - (1.0 - prog).powi(3);
+                    let offset_y = (1.0 - ease) * 14.0;
                     let url = item.url.clone();
                     news_box = news_box.child(
                         div()
                             .id(SharedString::from(format!("news-{}", item.gid)))
+                            .mt(px(offset_y))
+                            .opacity(ease)
                             .p_3p5()
                             .rounded_xl()
                             .cursor_pointer()
@@ -4175,6 +4189,7 @@ impl Render for YoruApp {
 
         let amb_op_a = self.ambient_op_a;
         let amb_op_b = self.ambient_op_b;
+        let base_op = (1.0 - (amb_op_a + amb_op_b).clamp(0.0, 1.0)).clamp(0.0, 1.0);
         let amb_base = self.ambient_base_img.clone();
         let amb_a = self.ambient_img_a.clone();
         let amb_b = self.ambient_img_b.clone();
@@ -4196,14 +4211,17 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Silky-smooth hardware-filtered & IGN-dithered radial ambient bubbles (1:1 with app.css)
-            .child(
-                div().absolute().inset_0().child(
-                    img(amb_base)
-                        .size_full()
-                        .object_fit(gpui::ObjectFit::Fill),
-                ),
-            )
+            // Silky-smooth 640x360 radial ambient bubbles:
+            // Default top-left/bottom-right iNiR glow fades out as game ambient fades in (taking over top-left too!)
+            .when(base_op > 0.004, |el| {
+                el.child(
+                    div().absolute().inset_0().opacity(base_op).child(
+                        img(amb_base)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    ),
+                )
+            })
             .when_some(amb_a.filter(|_| amb_op_a > 0.004), |el, tex| {
                 el.child(
                     div().absolute().inset_0().opacity(amb_op_a).child(
@@ -4373,8 +4391,8 @@ impl Render for YoruApp {
 fn bake_radial_bubbles_image(
     bubbles: &[(f32, f32, f32, f32, f32, f32, f32, f32)],
 ) -> Arc<gpui::RenderImage> {
-    const W: u32 = 256;
-    const H: u32 = 144;
+    const W: u32 = 640;
+    const H: u32 = 360;
     let mut buf = image::RgbaImage::new(W, H);
     for py in 0..H {
         let v = (py as f32 + 0.5) / H as f32;
@@ -4393,12 +4411,12 @@ fn bake_radial_bubbles_image(
                     continue;
                 }
                 let t = 1.0 - d2.sqrt();
-                // Smooth organic radial falloff (matches CSS radial-gradient with softer edge)
-                let a = peak_a * t * t * (3.0 - 2.0 * t);
-                if a <= 0.0001 {
+                // Ultra-smooth quintic smootherstep radial falloff (C2 continuous, zero creases)
+                let s = t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+                let a = peak_a * s;
+                if a <= 0.00005 {
                     continue;
                 }
-                // Premultiplied source-over accumulation
                 let inv = 1.0 - a;
                 out_r = r * a + out_r * inv;
                 out_g = g * a + out_g * inv;
@@ -4406,24 +4424,23 @@ fn bake_radial_bubbles_image(
                 out_a = a + out_a * inv;
             }
 
-            // Interleaved Gradient Noise (IGN) dithering to eliminate 8-bit dark banding
-            let ign = (52.9829189_f32
-                * ((px_i as f32 * 0.06711056_f32 + py as f32 * 0.00583715_f32).fract()))
-            .fract()
-                - 0.5;
-            let dither = ign / 255.0;
-
-            let (sr, sg, sb) = if out_a > 0.0001 {
+            let (sr, sg, sb) = if out_a > 0.00005 {
                 (out_r / out_a, out_g / out_a, out_b / out_a)
             } else {
                 (0.0, 0.0, 0.0)
             };
 
-            let r8 = ((sr + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let g8 = ((sg + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let b8 = ((sb + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
-            let a8 = ((out_a + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
-            // gpui RenderImage uses straight BGRA byte order!
+            // Pure constant RGB (zero chromatic speckle) + tiny 0.35-LSB alpha micro-dither
+            let ign = (52.9829189_f32
+                * ((px_i as f32 * 0.06711056_f32 + py as f32 * 0.00583715_f32).fract()))
+            .fract()
+                - 0.5;
+            let a_dither = (ign * 0.35) / 255.0;
+
+            let r8 = (sr.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g8 = (sg.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b8 = (sb.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let a8 = ((out_a + a_dither).clamp(0.0, 1.0) * 255.0).round() as u8;
             buf.put_pixel(px_i, py, image::Rgba([b8, g8, r8, a8]));
         }
     }
@@ -4441,6 +4458,7 @@ fn bake_base_theme_ambient(t: &YoruTheme) -> Arc<gpui::RenderImage> {
 
 fn bake_dynamic_ambient(r: f32, g: f32, b: f32) -> Arc<gpui::RenderImage> {
     bake_radial_bubbles_image(&[
+        (0.10, 0.00, 0.66, 0.50, r, g, b, 0.16),
         (0.58, 0.16, 0.59, 0.50, r, g, b, 0.27),
         (0.15, 0.88, 0.44, 0.41, r, g, b, 0.15),
     ])
