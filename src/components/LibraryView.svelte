@@ -206,14 +206,97 @@
     setDynamicAmbientColor(null);
   });
 
-  const cardWidthStyle = $derived.by(() => {
-    if (libraryState.cardSize === "S") {
-      return "grid-template-columns: repeat(auto-fill, minmax(145px, 165px));";
+  // Windowed Row Virtualization for large libraries (70–1000+ games)
+  let scrollerEl: HTMLDivElement | undefined = $state();
+  let gridSectionEl: HTMLElement | undefined = $state();
+  let gridWidth = $state(1200);
+  let viewportHeight = $state(900);
+  let vScrollTop = $state(0);
+  let vTargetTop = $state(0);
+
+  $effect(() => {
+    const sc = scrollerEl;
+    const gs = gridSectionEl;
+    if (!sc) return;
+
+    const updateDims = () => {
+      viewportHeight = sc.clientHeight || 900;
+      gridWidth = gs?.clientWidth || Math.max(320, sc.clientWidth - 64);
+    };
+    updateDims();
+
+    const ro = new ResizeObserver(updateDims);
+    ro.observe(sc);
+    if (gs) ro.observe(gs);
+
+    const onScroll = () => {
+      vScrollTop = sc.scrollTop;
+      vTargetTop = sc.scrollTop;
+    };
+    const onSmoothTarget = (e: Event) => {
+      const det = (e as CustomEvent<{ currentY: number; targetY: number }>).detail;
+      if (det) {
+        vScrollTop = det.currentY;
+        vTargetTop = det.targetY;
+      }
+    };
+    const onSmoothSettle = (e: Event) => {
+      const det = (e as CustomEvent<{ y: number }>).detail;
+      if (det) {
+        vScrollTop = det.y;
+        vTargetTop = det.y;
+      }
+    };
+
+    sc.addEventListener("scroll", onScroll, { passive: true });
+    sc.addEventListener("smoothscrolltarget", onSmoothTarget);
+    sc.addEventListener("smoothscrollsettle", onSmoothSettle);
+
+    return () => {
+      ro.disconnect();
+      sc.removeEventListener("scroll", onScroll);
+      sc.removeEventListener("smoothscrolltarget", onSmoothTarget);
+      sc.removeEventListener("smoothscrollsettle", onSmoothSettle);
+    };
+  });
+
+  const virtualGrid = $derived.by(() => {
+    const gap = 20;
+    const minW = libraryState.cardSize === "S" ? 150 : libraryState.cardSize === "L" ? 220 : 180;
+    const maxW = libraryState.cardSize === "S" ? 165 : libraryState.cardSize === "L" ? 245 : 200;
+    const w = Math.max(320, gridWidth);
+    const cols = Math.max(2, Math.floor((w + gap) / (minW + gap)));
+    const cardW = Math.min(maxW, Math.floor((w - gap * (cols - 1)) / cols));
+    const rowH = Math.round(cardW * 1.5) + gap;
+    const gridStyle = `grid-template-columns: repeat(${cols}, ${cardW}px);`;
+
+    if (filteredGames.length <= 36) {
+      return {
+        items: filteredGames,
+        baseIdx: 0,
+        topPad: 0,
+        bottomPad: 0,
+        gridStyle,
+      };
     }
-    if (libraryState.cardSize === "L") {
-      return "grid-template-columns: repeat(auto-fill, minmax(215px, 245px));";
-    }
-    return "grid-template-columns: repeat(auto-fill, minmax(175px, 200px));";
+
+    const offsetTop = gridSectionEl?.offsetTop ?? 0;
+    const minY = Math.max(0, Math.min(vScrollTop, vTargetTop) - offsetTop);
+    const maxY = Math.max(0, Math.max(vScrollTop, vTargetTop) + viewportHeight - offsetTop);
+    const totalRows = Math.ceil(filteredGames.length / cols);
+    const startRow = Math.max(0, Math.floor(minY / rowH) - 3);
+    const endRow = Math.min(totalRows - 1, Math.ceil(maxY / rowH) + 3);
+
+    const startIdx = startRow * cols;
+    const endIdx = Math.min(filteredGames.length, (endRow + 1) * cols);
+
+    return {
+      items: filteredGames.slice(startIdx, endIdx),
+      baseIdx: startIdx,
+      topPad: startRow * rowH,
+      bottomPad: Math.max(0, (totalRows - 1 - endRow) * rowH),
+      gridStyle,
+    };
   });
 
   const sortOptions = $derived([
@@ -861,7 +944,11 @@
   </div>
 
   <!-- Main scrollable content -->
-  <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8">
+  <div
+    bind:this={scrollerEl}
+    {@attach smoothScroll}
+    class="scroll-gpu flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8"
+  >
     {#if games.length === 0}
       <div class="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-20 gap-4">
         <div
@@ -950,8 +1037,8 @@
         </section>
       {/if}
 
-      <!-- Ultrawide-safe Responsive Poster Grid -->
-      <section class="flex flex-col gap-4">
+      <!-- Ultrawide-safe Virtualized Poster Grid -->
+      <section bind:this={gridSectionEl} class="flex flex-col gap-4">
         <div class="flex items-center justify-between">
           <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
             {#if activeCollection}
@@ -970,13 +1057,13 @@
 
         <div
           class="grid gap-5 {gravityActive ? 'opacity-0 pointer-events-none' : ''}"
-          style={cardWidthStyle}
+          style="{virtualGrid.gridStyle} padding-top: {virtualGrid.topPad}px; padding-bottom: {virtualGrid.bottomPad}px;"
         >
-          {#each filteredGames as game, idx (game.id)}
+          {#each virtualGrid.items as game, idx (game.id)}
             <PosterCard
               {game}
               {lang}
-              staggerIndex={idx}
+              staggerIndex={virtualGrid.baseIdx + idx}
               isRunning={runningGameIds.has(game.id)}
               onOpen={onOpenGame}
               onQuickPlay={onQuickPlay}

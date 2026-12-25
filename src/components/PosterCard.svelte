@@ -118,10 +118,10 @@
   role="button"
   tabindex="0"
   data-poster-game-id={game.id}
-  class="{staggerIndex < 14 ? 'card-stagger' : ''} group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/35 {isPlatinum
+  class="{staggerIndex < 12 ? 'card-stagger' : ''} group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/35 {isPlatinum
     ? 'holo-card'
     : 'poster-card'} {compact ? 'w-40 shrink-0' : 'w-full'}"
-  style="aspect-ratio: 2 / 3;{staggerIndex < 14 ? ` --card-idx: ${staggerIndex};` : ''}{isPlatinum
+  style="aspect-ratio: 2 / 3;{staggerIndex < 12 ? ` --card-idx: ${staggerIndex};` : ''}{isPlatinum
     ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '90ms' : '520ms'} cubic-bezier(0.14, 0.88, 0.22, 1);`
     : ''}"
   onmouseenter={() => {
@@ -158,12 +158,13 @@
       alt={game.title}
       loading="lazy"
       decoding="async"
+      fetchpriority={staggerIndex < 14 ? "high" : "low"}
       onerror={() => {
         if (coverIdx < coverCandidates.length) {
           coverIdx++;
         }
       }}
-      class="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-106 {!isInstalled ? 'opacity-65' : ''}"
+      class="w-full h-full object-cover {!isInstalled ? 'opacity-65' : ''}"
     />
   {:else}
     <div

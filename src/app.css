@@ -317,20 +317,18 @@ body,
 
 .poster-card {
   contain: layout style paint;
-  transition: transform calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
-    box-shadow calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
-    border-color calc(380ms * var(--motion-scale, 1)) ease;
+  transition: transform calc(420ms * var(--motion-scale, 1)) var(--ease-silky),
+    border-color calc(320ms * var(--motion-scale, 1)) ease;
 }
 
 .poster-card:hover {
-  transform: translateY(-7px) scale(1.022);
-  box-shadow: 0 24px 46px -14px rgba(0, 0, 0, 0.74),
-    0 0 0 1.5px rgba(var(--rgb-primary), 0.58);
+  transform: translate3d(0, -6px, 0) scale(1.02);
+  border-color: rgba(var(--rgb-primary), 0.6);
 }
 
 .poster-card:active {
-  transform: translateY(-2px) scale(0.97);
-  transition-duration: 180ms;
+  transform: translate3d(0, -2px, 0) scale(0.97);
+  transition-duration: 160ms;
 }
 
 /* 3D Holographic Foil Card for 100% Platinum Games */
