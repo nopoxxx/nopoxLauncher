@@ -110,6 +110,8 @@ struct YoruApp {
     // 240Hz Dynamic Ambient Background (hardware bilinear dithered radial textures, 1:1 with app.css)
     ambient_cache: HashMap<String, (f32, f32, f32)>,
     ambient_base_img: Arc<gpui::RenderImage>,
+    glass_edge_img: Arc<gpui::RenderImage>,
+    matte_edge_img: Arc<gpui::RenderImage>,
     ambient_img_a: Option<Arc<gpui::RenderImage>>,
     ambient_img_b: Option<Arc<gpui::RenderImage>>,
     ambient_op_a: f32,
@@ -177,6 +179,8 @@ impl YoruApp {
             &settings.surface_style,
         );
         let ambient_base_img = bake_base_theme_ambient(&theme);
+        let glass_edge_img = bake_glass_edge_vignette(&theme, false);
+        let matte_edge_img = bake_glass_edge_vignette(&theme, true);
         let prism_instances = prism::list_prism_instances(&settings);
         let games = db.list_games().unwrap_or_default();
         let collections = db.list_collections().unwrap_or_default();
@@ -210,6 +214,8 @@ impl YoruApp {
                                 &app.settings.surface_style,
                             );
                             app.ambient_base_img = bake_base_theme_ambient(&app.theme);
+                            app.glass_edge_img = bake_glass_edge_vignette(&app.theme, false);
+                            app.matte_edge_img = bake_glass_edge_vignette(&app.theme, true);
                         }
                         YoruEvent::ArtReady => {}
                         YoruEvent::GameStateChanged { game_id, state } => {
@@ -281,6 +287,8 @@ impl YoruApp {
             card_hover_t: HashMap::new(),
             ambient_cache: HashMap::new(),
             ambient_base_img,
+            glass_edge_img,
+            matte_edge_img,
             ambient_img_a: None,
             ambient_img_b: None,
             ambient_op_a: 0.0,
@@ -1757,9 +1765,18 @@ impl YoruApp {
 
         let _ = cover_file; // Hero intentionally shows only logo + year/genres like v0.2.5
 
+        // Scroll-driven logo fade & subtle upward parallax (smoothly hides as you scroll down)
+        let scroll_y = self.scroll_current_y.max(0.0);
+        let logo_raw = (1.0 - scroll_y / 145.0).clamp(0.0, 1.0);
+        let logo_op = logo_raw * logo_raw * (3.0 - 2.0 * logo_raw);
+        let logo_shift_y = -(scroll_y * 0.16).min(24.0);
+
         let title_or_logo = if let Some(lp) = logo_file {
-            let (lw, lh) = compute_logo_box(&lp, 116.0, 560.0);
+            let (lw, lh) = compute_logo_box(&lp, 134.0, 620.0);
             div()
+                .relative()
+                .top(px(logo_shift_y))
+                .opacity(logo_op)
                 .w(px(lw))
                 .h(px(lh))
                 .flex()
@@ -1768,8 +1785,11 @@ impl YoruApp {
                 .child(img(lp).w(px(lw)).h(px(lh)).object_fit(gpui::ObjectFit::Contain))
         } else if is_mc {
             div()
-                .h(px(100.0))
-                .w(px(390.0))
+                .relative()
+                .top(px(logo_shift_y))
+                .opacity(logo_op)
+                .h(px(114.0))
+                .w(px(440.0))
                 .flex()
                 .items_end()
                 .justify_start()
@@ -1781,7 +1801,10 @@ impl YoruApp {
                 )
         } else {
             div()
-                .text_3xl()
+                .relative()
+                .top(px(logo_shift_y))
+                .opacity(logo_op)
+                .text_size(px(36.0))
                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                 .text_color(t.text_primary)
                 .child(game.title.clone())
@@ -1810,46 +1833,15 @@ impl YoruApp {
                     linear_color_stop(t.surface_dim, 1.0),
                 )),
             )
-            // Top bar inside hero: Back (left) + Settings / Pin / Art / Hide / Delete (right)
+            // Top-right action bar inside hero (Back button is pinned absolute to viewport)
             .child(
                 div()
                     .absolute()
                     .top_5()
-                    .left_8()
                     .right_8()
                     .flex()
                     .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("btn-back")
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .bg(glass_pill_bg)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(t.text_primary)
-                            .hover(|s| s.border_color(t.primary))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.selected_game_id = None;
-                                this.trigger_page_transition();
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/arrow-left.svg")
-                                    .size(px(15.0))
-                                    .text_color(t.text_primary),
-                            )
-                            .child("Назад"),
-                    )
+                    .gap_2()
                     .child(
                         div()
                             .flex()
@@ -3335,7 +3327,49 @@ impl YoruApp {
         }
 
         body = body.child(div().flex().gap_6().child(left_col).child(right_col));
-        page.child(div().w_full().flex_shrink_0().flex().justify_center().child(body))
+        let scroll_page = page.child(div().w_full().flex_shrink_0().flex().justify_center().child(body));
+        // Floating Back button pinned absolute to top-left so it follows scroll
+        div()
+            .relative()
+            .flex_1()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(scroll_page)
+            .child(
+                div()
+                    .id("btn-back")
+                    .absolute()
+                    .top_5()
+                    .left_8()
+                    .px_4()
+                    .py_2()
+                    .rounded_xl()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .bg(rgba(0x12141ee0))
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(t.text_primary)
+                    .hover(|s| s.border_color(t.primary))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.selected_game_id = None;
+                        this.trigger_page_transition();
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/arrow-left.svg")
+                            .size(px(15.0))
+                            .text_color(t.text_primary),
+                    )
+                    .child("Назад"),
+            )
     }
 
     fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4301,6 +4335,8 @@ impl Render for YoruApp {
         let amb_a = self.ambient_img_a.clone();
         let amb_b = self.ambient_img_b.clone();
         let surface_style = self.settings.surface_style.as_str();
+        let glass_edge = self.glass_edge_img.clone();
+        let matte_edge = self.matte_edge_img.clone();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -4319,20 +4355,21 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Procedural Glass / Matte Glass optical surface effects (zero bitmap textures)
+            // Procedural Glass / Matte Glass optical effects:
+            // Clearer center + denser refractive/frosted edges (superellipse Fresnel falloff)
             .when(surface_style == "glass", |el| {
                 el.child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        140.0,
-                        linear_color_stop(rgba(0xffffff1a), 0.0),
-                        linear_color_stop(rgba(0xffffff00), 0.38),
-                    )),
+                    div().absolute().inset_0().child(
+                        img(glass_edge)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    ),
                 )
                 .child(
                     div().absolute().inset_0().bg(linear_gradient(
-                        320.0,
-                        linear_color_stop(rgba(0xffffff0d), 0.0),
-                        linear_color_stop(rgba(0xffffff00), 0.30),
+                        138.0,
+                        linear_color_stop(rgba(0xffffff1a), 0.0),
+                        linear_color_stop(rgba(0xffffff00), 0.34),
                     )),
                 )
                 .child(
@@ -4342,42 +4379,33 @@ impl Render for YoruApp {
                         .left_0()
                         .right_0()
                         .h(px(1.0))
-                        .bg(rgba(0xffffff38)),
+                        .bg(rgba(0xffffff3d)),
                 )
             })
             .when(surface_style == "matte", |el| {
-                // Multi-layer satin frost diffusion + soft inner edge scattering (pure procedural)
-                el.child(div().absolute().inset_0().bg(rgba(0xe8ecfa10)))
-                    .child(
-                        div().absolute().inset_0().bg(linear_gradient(
-                            180.0,
-                            linear_color_stop(rgba(0xffffff12), 0.0),
-                            linear_color_stop(rgba(0x0b0d141c), 1.0),
-                        )),
-                    )
-                    .child(
-                        div().absolute().inset_0().bg(linear_gradient(
-                            135.0,
-                            linear_color_stop(rgba(0xf0f4ff0c), 0.0),
-                            linear_color_stop(rgba(0xffffff00), 0.55),
-                        )),
-                    )
-                    .child(
-                        div().absolute().inset_0().bg(linear_gradient(
-                            315.0,
-                            linear_color_stop(rgba(0x00000018), 0.0),
-                            linear_color_stop(rgba(0x00000000), 0.45),
-                        )),
-                    )
-                    .child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left_0()
-                            .right_0()
-                            .h(px(1.0))
-                            .bg(rgba(0xffffff1c)),
-                    )
+                el.child(
+                    div().absolute().inset_0().child(
+                        img(matte_edge)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    ),
+                )
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        180.0,
+                        linear_color_stop(rgba(0xf2f5ff14), 0.0),
+                        linear_color_stop(rgba(0x090b1214), 1.0),
+                    )),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .h(px(1.0))
+                        .bg(rgba(0xffffff24)),
+                )
             })
             // Silky-smooth 640x360 radial ambient bubbles:
             // Default top-left/bottom-right iNiR glow fades out as game ambient fades in (taking over top-left too!)
@@ -4577,6 +4605,75 @@ fn compute_logo_box(path: &std::path::Path, max_h: f32, max_w: f32) -> (f32, f32
         }
     }
     (360.0, max_h)
+}
+
+fn bake_glass_edge_vignette(t: &YoruTheme, is_matte: bool) -> Arc<gpui::RenderImage> {
+    const W: u32 = 640;
+    const H: u32 = 360;
+    let mut buf = image::RgbaImage::new(W, H);
+    let base: gpui::Rgba = t.surface_dim.into();
+    // Matte blends subtle cool milky frost into the dense edges; Glass keeps darker refractive edge + crisp Fresnel rim
+    let (er, eg, eb, peak_a, rim_a) = if is_matte {
+        (
+            (base.r * 0.78 + 0.16).min(1.0),
+            (base.g * 0.78 + 0.17).min(1.0),
+            (base.b * 0.78 + 0.21).min(1.0),
+            0.34_f32,
+            0.09_f32,
+        )
+    } else {
+        (
+            base.r * 0.85,
+            base.g * 0.85,
+            (base.b * 0.9 + 0.05).min(1.0),
+            0.26_f32,
+            0.14_f32,
+        )
+    };
+
+    for py in 0..H {
+        let v = (py as f32 + 0.5) / H as f32;
+        let ny = (2.0 * v - 1.0).abs();
+        for px_i in 0..W {
+            let u = (px_i as f32 + 0.5) / W as f32;
+            let nx = (2.0 * u - 1.0).abs();
+            // Superellipse distance: 0 at center, 1 at edges/corners
+            let e = (nx.powf(2.6) + ny.powf(2.6)).powf(1.0 / 2.6).clamp(0.0, 1.0);
+            let t_edge = ((e - 0.26) / 0.74).clamp(0.0, 1.0);
+            // Quintic smootherstep for silky-smooth edge thickening
+            let s = t_edge * t_edge * t_edge * (t_edge * (t_edge * 6.0 - 15.0) + 10.0);
+            let edge_a = peak_a * s;
+
+            // Subtle Fresnel bright glass refraction rim along the outermost 5% border
+            let rim_t = ((e - 0.93) / 0.07).clamp(0.0, 1.0);
+            let rim_s = rim_t * rim_t * rim_a;
+
+            let inv = 1.0 - rim_s;
+            let out_r = 1.0 * rim_s + er * edge_a * inv;
+            let out_g = 1.0 * rim_s + eg * edge_a * inv;
+            let out_b = 1.0 * rim_s + eb * edge_a * inv;
+            let out_a = rim_s + edge_a * inv;
+
+            let (sr, sg, sb) = if out_a > 0.00005 {
+                (out_r / out_a, out_g / out_a, out_b / out_a)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+
+            let ign = (52.9829189_f32
+                * ((px_i as f32 * 0.06711056_f32 + py as f32 * 0.00583715_f32).fract()))
+            .fract()
+                - 0.5;
+            let a_dither = (ign * 0.35) / 255.0;
+
+            let r8 = (sr.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g8 = (sg.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b8 = (sb.clamp(0.0, 1.0) * 255.0).round() as u8;
+            let a8 = ((out_a + a_dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            buf.put_pixel(px_i, py, image::Rgba([b8, g8, r8, a8]));
+        }
+    }
+    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)]))
 }
 
 fn bake_radial_bubbles_image(
