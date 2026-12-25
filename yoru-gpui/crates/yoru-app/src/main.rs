@@ -27,11 +27,13 @@ use yoru_core::discord_rpc::DiscordRpc;
 use yoru_core::disks;
 use yoru_core::downloads::DownloadManager;
 use yoru_core::events::{EventBus, YoruEvent};
+use yoru_core::git_sync;
 use yoru_core::importers::{external, prism, steam};
+use yoru_core::mangohud;
 use yoru_core::models::{
     AchievementItem, AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource,
-    ExternalLauncherGame, Game, HydraDownloadEntry, InirPalette, PlaySession, PrismInstance,
-    SaveBackupEntry, ShaderCacheEntry, SteamNewsItem,
+    ExternalLauncherGame, Game, GitSyncStatus, HydraDownloadEntry, InirPalette, MangoHudConfig,
+    PlaySession, PrismInstance, SaveBackupEntry, ShaderCacheEntry, SteamNewsItem, StorageBreakdown,
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{
@@ -154,6 +156,13 @@ struct YoruApp {
 
     audio_bands: Vec<f32>,
     status_toast: Option<(SharedString, Instant)>,
+
+    // Stage 3: Tools & Settings Parity
+    mangohud_cfg: MangoHudConfig,
+    storage_breakdown: Option<StorageBreakdown>,
+    git_status: GitSyncStatus,
+    settings_focus: Option<usize>,
+    new_source_url: String,
 }
 
 impl Focusable for YoruApp {
@@ -186,6 +195,8 @@ impl YoruApp {
             events.clone(),
         );
         let disks_info = disks::list_library_disks(&settings.library_disks);
+        let mangohud_cfg = mangohud::load_mangohud_config();
+        let git_status = git_sync::git_sync_status(&settings.git_sync_repo_url);
         let shader_caches = prefix_tools::list_shader_caches(&db, &settings).unwrap_or_default();
         let dl_sources = db.list_download_sources().unwrap_or_default();
         let downloads = Arc::new(DownloadManager::default());
@@ -319,6 +330,11 @@ impl YoruApp {
             pet_count: 0,
             audio_bands: vec![0.0; 24],
             status_toast: None,
+            mangohud_cfg,
+            storage_breakdown: None,
+            git_status,
+            settings_focus: None,
+            new_source_url: String::new(),
         }
     }
 
@@ -681,6 +697,44 @@ impl YoruApp {
                 cx.notify();
             }
             return;
+        }
+        if self.section == NavSection::Settings {
+            if let Some(sf) = self.settings_focus {
+                if key == "escape" {
+                    self.settings_focus = None;
+                    cx.notify();
+                    return;
+                }
+                let paste_str = if event.keystroke.modifiers.control && key.eq_ignore_ascii_case("v")
+                {
+                    cx.read_from_clipboard().and_then(|c| c.text())
+                } else {
+                    None
+                };
+                let target_str = match sf {
+                    0 => &mut self.settings.steam_api_key,
+                    1 => &mut self.settings.steam_id,
+                    2 => &mut self.settings.steamgriddb_api_key,
+                    3 => &mut self.settings.prism_data_dir,
+                    4 => &mut self.settings.default_download_dir,
+                    5 => &mut self.settings.default_install_dir,
+                    6 => &mut self.settings.git_sync_repo_url,
+                    _ => &mut self.new_source_url,
+                };
+                if let Some(p) = paste_str {
+                    target_str.push_str(p.trim());
+                    cx.notify();
+                } else if key == "backspace" {
+                    target_str.pop();
+                    cx.notify();
+                } else if let Some(ref ch) = event.keystroke.key_char {
+                    if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                        target_str.push_str(ch);
+                        cx.notify();
+                    }
+                }
+                return;
+            }
         }
         if self.section == NavSection::Downloads && self.dl_search_focused {
             if key == "backspace" {
@@ -4445,6 +4499,401 @@ impl YoruApp {
                 .child(slist),
         );
 
+        // 4. Proton Manager (installed GE-Proton, proton-cachyos-slr, Steam Protons)
+        {
+            let mut plist = div().flex().flex_wrap().gap_2();
+            for p in &self.installed_protons {
+                plist = plist.child(
+                    div()
+                        .px_3()
+                        .py_2()
+                        .rounded_xl()
+                        .bg(t.surface_high)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(p.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .px_1p5()
+                                .py(px(1.0))
+                                .rounded_md()
+                                .bg(t.primary_alpha(0.18))
+                                .text_xs()
+                                .text_color(t.primary)
+                                .child(p.source.clone()),
+                        ),
+                );
+            }
+            page = page.child(
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child(format!(
+                                        "Установленные версии Proton ({})",
+                                        self.installed_protons.len()
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("tools-refresh-protons")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.installed_protons = list_installed_protons();
+                                        this.toast(format!(
+                                            "Найдено версий Proton: {}",
+                                            this.installed_protons.len()
+                                        ));
+                                        cx.notify();
+                                    }))
+                                    .child("Обновить список"),
+                            ),
+                    )
+                    .child(plist),
+            );
+        }
+
+        // 5. Visual MangoHud Config Editor (~/.config/MangoHud/MangoHud.conf)
+        {
+            let m = &self.mangohud_cfg;
+            let toggles: [(&str, &str, bool); 11] = [
+                ("fps", "FPS", m.fps),
+                ("frametime", "Frametime", m.frametime),
+                ("frame_timing", "График", m.frame_timing),
+                ("cpu", "CPU %", m.cpu_stats),
+                ("cpu_temp", "CPU °C", m.cpu_temp),
+                ("gpu", "GPU %", m.gpu_stats),
+                ("gpu_temp", "GPU °C", m.gpu_temp),
+                ("vram", "VRAM", m.vram),
+                ("ram", "RAM", m.ram),
+                ("gamemode", "GameMode", m.gamemode),
+                ("horizontal", "Горизонтально", m.horizontal),
+            ];
+            let positions = ["top-left", "top-right", "bottom-left", "bottom-right"];
+            let fps_lims = [0_u32, 60, 120, 144, 165, 240];
+
+            page = page.child(
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Редактор MangoHud"),
+                            )
+                            .child(
+                                div()
+                                    .id("tools-save-mangohud")
+                                    .px_4()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        match mangohud::save_mangohud_config(&this.mangohud_cfg) {
+                                            Ok(_) => this.toast("MangoHud.conf сохранён!"),
+                                            Err(e) => this.toast(e),
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Сохранить MangoHud.conf"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(toggles.into_iter().map(|(id, lbl, on)| {
+                                div()
+                                    .id(SharedString::from(format!("mh-{id}")))
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if on {
+                                        t.primary_alpha(0.24)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if on { t.primary } else { t.border_subtle })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let c = &mut this.mangohud_cfg;
+                                        match id {
+                                            "fps" => c.fps = !c.fps,
+                                            "frametime" => c.frametime = !c.frametime,
+                                            "frame_timing" => c.frame_timing = !c.frame_timing,
+                                            "cpu" => c.cpu_stats = !c.cpu_stats,
+                                            "cpu_temp" => c.cpu_temp = !c.cpu_temp,
+                                            "gpu" => c.gpu_stats = !c.gpu_stats,
+                                            "gpu_temp" => c.gpu_temp = !c.gpu_temp,
+                                            "vram" => c.vram = !c.vram,
+                                            "ram" => c.ram = !c.ram,
+                                            "gamemode" => c.gamemode = !c.gamemode,
+                                            "horizontal" => c.horizontal = !c.horizontal,
+                                            _ => {}
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if on { format!("✓ {lbl}") } else { lbl.to_string() })
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_4()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(div().text_xs().text_color(t.text_secondary).child("Позиция:"))
+                                    .children(positions.into_iter().map(|pos| {
+                                        let active = m.position == pos;
+                                        div()
+                                            .id(SharedString::from(format!("mh-pos-{pos}")))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(if active {
+                                                t.primary_alpha(0.24)
+                                            } else {
+                                                t.surface_high
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                t.primary
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.mangohud_cfg.position = pos.to_string();
+                                                cx.notify();
+                                            }))
+                                            .child(pos)
+                                    })),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .child(div().text_xs().text_color(t.text_secondary).child("Лимит FPS:"))
+                                    .children(fps_lims.into_iter().map(|lim| {
+                                        let active = m.fps_limit == lim;
+                                        div()
+                                            .id(SharedString::from(format!("mh-fps-{lim}")))
+                                            .px_2p5()
+                                            .py_1()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(if active {
+                                                t.primary_alpha(0.24)
+                                            } else {
+                                                t.surface_high
+                                            })
+                                            .border_1()
+                                            .border_color(if active {
+                                                t.primary
+                                            } else {
+                                                t.border_subtle
+                                            })
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.mangohud_cfg.fps_limit = lim;
+                                                cx.notify();
+                                            }))
+                                            .child(if lim == 0 {
+                                                "∞".to_string()
+                                            } else {
+                                                lim.to_string()
+                                            })
+                                    })),
+                            ),
+                    ),
+            );
+        }
+
+        // 6. Storage Breakdown & Orphaned Wine Prefixes Cleaner
+        {
+            let mut st_box = div()
+                .p_5()
+                .rounded_2xl()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child("Анализатор хранилища и префиксов"),
+                        )
+                        .child(
+                            div()
+                                .id("tools-analyze-storage")
+                                .px_3p5()
+                                .py_1p5()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.primary_alpha(0.22))
+                                .border_1()
+                                .border_color(t.primary_alpha(0.5))
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let db = this.db.clone();
+                                    let bg = cx.background_executor().clone();
+                                    this.toast("Анализируем диски и префиксы...");
+                                    cx.notify();
+                                    cx.spawn(async move |view, cx| {
+                                        let res = bg
+                                            .spawn(async move { disks::analyze_storage(&db).ok() })
+                                            .await;
+                                        let _ = view.update(cx, |app, cx| {
+                                            app.storage_breakdown = res;
+                                            app.toast("Анализ хранилища завершён");
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }))
+                                .child("Анализировать"),
+                        ),
+                );
+            if let Some(ref sb) = self.storage_breakdown {
+                st_box = st_box.child(
+                    div()
+                        .flex()
+                        .gap_3()
+                        .child(stat_card(t, "ИГРЫ", format_bytes(sb.games_bytes as i64)))
+                        .child(stat_card(t, "ПРЕФИКСЫ", format_bytes(sb.prefixes_bytes as i64)))
+                        .child(stat_card(t, "ШЕЙДЕРЫ", format_bytes(sb.shaders_bytes as i64)))
+                        .child(stat_card(t, "БЭКАПЫ", format_bytes(sb.backups_bytes as i64))),
+                );
+                if !sb.orphaned_prefixes.is_empty() {
+                    let mut orph = div().flex().flex_col().gap_1p5();
+                    for op in &sb.orphaned_prefixes {
+                        let p_del = op.path.clone();
+                        orph = orph.child(
+                            div()
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .bg(t.surface_high)
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .child(format!(
+                                            "{} ({})",
+                                            op.name,
+                                            format_bytes(op.size_bytes as i64)
+                                        )),
+                                )
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("del-orph-{}", op.name)))
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .bg(t.error_alpha(0.2))
+                                        .text_xs()
+                                        .text_color(t.error)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            match disks::delete_orphaned_prefix(&p_del) {
+                                                Ok(freed) => {
+                                                    this.toast(format!(
+                                                        "Удалён префикс: {}",
+                                                        format_bytes(freed as i64)
+                                                    ));
+                                                    this.storage_breakdown =
+                                                        disks::analyze_storage(&this.db).ok();
+                                                }
+                                                Err(e) => this.toast(e),
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Удалить"),
+                                ),
+                        );
+                    }
+                    st_box = st_box.child(orph);
+                }
+            }
+            page = page.child(st_box);
+        }
+
         page
     }
 
@@ -4999,6 +5448,747 @@ impl YoruApp {
                                     "ВЫКЛ"
                                 }
                             )),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("set-ambient")
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.dynamic_ambient_enabled {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.dynamic_ambient_enabled {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.dynamic_ambient_enabled =
+                                            !this.settings.dynamic_ambient_enabled;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        if !this.settings.dynamic_ambient_enabled {
+                                            this.apply_ambient_for_game(None);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.dynamic_ambient_enabled {
+                                        "✓ Динамический Ambient"
+                                    } else {
+                                        "Динамический Ambient"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("set-discord")
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.discord_rpc_enabled {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.discord_rpc_enabled {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.discord_rpc_enabled =
+                                            !this.settings.discord_rpc_enabled;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.discord_rpc_enabled {
+                                        "✓ Discord Rich Presence"
+                                    } else {
+                                        "Discord Rich Presence"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("set-dvd")
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.dvd_screensaver_enabled {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.dvd_screensaver_enabled {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.dvd_screensaver_enabled =
+                                            !this.settings.dvd_screensaver_enabled;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.dvd_screensaver_enabled {
+                                        "✓ DVD-заставка при простое"
+                                    } else {
+                                        "DVD-заставка при простое"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("set-autobackup")
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.auto_backup_saves {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.auto_backup_saves {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.auto_backup_saves =
+                                            !this.settings.auto_backup_saves;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.auto_backup_saves {
+                                        "✓ Авто-бэкап сейвов"
+                                    } else {
+                                        "Авто-бэкап сейвов"
+                                    }),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_1p5()
+                            .child(div().text_xs().text_color(t.text_secondary).child("Сезонные частицы:"))
+                            .children(
+                                [
+                                    ("auto", "Авто"),
+                                    ("off", "Выкл"),
+                                    ("snow", "Снег"),
+                                    ("sakura", "Сакура"),
+                                    ("leaves", "Листья"),
+                                    ("fireflies", "Светлячки"),
+                                ]
+                                .into_iter()
+                                .map(|(id, lbl)| {
+                                    let active = self.settings.seasonal_effect == id;
+                                    div()
+                                        .id(SharedString::from(format!("set-season-{id}")))
+                                        .px_2p5()
+                                        .py_1()
+                                        .rounded_lg()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .bg(if active {
+                                            t.primary_alpha(0.24)
+                                        } else {
+                                            t.surface_high
+                                        })
+                                        .border_1()
+                                        .border_color(if active { t.primary } else { t.border_subtle })
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.settings.seasonal_effect = id.to_string();
+                                            let _ = this.db.save_settings(&this.settings);
+                                            cx.notify();
+                                        }))
+                                        .child(lbl)
+                                }),
+                            ),
+                    ),
+            )
+            // Opacity Slider
+            .child({
+                const OP_STOPS: [f32; 9] = [0.58, 0.64, 0.70, 0.76, 0.82, 0.86, 0.90, 0.94, 0.98];
+                let cur_op = self.settings.glass_opacity;
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Прозрачность фона"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.primary)
+                                    .child(format!("{:.0}%", cur_op * 100.0)),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(OP_STOPS.into_iter().enumerate().map(|(i, val)| {
+                                let filled = val <= cur_op + 0.01;
+                                let is_cur = (val - cur_op).abs() < 0.03;
+                                div()
+                                    .id(SharedString::from(format!("op-stop-{i}")))
+                                    .flex_1()
+                                    .h(px(if is_cur { 16.0 } else { 10.0 }))
+                                    .rounded_full()
+                                    .cursor_pointer()
+                                    .bg(if is_cur {
+                                        t.primary
+                                    } else if filled {
+                                        t.primary_alpha(0.5)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.settings.glass_opacity = val;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        this.theme = YoruTheme::from_inir(
+                                            &this.palette,
+                                            this.settings.glass_opacity,
+                                        );
+                                        this.ambient_base_img =
+                                            bake_base_theme_ambient(&this.theme);
+                                        cx.notify();
+                                    }))
+                            })),
+                    )
+            })
+            // Integrations & Paths
+            .child(
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Интеграции и папки (клик для ввода / Ctrl+V)"),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("set-dress-library")
+                                            .px_3()
+                                            .py_1p5()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.surface_high)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                art_cache::prefetch_missing_covers(
+                                                    this.games.clone(),
+                                                    this.settings.steamgriddb_api_key.clone(),
+                                                    this.events.clone(),
+                                                );
+                                                this.toast("Запущена авто-загрузка недостающих обложек...");
+                                                cx.notify();
+                                            }))
+                                            .child("Одеть библиотеку"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("set-save-all")
+                                            .px_4()
+                                            .py_1p5()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.primary)
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.on_primary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.settings_focus = None;
+                                                match this.db.save_settings(&this.settings) {
+                                                    Ok(_) => this.toast("Настройки сохранены!"),
+                                                    Err(e) => this.toast(e),
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("Сохранить"),
+                                    ),
+                            ),
+                    )
+                    .child(modal_input_row(
+                        t,
+                        "set-in-steam-key",
+                        "Steam Web API Key",
+                        &self.settings.steam_api_key,
+                        "Ключ Steam API...",
+                        self.settings_focus == Some(0),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(0);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "set-in-steam-id",
+                        "SteamID64",
+                        &self.settings.steam_id,
+                        "76561198...",
+                        self.settings_focus == Some(1),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(1);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "set-in-sgdb-key",
+                        "SteamGridDB API Key",
+                        &self.settings.steamgriddb_api_key,
+                        "Ключ SteamGridDB (для обложек и логотипов)...",
+                        self.settings_focus == Some(2),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(2);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "set-in-prism",
+                        "Папка данных PrismLauncher",
+                        &self.settings.prism_data_dir,
+                        "~/.local/share/PrismLauncher",
+                        self.settings_focus == Some(3),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(3);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "set-in-dldir",
+                        "Служебная папка загрузок",
+                        &self.settings.default_download_dir,
+                        "~/.local/share/yoru/downloads",
+                        self.settings_focus == Some(4),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(4);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(modal_input_row(
+                        t,
+                        "set-in-instdir",
+                        "Папка установленных игр",
+                        &self.settings.default_install_dir,
+                        "~/Games",
+                        self.settings_focus == Some(5),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(5);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    )),
+            )
+            // Download JSON Sources
+            .child({
+                let mut srcs = div().flex().flex_col().gap_1p5();
+                for s in &self.dl_sources {
+                    let sid = s.id.clone();
+                    let sname = s.name.clone();
+                    srcs = srcs.child(
+                        div()
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .bg(t.surface_high)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .child(format!("{} ({} игр)", s.name, s.item_count)),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("del-src-{}", s.id)))
+                                    .px_2p5()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .bg(t.error_alpha(0.18))
+                                    .text_xs()
+                                    .text_color(t.error)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let _ = this.db.delete_download_source(&sid);
+                                        this.dl_sources =
+                                            this.db.list_download_sources().unwrap_or_default();
+                                        this.toast(format!("Источник «{sname}» удалён"));
+                                        cx.notify();
+                                    }))
+                                    .child("Удалить"),
+                            ),
+                    );
+                }
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(format!("Источники загрузок ({})", self.dl_sources.len())),
+                    )
+                    .child(srcs)
+                    .child(
+                        div()
+                            .flex()
+                            .items_end()
+                            .gap_2()
+                            .child(div().flex_1().child(modal_input_row(
+                                t,
+                                "set-in-newsrc",
+                                "Добавить JSON-источник (URL)",
+                                &self.new_source_url,
+                                "https://.../source.json",
+                                self.settings_focus == Some(7),
+                                cx.listener(|this, _, window, cx| {
+                                    this.settings_focus = Some(7);
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.notify();
+                                }),
+                            )))
+                            .child(
+                                div()
+                                    .id("set-add-src")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let url = this.new_source_url.trim().to_string();
+                                        if url.is_empty() {
+                                            this.toast("Вставьте URL JSON-источника");
+                                            cx.notify();
+                                            return;
+                                        }
+                                        let db = this.db.clone();
+                                        let dl = this.downloads.clone();
+                                        let bg = cx.background_executor().clone();
+                                        this.new_source_url.clear();
+                                        this.settings_focus = None;
+                                        this.toast("Индексируем JSON-источник...");
+                                        cx.notify();
+                                        cx.spawn(async move |view, cx| {
+                                            let res = bg
+                                                .spawn(async move {
+                                                    let rt = tokio::runtime::Builder::new_current_thread()
+                                                        .enable_all()
+                                                        .build()
+                                                        .map_err(|e| e.to_string())?;
+                                                    rt.block_on(dl.fetch_hydra_source(&db, &url))
+                                                })
+                                                .await;
+                                            let _ = view.update(cx, |app, cx| {
+                                                app.dl_sources = app
+                                                    .db
+                                                    .list_download_sources()
+                                                    .unwrap_or_default();
+                                                match res {
+                                                    Ok(src) => app.toast(format!(
+                                                        "Источник «{}» добавлен ({} игр)",
+                                                        src.name, src.item_count
+                                                    )),
+                                                    Err(e) => app.toast(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }))
+                                    .child("+ Добавить"),
+                            ),
+                    )
+            })
+            // Git Sync & Cloud Saves
+            .child(
+                div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Git Sync и облачные сейвы"),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if self.git_status.initialized {
+                                        t.emerald
+                                    } else {
+                                        t.text_secondary
+                                    })
+                                    .child(if self.git_status.initialized {
+                                        format!(
+                                            "● Подключён ({})",
+                                            self.git_status
+                                                .last_commit
+                                                .as_deref()
+                                                .unwrap_or("ok")
+                                        )
+                                    } else {
+                                        "Не инициализирован".to_string()
+                                    }),
+                            ),
+                    )
+                    .child(modal_input_row(
+                        t,
+                        "set-in-giturl",
+                        "Приватный Git-репозиторий (SSH / HTTPS)",
+                        &self.settings.git_sync_repo_url,
+                        "git@github.com:user/yoru-sync.git",
+                        self.settings_focus == Some(6),
+                        cx.listener(|this, _, window, cx| {
+                            this.settings_focus = Some(6);
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("set-git-saves")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.git_sync_include_saves {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.git_sync_include_saves {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.git_sync_include_saves =
+                                            !this.settings.git_sync_include_saves;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.git_sync_include_saves {
+                                        "✓ Синхронизировать сейвы"
+                                    } else {
+                                        "Синхронизировать сейвы"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("set-git-autopush")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(if self.settings.git_sync_auto_push_saves {
+                                        t.primary_alpha(0.22)
+                                    } else {
+                                        t.surface_high
+                                    })
+                                    .border_1()
+                                    .border_color(if self.settings.git_sync_auto_push_saves {
+                                        t.primary
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.settings.git_sync_auto_push_saves =
+                                            !this.settings.git_sync_auto_push_saves;
+                                        let _ = this.db.save_settings(&this.settings);
+                                        cx.notify();
+                                    }))
+                                    .child(if self.settings.git_sync_auto_push_saves {
+                                        "✓ Авто-пуш после выхода из игры"
+                                    } else {
+                                        "Авто-пуш после выхода из игры"
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .id("set-git-sync-now")
+                                    .ml_auto()
+                                    .px_4()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let _ = this.db.save_settings(&this.settings);
+                                        let db = this.db.clone();
+                                        let url = this.settings.git_sync_repo_url.clone();
+                                        let bg = cx.background_executor().clone();
+                                        this.toast("Git Sync: синхронизация...");
+                                        cx.notify();
+                                        cx.spawn(async move |view, cx| {
+                                            let res = bg
+                                                .spawn(async move {
+                                                    git_sync::git_sync_now(&db, &url)
+                                                })
+                                                .await;
+                                            let _ = view.update(cx, |app, cx| {
+                                                match res {
+                                                    Ok(st) => {
+                                                        app.git_status = st;
+                                                        app.toast("Git Sync выполнен!");
+                                                    }
+                                                    Err(e) => app.toast(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }))
+                                    .child("Синхронизировать"),
+                            )
+                            .child(
+                                div()
+                                    .id("set-git-pull-saves")
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.surface_high)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let db = this.db.clone();
+                                        let url = this.settings.git_sync_repo_url.clone();
+                                        let bg = cx.background_executor().clone();
+                                        this.toast("Подтягиваем сейвы из Git...");
+                                        cx.notify();
+                                        cx.spawn(async move |view, cx| {
+                                            let res = bg
+                                                .spawn(async move {
+                                                    git_sync::git_sync_pull_saves(&db, &url)
+                                                })
+                                                .await;
+                                            let _ = view.update(cx, |app, cx| {
+                                                match res {
+                                                    Ok(n) => app.toast(format!(
+                                                        "Подтянуто архивов сейвов: {n}"
+                                                    )),
+                                                    Err(e) => app.toast(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }))
+                                    .child("Подтянуть сейвы"),
+                            ),
                     ),
             )
     }
