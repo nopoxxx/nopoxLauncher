@@ -25,6 +25,40 @@ use runners::RunningTracker;
 use std::sync::Arc;
 use tauri::Manager;
 
+#[cfg(target_os = "linux")]
+unsafe fn set_webkit_feature(settings: &webkit2gtk::Settings, identifier: &str, enabled: bool) {
+    use std::ffi::{c_char, c_int, c_void, CString};
+    use webkit2gtk::glib::translate::ToGlibPtr;
+
+    extern "C" {
+        fn webkit_settings_get_all_features() -> *mut c_void;
+        fn webkit_feature_list_find(list: *mut c_void, identifier: *const c_char) -> *mut c_void;
+        fn webkit_feature_list_unref(list: *mut c_void);
+        fn webkit_settings_set_feature_enabled(
+            settings: *mut webkit2gtk::ffi::WebKitSettings,
+            feature: *mut c_void,
+            enabled: c_int,
+        );
+    }
+
+    let Ok(c_id) = CString::new(identifier) else {
+        return;
+    };
+    let list = webkit_settings_get_all_features();
+    if list.is_null() {
+        return;
+    }
+    let feature = webkit_feature_list_find(list, c_id.as_ptr());
+    if !feature.is_null() {
+        webkit_settings_set_feature_enabled(
+            settings.to_glib_none().0,
+            feature,
+            if enabled { 1 } else { 0 },
+        );
+    }
+    webkit_feature_list_unref(list);
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let db = Arc::new(Database::open().expect("Failed to initialize SQLite database"));
@@ -59,6 +93,15 @@ pub fn run() {
                             HardwareAccelerationPolicy::Always,
                         );
                         settings.set_enable_smooth_scrolling(true);
+                        // Unlock full native monitor refresh rate (120/144/165/240Hz+)
+                        // instead of WebKitGTK's default 60 FPS cap on rAF & rendering updates.
+                        unsafe {
+                            set_webkit_feature(
+                                &settings,
+                                "PreferPageRenderingUpdatesNear60FPS",
+                                false,
+                            );
+                        }
                     }
                 });
             }
