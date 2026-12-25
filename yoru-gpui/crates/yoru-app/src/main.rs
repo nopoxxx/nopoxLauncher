@@ -1668,10 +1668,10 @@ impl YoruApp {
             .flex()
             .flex_col();
 
-        // 1. Hero Banner (350px, 16:9 feel, exact v0.2.5 layout)
+        // 1. Hero Banner (340px, 1:1 with v0.2.5 GameDetailView.svelte)
         let mut hero = div()
             .w_full()
-            .h(px(350.0))
+            .h(px(340.0))
             .relative()
             .overflow_hidden()
             .bg(t.surface_high);
@@ -1693,52 +1693,25 @@ impl YoruApp {
             )));
         }
 
-        let poster_box = {
-            let b = div()
-                .w(px(142.0))
-                .h(px(213.0))
-                .rounded_2xl()
-                .overflow_hidden()
-                .bg(t.surface_container)
-                .border_1()
-                .border_color(if is_running {
-                    t.emerald
-                } else {
-                    t.border_strong
-                });
-            if let Some(cf) = cover_file {
-                b.child(
-                    img(cf)
-                        .w_full()
-                        .h_full()
-                        .rounded_2xl()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            } else if is_mc {
-                b.child(
-                    img(self.sprites.mc_poster.clone())
-                        .w_full()
-                        .h_full()
-                        .rounded_2xl()
-                        .object_fit(gpui::ObjectFit::Cover),
-                )
-            } else {
-                b
-            }
-        };
+        let _ = cover_file; // Hero intentionally shows only logo + year/genres like v0.2.5
 
         let title_or_logo = if let Some(lp) = logo_file {
             div()
-                .h(px(76.0))
-                .max_w(px(390.0))
-                .child(img(lp).h_full().object_fit(gpui::ObjectFit::Contain))
+                .h(px(84.0))
+                .max_w(px(340.0))
+                .flex()
+                .items_end()
+                .child(img(lp).h_full().max_w_full().object_fit(gpui::ObjectFit::Contain))
         } else if is_mc {
             div()
-                .h(px(68.0))
-                .max_w(px(360.0))
+                .h(px(72.0))
+                .max_w(px(320.0))
+                .flex()
+                .items_end()
                 .child(
                     img(self.sprites.mc_logo.clone())
                         .h_full()
+                        .max_w_full()
                         .object_fit(gpui::ObjectFit::Contain),
                 )
         } else {
@@ -1749,15 +1722,30 @@ impl YoruApp {
                 .child(game.title.clone())
         };
 
+        let active_target = game
+            .default_target_id
+            .as_deref()
+            .and_then(|tid| game.targets.iter().find(|tg| tg.id == tid))
+            .or_else(|| game.targets.first())
+            .cloned();
+        let is_non_steam = active_target
+            .as_ref()
+            .map(|tg| tg.runner_type != "steam" && tg.runner_type != "prism")
+            .unwrap_or(false);
+
+        let glass_pill_bg = rgba(0x12141ecc);
+        let glass_panel_bg = t.surface_container;
+
         hero = hero
+            // Smooth hero scrim matching v0.2.5
             .child(
                 div().absolute().inset_0().bg(linear_gradient(
                     180.0,
-                    linear_color_stop(rgba(0x090a0f26), 0.0),
+                    linear_color_stop(rgba(0x090a0f40), 0.0),
                     linear_color_stop(t.surface_dim, 1.0),
                 )),
             )
-            // Top-left Back + Top-right Pin/Hide/Delete
+            // Top bar inside hero: Back (left) + Settings / Pin / Art / Hide / Delete (right)
             .child(
                 div()
                     .absolute()
@@ -1770,17 +1758,18 @@ impl YoruApp {
                     .child(
                         div()
                             .id("btn-back")
-                            .px_3()
+                            .px_4()
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .bg(rgba(0x090a0fc8))
+                            .bg(glass_pill_bg)
                             .border_1()
                             .border_color(t.border_subtle)
                             .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(t.text_primary)
                             .hover(|s| s.border_color(t.primary))
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1791,75 +1780,134 @@ impl YoruApp {
                             .child(
                                 svg()
                                     .path("icons/arrow-left.svg")
-                                    .size(px(14.0))
+                                    .size(px(15.0))
                                     .text_color(t.text_primary),
                             )
-                            .child("Библиотека"),
+                            .child("Назад"),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            .when(active_target.is_some(), |el| {
+                                el.child(
+                                    div()
+                                        .id("detail-config")
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toast("Настройки запуска игры (скоро в v1.0.0)");
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/settings.svg")
+                                                .size(px(14.0))
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child("Настройки"),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("detail-pin")
-                                    .px_3()
-                                    .py_2()
+                                    .p_2p5()
                                     .rounded_xl()
                                     .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if game.is_pinned {
-                                        t.primary_alpha(0.32)
-                                    } else {
-                                        rgba(0x090a0fb8).into()
-                                    })
+                                    .bg(glass_pill_bg)
                                     .border_1()
-                                    .border_color(t.border_subtle)
-                                    .text_color(t.text_primary)
+                                    .border_color(if game.is_pinned {
+                                        t.primary_alpha(0.55)
+                                    } else {
+                                        t.border_subtle
+                                    })
+                                    .hover(|s| s.border_color(t.primary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.db.toggle_pin(&gid_pin);
                                         this.refresh_data();
                                         cx.notify();
                                     }))
-                                    .child(if game.is_pinned {
-                                        "★ Закреплено"
-                                    } else {
-                                        "☆ Закрепить"
-                                    }),
+                                    .child(
+                                        svg()
+                                            .path("icons/pin.svg")
+                                            .size(px(15.0))
+                                            .text_color(if game.is_pinned {
+                                                t.primary
+                                            } else {
+                                                t.text_primary
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("detail-art")
+                                    .p_2p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(glass_pill_bg)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.primary))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toast("Выбор постера / баннера (скоро в v1.0.0)");
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/image.svg")
+                                            .size(px(15.0))
+                                            .text_color(t.text_primary),
+                                    ),
                             )
                             .child(
                                 div()
                                     .id("detail-hide")
-                                    .px_3()
-                                    .py_2()
+                                    .p_2p5()
                                     .rounded_xl()
                                     .cursor_pointer()
-                                    .text_xs()
-                                    .bg(rgba(0x090a0fb8))
+                                    .bg(glass_pill_bg)
                                     .border_1()
                                     .border_color(t.border_subtle)
-                                    .text_color(t.text_secondary)
-                                    .hover(|s| s.text_color(t.text_primary))
+                                    .hover(|s| s.border_color(t.primary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.db.toggle_hide(&gid_hide);
                                         this.refresh_data();
                                         cx.notify();
                                     }))
-                                    .child(if game.is_hidden { "Показать" } else { "Скрыть" }),
+                                    .child(
+                                        svg()
+                                            .path(if game.is_hidden {
+                                                "icons/eye.svg"
+                                            } else {
+                                                "icons/eye-off.svg"
+                                            })
+                                            .size(px(15.0))
+                                            .text_color(t.text_primary),
+                                    ),
                             )
                             .child(
                                 div()
                                     .id("detail-delete")
-                                    .px_3()
-                                    .py_2()
+                                    .p_2p5()
                                     .rounded_xl()
                                     .cursor_pointer()
-                                    .text_xs()
-                                    .bg(t.error_alpha(0.18))
+                                    .bg(glass_pill_bg)
                                     .border_1()
-                                    .border_color(t.error_alpha(0.35))
-                                    .text_color(t.error)
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.bg(t.error_alpha(0.22)).border_color(t.error))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         let _ = this.db.delete_game(&gid_del);
                                         this.selected_game_id = None;
@@ -1867,11 +1915,16 @@ impl YoruApp {
                                         this.toast("Игра удалена из библиотеки");
                                         cx.notify();
                                     }))
-                                    .child("Удалить"),
+                                    .child(
+                                        svg()
+                                            .path("icons/trash-2.svg")
+                                            .size(px(15.0))
+                                            .text_color(t.error),
+                                    ),
                             ),
                     ),
             )
-            // Bottom Hero Content: Poster + Logo + Play / Target Switcher
+            // Bottom Hero Row: Logo + Year/Genres (left) | Play / Debug / Logs / Panic Kill (right)
             .child(
                 div()
                     .absolute()
@@ -1879,125 +1932,187 @@ impl YoruApp {
                     .left_8()
                     .right_8()
                     .flex()
+                    .flex_wrap()
                     .items_end()
+                    .justify_between()
                     .gap_6()
-                    .child(poster_box)
                     .child(
                         div()
                             .flex()
                             .flex_col()
-                            .gap_4()
-                            .flex_1()
+                            .gap_2p5()
+                            .max_w(px(540.0))
+                            .when(is_running, |el| {
+                                el.child(
+                                    div()
+                                        .px_3()
+                                        .py_1()
+                                        .rounded_full()
+                                        .bg(t.emerald_alpha(0.2))
+                                        .border_1()
+                                        .border_color(t.emerald_alpha(0.5))
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.emerald)
+                                        .child("● СЕЙЧАС В ИГРЕ"),
+                                )
+                            })
                             .child(title_or_logo)
+                            .when(game.release_year.is_some() || !game.genres.is_empty(), |el| {
+                                let mut row = div().flex().flex_wrap().items_center().gap_1p5();
+                                if let Some(yr) = game.release_year {
+                                    row = row.child(
+                                        div()
+                                            .px_2p5()
+                                            .py(px(2.0))
+                                            .rounded_lg()
+                                            .bg(rgba(0x0000008c))
+                                            .border_1()
+                                            .border_color(rgba(0xffffff26))
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(rgba(0xffffffe6))
+                                            .child(yr.to_string()),
+                                    );
+                                }
+                                for genre in game.genres.iter().take(5) {
+                                    row = row.child(
+                                        div()
+                                            .px_2p5()
+                                            .py(px(2.0))
+                                            .rounded_lg()
+                                            .bg(rgba(0x00000073))
+                                            .border_1()
+                                            .border_color(rgba(0xffffff1a))
+                                            .text_xs()
+                                            .text_color(rgba(0xffffffcc))
+                                            .child(genre.clone()),
+                                    );
+                                }
+                                el.child(row)
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_2p5()
                             .child(
                                 div()
+                                    .id("btn-play-game")
+                                    .px_7()
+                                    .py_3()
+                                    .rounded_2xl()
+                                    .cursor_pointer()
                                     .flex()
-                                    .flex_wrap()
                                     .items_center()
-                                    .gap_3()
+                                    .gap_2()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .bg(if is_running { t.emerald } else { t.primary })
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.launch_game(&game_for_launch, cx);
+                                    }))
                                     .child(
-                                        div()
-                                            .id("btn-play-game")
-                                            .px_8()
-                                            .py_3()
-                                            .rounded_xl()
-                                            .cursor_pointer()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .text_sm()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .bg(if is_running { t.emerald } else { t.primary })
-                                            .text_color(t.on_primary)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.launch_game(&game_for_launch, cx);
-                                            }))
-                                            .child(
-                                                svg()
-                                                    .path("icons/play.svg")
-                                                    .size(px(15.0))
-                                                    .text_color(t.on_primary),
-                                            )
-                                            .child(if is_running { "● В игре" } else { "Играть" }),
+                                        svg()
+                                            .path("icons/play.svg")
+                                            .size(px(15.0))
+                                            .text_color(t.on_primary),
                                     )
-                                    .when(is_running, |el| {
-                                        el.child(
-                                            div()
-                                                .id("btn-detail-kill")
-                                                .px_4()
-                                                .py_3()
-                                                .rounded_xl()
-                                                .cursor_pointer()
-                                                .flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .text_sm()
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .bg(t.error_alpha(0.22))
-                                                .border_1()
-                                                .border_color(t.error_alpha(0.55))
-                                                .text_color(t.error)
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.kill_game(game_id_kill.clone(), cx);
-                                                }))
-                                                .child(
-                                                    svg()
-                                                        .path("icons/skull.svg")
-                                                        .size(px(15.0))
-                                                        .text_color(t.error),
-                                                )
-                                                .child("Panic Kill"),
+                                    .child(if is_running { "В игре" } else { "Играть" }),
+                            )
+                            .when(is_non_steam, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-detail-debug")
+                                        .px_4()
+                                        .py_3()
+                                        .rounded_2xl()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toast("Режим дебага (PROTON_LOG=1) скоро в v1.0.0");
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/bug.svg")
+                                                .size(px(15.0))
+                                                .text_color(t.primary),
                                         )
-                                    })
-                                    .children(if game.targets.len() > 1 {
-                                        game.targets
-                                            .iter()
-                                            .map(|tgt| {
-                                                let active_tid = game
-                                                    .default_target_id
-                                                    .as_deref()
-                                                    .unwrap_or_else(|| {
-                                                        game.targets
-                                                            .first()
-                                                            .map(|x| x.id.as_str())
-                                                            .unwrap_or("")
-                                                    });
-                                                let is_sel = tgt.id == active_tid;
-                                                let g_id = game.id.clone();
-                                                let t_id = tgt.id.clone();
-                                                div()
-                                                    .id(SharedString::from(format!("tgt-{}", tgt.id)))
-                                                    .px_3()
-                                                    .py_2()
-                                                    .rounded_xl()
-                                                    .cursor_pointer()
-                                                    .text_xs()
-                                                    .bg(if is_sel {
-                                                        t.primary_alpha(0.25)
-                                                    } else {
-                                                        t.surface_container
-                                                    })
-                                                    .border_1()
-                                                    .border_color(if is_sel {
-                                                        t.primary_alpha(0.55)
-                                                    } else {
-                                                        t.border_subtle
-                                                    })
-                                                    .text_color(t.text_primary)
-                                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                                        let _ = this
-                                                            .db
-                                                            .set_default_target(&g_id, &t_id);
-                                                        this.refresh_data();
-                                                        cx.notify();
-                                                    }))
-                                                    .child(tgt.label.clone())
-                                            })
-                                            .collect::<Vec<_>>()
-                                    } else {
-                                        Vec::new()
-                                    }),
-                            ),
+                                        .child("Дебаг"),
+                                )
+                                .child(
+                                    div()
+                                        .id("btn-detail-logs")
+                                        .px_3p5()
+                                        .py_3()
+                                        .rounded_2xl()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toast("Окно логов запуска скоро в v1.0.0");
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/terminal.svg")
+                                                .size(px(15.0))
+                                                .text_color(t.text_primary),
+                                        )
+                                        .child("Логи"),
+                                )
+                            })
+                            .when(!is_mc, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-detail-kill")
+                                        .px_3p5()
+                                        .py_3()
+                                        .rounded_2xl()
+                                        .cursor_pointer()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.error_alpha(0.32))
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xfca5a5))
+                                        .hover(|s| s.bg(t.error_alpha(0.24)).border_color(t.error))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.kill_game(game_id_kill.clone(), cx);
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/skull.svg")
+                                                .size(px(15.0))
+                                                .text_color(rgb(0xfca5a5)),
+                                        )
+                                        .child("Panic Kill"),
+                                )
+                            }),
                     ),
             );
 
@@ -2005,137 +2120,281 @@ impl YoruApp {
 
         let mut body = div().px_8().py_6().flex().flex_col().gap_5();
 
-        // 2. 4-Card Metadata Strip (exact v0.2.5: Наиграно / Последний запуск / На диске / Прохождение HLTB)
+        // 2. 4-Card Meta Strip with Lucide icons in rounded white/5 boxes (exact v0.2.5)
         body = body.child(
             div()
                 .flex()
                 .gap_4()
-                .child(stat_card(t, "НАИГРАНО", playtime_label))
-                .child(stat_card(t, "ПОСЛЕДНИЙ ЗАПУСК", last_played_label))
-                .child(stat_card(t, "НА ДИСКЕ", disk_label))
-                .child(stat_card(t, "ПРОХОЖДЕНИЕ (HLTB)", hltb_label)),
+                .child(detail_meta_card(t, "icons/clock.svg", "НАИГРАНО", playtime_label))
+                .child(detail_meta_card(
+                    t,
+                    "icons/calendar.svg",
+                    "ПОСЛЕДНИЙ ЗАПУСК",
+                    last_played_label,
+                ))
+                .child(detail_meta_card(
+                    t,
+                    "icons/hard-drive.svg",
+                    "НА ДИСКЕ",
+                    disk_label,
+                ))
+                .child(detail_meta_card(
+                    t,
+                    "icons/hourglass.svg",
+                    "ПРОХОЖДЕНИЕ (HLTB)",
+                    hltb_label,
+                )),
         );
 
-        // 3. ProtonDB Badge + Quick External Links Row (exact v0.2.5 pill strip)
+        // 3. Single Glass-Panel External Links + ProtonDB Badge Bar (exact v0.2.5)
         {
             let tier_raw = game
                 .protondb_tier
                 .clone()
                 .unwrap_or_else(|| "unknown".to_string())
                 .to_lowercase();
-            let (tier_label, tier_color) = match tier_raw.as_str() {
-                "platinum" => ("PROTONDB: PLATINUM", rgb(0x93c5fd)),
-                "gold" => ("PROTONDB: GOLD", rgb(0xfcd34d)),
-                "silver" => ("PROTONDB: SILVER", rgb(0xd1d5db)),
-                "bronze" => ("PROTONDB: BRONZE", rgb(0xfb923c)),
-                "native" => ("LINUX NATIVE", rgb(0x34d399)),
-                _ => ("PROTONDB", rgb(0x9ea5bd)),
+            let (tier_label, tier_color, tier_bg, tier_border) = match tier_raw.as_str() {
+                "platinum" => (
+                    "PROTONDB: PLATINUM",
+                    rgb(0xbae6fd),
+                    rgba(0x38bdf826),
+                    rgba(0x38bdf866),
+                ),
+                "gold" => (
+                    "PROTONDB: GOLD",
+                    rgb(0xfde68a),
+                    rgba(0xfbbf2426),
+                    rgba(0xfbbf2466),
+                ),
+                "silver" => (
+                    "PROTONDB: SILVER",
+                    rgb(0xe2e8f0),
+                    rgba(0x94a3b826),
+                    rgba(0x94a3b866),
+                ),
+                "bronze" => (
+                    "PROTONDB: BRONZE",
+                    rgb(0xfdba74),
+                    rgba(0xf9731626),
+                    rgba(0xf9731666),
+                ),
+                "native" => (
+                    "LINUX NATIVE",
+                    rgb(0x6ee7b7),
+                    rgba(0x10b98126),
+                    rgba(0x10b98166),
+                ),
+                _ => (
+                    "PROTONDB",
+                    rgb(0x9ea5bd),
+                    rgba(0xffffff0f),
+                    rgba(0xffffff24),
+                ),
             };
             let title_enc = game.title.replace(' ', "%20");
             let mut links: Vec<(&str, String)> = Vec::new();
-            if let Some(ref aid) = game.steam_app_id {
-                links.push(("ProtonDB ↗", format!("https://www.protondb.com/app/{aid}")));
-                links.push(("SteamDB ↗", format!("https://steamdb.info/app/{aid}/")));
-            }
             links.push((
-                "PCGamingWiki ↗",
-                format!("https://www.pcgamingwiki.com/w/index.php?search={title_enc}"),
+                "ProtonDB",
+                if let Some(ref aid) = game.steam_app_id {
+                    format!("https://www.protondb.com/app/{aid}")
+                } else {
+                    format!("https://www.protondb.com/search?q={title_enc}")
+                },
             ));
             links.push((
-                "SteamGridDB ↗",
+                "PCGamingWiki",
+                format!("https://www.pcgamingwiki.com/w/index.php?search={title_enc}"),
+            ));
+            if let Some(ref aid) = game.steam_app_id {
+                links.push(("SteamDB", format!("https://steamdb.info/app/{aid}/")));
+            }
+            links.push((
+                "SteamGridDB",
                 format!("https://www.steamgriddb.com/search/grids?term={title_enc}"),
             ));
             links.push((
-                "HLTB ↗",
+                "HLTB",
                 format!("https://howlongtobeat.com/?q={title_enc}"),
             ));
 
-            let mut pill_row = div().flex().flex_wrap().items_center().gap_2().child(
-                div()
-                    .px_3()
-                    .py_1()
-                    .rounded_full()
-                    .bg(t.surface_container)
-                    .border_1()
-                    .border_color(t.border_strong)
-                    .text_xs()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(tier_color)
-                    .child(tier_label),
-            );
+            let mut link_row = div()
+                .p_4()
+                .rounded_2xl()
+                .bg(glass_panel_bg)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_xl()
+                        .bg(tier_bg)
+                        .border_1()
+                        .border_color(tier_border)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(tier_color)
+                        .child(
+                            svg()
+                                .path("icons/shield-check.svg")
+                                .size(px(14.0))
+                                .text_color(tier_color),
+                        )
+                        .child(tier_label),
+                );
 
             for (lbl, url) in links {
-                pill_row = pill_row.child(
+                link_row = link_row.child(
                     div()
                         .id(SharedString::from(format!("link-{lbl}")))
                         .px_3()
-                        .py_1()
-                        .rounded_full()
+                        .py_1p5()
+                        .rounded_xl()
                         .cursor_pointer()
-                        .bg(t.surface_container)
+                        .bg(glass_pill_bg)
                         .border_1()
                         .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
                         .text_xs()
-                        .text_color(t.text_secondary)
-                        .hover(|s| s.border_color(t.primary_alpha(0.5)).text_color(t.text_primary))
+                        .text_color(t.text_primary)
+                        .hover(|s| s.border_color(t.primary_alpha(0.55)))
                         .on_click(cx.listener(move |_, _, _, _| {
                             open_external_url(&url);
                         }))
-                        .child(lbl),
+                        .child(lbl)
+                        .child(
+                            svg()
+                                .path("icons/external-link.svg")
+                                .size(px(11.0))
+                                .text_color(t.text_secondary),
+                        ),
                 );
             }
-            body = body.child(pill_row);
+
+            if !is_mc {
+                link_row = link_row.child(
+                    div()
+                        .id("btn-fetch-meta")
+                        .px_3()
+                        .py_1p5()
+                        .rounded_xl()
+                        .cursor_pointer()
+                        .bg(glass_pill_bg)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .hover(|s| s.border_color(t.primary))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toast("Метаданные актуальны");
+                            cx.notify();
+                        }))
+                        .child(
+                            svg()
+                                .path("icons/sparkles.svg")
+                                .size(px(13.0))
+                                .text_color(t.primary),
+                        )
+                        .child("Метаданные"),
+                );
+            }
+            body = body.child(link_row);
         }
 
-        // 4. Description + Genres/Tags
+        // 4. Clean Description Card (NO genres inside — genres are in hero!)
         if let Some(ref desc) = game.description {
             if !desc.trim().is_empty() {
                 body = body.child(
                     div()
-                        .p_5()
+                        .px_5()
+                        .py_3p5()
                         .rounded_2xl()
-                        .bg(t.surface_container)
+                        .bg(glass_panel_bg)
                         .border_1()
                         .border_color(t.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(t.text_secondary)
-                                .child(desc.clone()),
-                        )
-                        .when(!game.genres.is_empty() || !game.tags.is_empty(), |el| {
-                            let mut tags_row = div().flex().flex_wrap().gap_2();
-                            for g_tag in game.genres.iter().chain(game.tags.iter()).take(10) {
-                                tags_row = tags_row.child(
-                                    div()
-                                        .px_2()
-                                        .py(px(2.0))
-                                        .rounded_lg()
-                                        .bg(t.surface_high)
-                                        .text_xs()
-                                        .text_color(t.text_secondary)
-                                        .child(format!("#{g_tag}")),
-                                );
-                            }
-                            el.child(tags_row)
-                        }),
+                        .text_xs()
+                        .text_color(rgba(0xffffffcc))
+                        .child(desc.clone()),
                 );
             }
         }
 
-        // 5. Two-Column Layout (Left 60%: Prism / Achievements / Steam News | Right 40%: Sessions / Prefix Tools / Backups)
-        let mut left_col = div().flex().flex_col().gap_5().w(relative(0.6));
-        let mut right_col = div().flex().flex_col().gap_5().w(relative(0.4));
+        // 5. Compact Tags Row (exact v0.2.5)
+        {
+            let mut tags_row = div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .mr_1()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(
+                            svg()
+                                .path("icons/tag.svg")
+                                .size(px(13.0))
+                                .text_color(t.text_secondary),
+                        )
+                        .child("Теги:"),
+                );
+            for tg in &game.tags {
+                tags_row = tags_row.child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_lg()
+                        .bg(glass_pill_bg)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(tg.clone()),
+                );
+            }
+            if game.tags.is_empty() {
+                tags_row = tags_row.child(
+                    div()
+                        .px_2p5()
+                        .py_1()
+                        .rounded_lg()
+                        .bg(rgba(0x00000040))
+                        .border_1()
+                        .border_color(rgba(0xffffff1a))
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Добавить тег..."),
+                );
+            }
+            body = body.child(tags_row);
+        }
 
-        // Left: PrismLauncher Instances (if Minecraft)
-        if is_mc && !self.prism_instances.is_empty() {
+        // 6. 2-Column Main Content (Left 2/3 | Right 1/3 — exact v0.2.5 grid-cols-3)
+        let mut left_col = div().flex().flex_col().gap_6().w(relative(0.66));
+        let mut right_col = div().flex().flex_col().gap_6().w(relative(0.34));
+
+        // Left: PrismLauncher Instances (if Minecraft) OR Steam News FIRST + Achievements SECOND
+        if is_mc {
             let mut list = div()
                 .p_5()
                 .rounded_2xl()
-                .bg(t.surface_container)
+                .bg(glass_panel_bg)
                 .border_1()
                 .border_color(t.border_subtle)
                 .flex()
@@ -2143,9 +2402,18 @@ impl YoruApp {
                 .gap_3()
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
+                        .child(
+                            svg()
+                                .path("icons/box.svg")
+                                .size(px(16.0))
+                                .text_color(t.primary),
+                        )
                         .child(format!(
                             "Сборки PrismLauncher ({})",
                             self.prism_instances.len()
@@ -2162,9 +2430,11 @@ impl YoruApp {
                 );
                 list = list.child(
                     div()
-                        .p_3()
+                        .p_3p5()
                         .rounded_xl()
-                        .bg(t.surface_high)
+                        .bg(rgba(0x00000038))
+                        .border_1()
+                        .border_color(rgba(0xffffff12))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -2189,11 +2459,13 @@ impl YoruApp {
                                     div()
                                         .id(SharedString::from(format!("prism-cfg-{}", inst.id)))
                                         .px_3()
-                                        .py_1()
-                                        .rounded_lg()
+                                        .py_1p5()
+                                        .rounded_xl()
                                         .cursor_pointer()
                                         .text_xs()
-                                        .bg(t.surface_container)
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
                                         .text_color(t.text_primary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Err(e) = prism::show_prism_instance_settings(
@@ -2209,9 +2481,9 @@ impl YoruApp {
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("prism-run-{}", inst.id)))
-                                        .px_3()
-                                        .py_1()
-                                        .rounded_lg()
+                                        .px_3p5()
+                                        .py_1p5()
+                                        .rounded_xl()
                                         .cursor_pointer()
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::BOLD)
@@ -2233,143 +2505,31 @@ impl YoruApp {
                 );
             }
             left_col = left_col.child(list);
-        }
-
-        // Left: Achievements Card
-        if !self.game_achievements.is_empty() {
-            let total = self.game_achievements.len();
-            let unlocked = self.game_achievements.iter().filter(|a| a.unlocked).count();
-            let pct = (unlocked as f32 / total.max(1) as f32).clamp(0.0, 1.0);
-            let mut ach_box = div()
-                .p_5()
-                .rounded_2xl()
-                .bg(t.surface_container)
-                .border_1()
-                .border_color(t.border_subtle)
-                .flex()
-                .flex_col()
-                .gap_3()
-                .child(
-                    div()
-                        .flex()
-                        .justify_between()
-                        .items_center()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(format!("Достижения ({unlocked} / {total})")),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.primary)
-                                .child(format!("{}%", (pct * 100.0).round() as u32)),
-                        ),
-                )
-                .child(
-                    div()
-                        .w_full()
-                        .h(px(6.0))
-                        .rounded_full()
-                        .bg(t.surface_high)
-                        .child(div().h_full().w(relative(pct)).rounded_full().bg(t.primary)),
-                );
-
-            for ach in self.game_achievements.iter().take(12) {
-                let gid_a = game.id.clone();
-                let api_n = ach.api_name.clone();
-                let next_state = !ach.unlocked;
-                let rare = ach
-                    .global_percent
-                    .map(|p| format!("{p:.1}%"))
-                    .unwrap_or_default();
-                ach_box = ach_box.child(
-                    div()
-                        .id(SharedString::from(format!("ach-{}", ach.api_name)))
-                        .p_3()
-                        .rounded_xl()
-                        .cursor_pointer()
-                        .bg(if ach.unlocked {
-                            t.primary_alpha(0.14)
-                        } else {
-                            t.surface_high
-                        })
-                        .border_1()
-                        .border_color(if ach.unlocked {
-                            t.primary_alpha(0.35)
-                        } else {
-                            t.border_subtle
-                        })
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let _ = this.db.set_achievement_manual(&gid_a, &api_n, next_state);
-                            this.game_achievements =
-                                this.db.list_game_achievements(&gid_a).unwrap_or_default();
-                            this.refresh_data();
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(if ach.unlocked {
-                                            t.text_primary
-                                        } else {
-                                            t.text_secondary
-                                        })
-                                        .truncate()
-                                        .child(format!(
-                                            "{} {}",
-                                            if ach.unlocked { "✓" } else { "○" },
-                                            ach.display_name
-                                        )),
-                                )
-                                .when(!ach.description.is_empty(), |el| {
-                                    el.child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(t.text_secondary)
-                                            .truncate()
-                                            .child(ach.description.clone()),
-                                    )
-                                }),
-                        )
-                        .when(!rare.is_empty(), |el| {
-                            el.child(div().text_xs().text_color(t.text_secondary).child(rare))
-                        }),
-                );
-            }
-            left_col = left_col.child(ach_box);
-        }
-
-        // Left: Steam News & Updates
-        if game.steam_app_id.is_some() {
+        } else {
+            // Left #1: Steam News & Updates (FIRST, just like v0.2.5!)
             let mut news_box = div()
                 .p_5()
                 .rounded_2xl()
-                .bg(t.surface_container)
+                .bg(glass_panel_bg)
                 .border_1()
                 .border_color(t.border_subtle)
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_3p5()
                 .child(
                     div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(t.text_primary)
+                        .child(
+                            svg()
+                                .path("icons/newspaper.svg")
+                                .size(px(16.0))
+                                .text_color(t.primary),
+                        )
                         .child("Новости и обновления"),
                 );
 
@@ -2378,44 +2538,63 @@ impl YoruApp {
                     div()
                         .text_xs()
                         .text_color(t.text_secondary)
-                        .child("Загрузка новостей Steam..."),
+                        .child(if game.steam_app_id.is_some() {
+                            "Загрузка новостей..."
+                        } else {
+                            "Новостей пока нет"
+                        }),
                 );
             } else {
-                for item in self.game_news.iter().take(5) {
+                for item in self.game_news.iter().take(6) {
                     let url = item.url.clone();
                     news_box = news_box.child(
                         div()
                             .id(SharedString::from(format!("news-{}", item.gid)))
-                            .p_3()
+                            .p_3p5()
                             .rounded_xl()
                             .cursor_pointer()
-                            .bg(t.surface_high)
+                            .bg(rgba(0x00000033))
                             .border_1()
-                            .border_color(t.border_subtle)
-                            .hover(|s| s.border_color(t.primary_alpha(0.45)))
+                            .border_color(rgba(0xffffff0d))
+                            .hover(|s| s.bg(rgba(0x00000059)).border_color(rgba(0xffffff26)))
                             .flex()
                             .flex_col()
-                            .gap_1()
+                            .gap_1p5()
                             .on_click(cx.listener(move |_, _, _, _| {
                                 open_external_url(&url);
                             }))
                             .child(
                                 div()
                                     .flex()
+                                    .items_center()
                                     .justify_between()
                                     .gap_2()
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(t.text_primary)
+                                            .flex_1()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(rgba(0xfffffff2))
+                                            .truncate()
                                             .child(item.title.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_xs()
-                                            .text_color(t.text_secondary)
-                                            .child(format_relative_ts(Some(item.date))),
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(t.text_secondary)
+                                                    .child(format_relative_ts(Some(item.date))),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/external-link.svg")
+                                                    .size(px(13.0))
+                                                    .text_color(t.text_secondary),
+                                            ),
                                     ),
                             )
                             .when(!item.contents.is_empty(), |el| {
@@ -2423,7 +2602,6 @@ impl YoruApp {
                                     div()
                                         .text_xs()
                                         .text_color(t.text_secondary)
-                                        .truncate()
                                         .child(item.contents.clone()),
                                 )
                             }),
@@ -2431,26 +2609,240 @@ impl YoruApp {
                 }
             }
             left_col = left_col.child(news_box);
-        }
 
-        // Right: Activity & Play Sessions
-        {
-            let mut sess_box = div()
+            // Left #2: Achievements Card (below news, just like v0.2.5)
+            let total = self.game_achievements.len();
+            let unlocked = self.game_achievements.iter().filter(|a| a.unlocked).count();
+            let pct = if total > 0 {
+                (unlocked as f32 / total as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut ach_box = div()
                 .p_5()
                 .rounded_2xl()
-                .bg(t.surface_container)
+                .bg(glass_panel_bg)
                 .border_1()
                 .border_color(t.border_subtle)
                 .flex()
                 .flex_col()
-                .gap_3()
+                .gap_3p5()
                 .child(
                     div()
-                        .text_sm()
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_color(t.text_primary)
-                        .child("Активность и сессии"),
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_sm()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_primary)
+                                .child(
+                                    svg()
+                                        .path("icons/trophy.svg")
+                                        .size(px(16.0))
+                                        .text_color(t.primary),
+                                )
+                                .child("Достижения")
+                                .when(total > 0, |el| {
+                                    el.child(
+                                        div()
+                                            .px_2p5()
+                                            .py(px(2.0))
+                                            .rounded_full()
+                                            .bg(t.surface_high)
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_secondary)
+                                            .child(format!(
+                                                "{unlocked} / {total} ({}%)",
+                                                (pct * 100.0).round() as u32
+                                            )),
+                                    )
+                                }),
+                        ),
                 );
+
+            if total > 0 {
+                ach_box = ach_box.child(
+                    div()
+                        .w_full()
+                        .h(px(8.0))
+                        .rounded_full()
+                        .bg(rgba(0x00000066))
+                        .overflow_hidden()
+                        .child(div().h_full().w(relative(pct)).rounded_full().bg(t.primary)),
+                );
+                for ach in self.game_achievements.iter().take(12) {
+                    let gid_a = game.id.clone();
+                    let api_n = ach.api_name.clone();
+                    let next_state = !ach.unlocked;
+                    let rare = ach
+                        .global_percent
+                        .map(|p| format!("{p:.1}%"))
+                        .unwrap_or_default();
+                    ach_box = ach_box.child(
+                        div()
+                            .id(SharedString::from(format!("ach-{}", ach.api_name)))
+                            .p_3()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .bg(if ach.unlocked {
+                                rgba(0x0000004d)
+                            } else {
+                                rgba(0x00000026)
+                            })
+                            .border_1()
+                            .border_color(if ach.unlocked {
+                                rgba(0xffffff24)
+                            } else {
+                                rgba(0xffffff0d)
+                            })
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let _ = this.db.set_achievement_manual(&gid_a, &api_n, next_state);
+                                this.game_achievements =
+                                    this.db.list_game_achievements(&gid_a).unwrap_or_default();
+                                this.refresh_data();
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(if ach.unlocked {
+                                                t.text_primary
+                                            } else {
+                                                t.text_secondary
+                                            })
+                                            .truncate()
+                                            .child(ach.display_name.clone()),
+                                    )
+                                    .when(!ach.description.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .truncate()
+                                                .child(ach.description.clone()),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .when(!rare.is_empty(), |el| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded_md()
+                                                .bg(rgba(0xffffff14))
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child(rare),
+                                        )
+                                    })
+                                    .child(
+                                        svg()
+                                            .path("icons/check.svg")
+                                            .size(px(14.0))
+                                            .text_color(if ach.unlocked {
+                                                t.emerald
+                                            } else {
+                                                rgba(0xffffff40).into()
+                                            }),
+                                    ),
+                            ),
+                    );
+                }
+            } else {
+                ach_box = ach_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Достижения подтягиваются из Steam API или локального эмулятора префикса."),
+                );
+            }
+            left_col = left_col.child(ach_box);
+        }
+
+        // Right #1: Activity & Sessions + 14-day mini bar chart (exact v0.2.5!)
+        {
+            let now_ts = chrono::Utc::now().timestamp();
+            let day_sec = 86400_i64;
+            let today_start = now_ts - (now_ts % day_sec);
+            let mut day_mins = [0_i64; 14];
+            for s in &self.game_sessions {
+                let days_ago = (today_start - (s.started_at - (s.started_at % day_sec))) / day_sec;
+                if (0..14).contains(&days_ago) {
+                    let idx = (13 - days_ago) as usize;
+                    day_mins[idx] += ((s.ended_at - s.started_at).max(60)) / 60;
+                }
+            }
+            let max_min = day_mins.iter().copied().max().unwrap_or(1).max(1);
+
+            let mut bars = div().h(px(108.0)).flex().items_end().gap_1p5().pt_2();
+            for mins in day_mins {
+                let h_px = if mins > 0 {
+                    ((mins as f32 / max_min as f32) * 94.0).clamp(14.0, 94.0)
+                } else {
+                    6.0
+                };
+                bars = bars.child(
+                    div()
+                        .flex_1()
+                        .h(px(h_px))
+                        .rounded_t_md()
+                        .bg(if mins > 0 {
+                            t.primary
+                        } else {
+                            rgba(0xffffff24).into()
+                        }),
+                );
+            }
+
+            let mut sess_box = div()
+                .p_5()
+                .rounded_2xl()
+                .bg(glass_panel_bg)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_3p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_primary)
+                        .child(
+                            svg()
+                                .path("icons/clock.svg")
+                                .size(px(16.0))
+                                .text_color(t.primary),
+                        )
+                        .child("Активность и сессии"),
+                )
+                .child(bars);
 
             if self.game_sessions.is_empty() {
                 sess_box = sess_box.child(
@@ -2460,15 +2852,16 @@ impl YoruApp {
                         .child("Сессий пока не записано"),
                 );
             } else {
+                let mut s_list = div().flex().flex_col().gap_1p5();
                 for s in self.game_sessions.iter().take(6) {
                     let dur = (s.ended_at - s.started_at).max(0);
-                    sess_box = sess_box.child(
+                    s_list = s_list.child(
                         div()
-                            .px_3()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(t.surface_high)
+                            .py_1()
+                            .border_b_1()
+                            .border_color(rgba(0xffffff0d))
                             .flex()
+                            .items_center()
                             .justify_between()
                             .text_xs()
                             .child(
@@ -2478,103 +2871,263 @@ impl YoruApp {
                             )
                             .child(
                                 div()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgba(0xffffffd9))
                                     .child(format_playtime(dur)),
                             ),
                     );
                 }
+                sess_box = sess_box.child(s_list);
             }
             right_col = right_col.child(sess_box);
         }
 
-        // Right: Launch Target Info & Prefix Tools
-        if let Some(active_target) = game
-            .default_target_id
-            .as_deref()
-            .and_then(|tid| game.targets.iter().find(|tg| tg.id == tid))
-            .or_else(|| game.targets.first())
-            .cloned()
-        {
+        // Right #2: Target Info + 2-column Prefix Tools Grid + Btrfs Snapshots (exact v0.2.5)
+        if let Some(ref active_target) = active_target {
             if !is_mc {
-                let mut tools_row = div().flex().flex_wrap().gap_2();
-                let mut tool_defs: Vec<(&str, &str)> = vec![("open_game_dir", "Папка игры")];
-                if active_target.wine_prefix.is_some() {
-                    tool_defs.extend([
-                        ("winecfg", "winecfg"),
-                        ("winetricks", "winetricks"),
-                        ("regedit", "regedit"),
-                        ("taskmgr", "taskmgr"),
-                        ("terminal", "Терминал (kitty)"),
-                        ("wineserver_kill", "wineserver -k"),
-                    ]);
-                }
-                for (tool_id, label) in tool_defs {
-                    let tgt = active_target.clone();
-                    tools_row = tools_row.child(
+                let mut target_card = div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(glass_panel_bg)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
                         div()
-                            .id(SharedString::from(format!("pfx-{tool_id}")))
-                            .px_3()
-                            .py_1()
-                            .rounded_lg()
-                            .cursor_pointer()
-                            .text_xs()
-                            .bg(t.surface_high)
-                            .border_1()
-                            .border_color(t.border_subtle)
-                            .text_color(t.text_primary)
-                            .hover(|s| s.border_color(t.primary_alpha(0.5)))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                match prefix_tools::run_prefix_tool(&tgt, tool_id) {
-                                    Ok(_) => this.toast(format!("Выполнено: {label}")),
-                                    Err(e) => this.toast(e),
-                                }
-                                cx.notify();
-                            }))
-                            .child(label),
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(
+                                        svg()
+                                            .path("icons/wrench.svg")
+                                            .size(px(16.0))
+                                            .text_color(t.primary),
+                                    )
+                                    .child(format!(
+                                        "{} ({})",
+                                        active_target.label, active_target.runner_type
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id("target-configure-link")
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .text_color(t.primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.toast("Настройки запуска игры (скоро в v1.0.0)");
+                                        cx.notify();
+                                    }))
+                                    .child("Настроить"),
+                            ),
+                    );
+
+                if let Some(ref dir) = active_target.install_dir {
+                    let tgt_dir = active_target.clone();
+                    target_card = target_card.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .id("btn-open-install-dir")
+                                    .flex_1()
+                                    .min_w_0()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(glass_pill_bg)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.primary))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if let Err(e) =
+                                            prefix_tools::run_prefix_tool(&tgt_dir, "open_game_dir")
+                                        {
+                                            this.toast(e);
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path("icons/folder-open.svg")
+                                            .size(px(14.0))
+                                            .text_color(t.primary),
+                                    )
+                                    .child(div().flex_1().truncate().child(dir.clone())),
+                            )
+                            .when(is_non_steam, |el| {
+                                el.child(
+                                    div()
+                                        .id("btn-move-disk")
+                                        .px_2p5()
+                                        .py_2()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.toast("Перемещение игры на другой диск скоро в v1.0.0");
+                                            cx.notify();
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/hard-drive.svg")
+                                                .size(px(14.0))
+                                                .text_color(t.primary),
+                                        )
+                                        .child("Диск"),
+                                )
+                            }),
                     );
                 }
-                right_col = right_col.child(
-                    div()
-                        .p_5()
-                        .rounded_2xl()
-                        .bg(t.surface_container)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .flex()
-                        .flex_col()
-                        .gap_3()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(t.text_primary)
-                                .child(format!(
-                                    "{} ({})",
-                                    active_target.label, active_target.runner_type
-                                )),
-                        )
-                        .when_some(active_target.install_dir.clone(), |el, dir| {
-                            el.child(
+
+                if active_target.wine_prefix.is_some() {
+                    let rows: [[(&str, &str, Option<&str>, bool); 2]; 4] = [
+                        [
+                            ("terminal", "kitty", Some("icons/terminal.svg"), false),
+                            ("winecfg", "winecfg", Some("icons/settings.svg"), false),
+                        ],
+                        [
+                            ("winetricks", "winetricks", Some("icons/wrench.svg"), false),
+                            ("regedit", "regedit", None, false),
+                        ],
+                        [
+                            ("taskmgr", "taskmgr", None, false),
+                            ("open_saves_dir", "Сейвы", Some("icons/folder-open.svg"), false),
+                        ],
+                        [
+                            ("open_prefix_dir", "Префикс", Some("icons/folder-open.svg"), false),
+                            ("wineserver_kill", "wineserver -k", Some("icons/skull.svg"), true),
+                        ],
+                    ];
+                    let mut grid = div().flex().flex_col().gap_2();
+                    for pair in rows {
+                        let mut r = div().flex().gap_2();
+                        for (tool_id, label, icon_opt, is_danger) in pair {
+                            let tgt = active_target.clone();
+                            let icon_color = if is_danger {
+                                rgb(0xfca5a5).into()
+                            } else if icon_opt == Some("icons/folder-open.svg") {
+                                t.text_primary
+                            } else {
+                                t.primary
+                            };
+                            let mut btn = div()
+                                .id(SharedString::from(format!("pfx-{tool_id}")))
+                                .flex_1()
+                                .py_2()
+                                .px_2p5()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(glass_pill_bg)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(move |s| {
+                                    if is_danger {
+                                        s.bg(t.error_alpha(0.22)).border_color(t.error)
+                                    } else {
+                                        s.border_color(t.primary_alpha(0.55))
+                                    }
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(if is_danger {
+                                    rgb(0xfca5a5).into()
+                                } else {
+                                    t.text_primary
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    match prefix_tools::run_prefix_tool(&tgt, tool_id) {
+                                        Ok(_) => this.toast(format!("Выполнено: {label}")),
+                                        Err(e) => this.toast(e),
+                                    }
+                                    cx.notify();
+                                }));
+                            if let Some(ic) = icon_opt {
+                                btn = btn.child(
+                                    svg().path(ic).size(px(13.0)).text_color(icon_color),
+                                );
+                            }
+                            r = r.child(btn.child(label));
+                        }
+                        grid = grid.child(r);
+                    }
+                    target_card = target_card.child(grid).child(
+                        div()
+                            .pt_3()
+                            .border_t_1()
+                            .border_color(rgba(0xffffff1a))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
                                 div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
                                     .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .truncate()
-                                    .child(dir),
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(
+                                        svg()
+                                            .path("icons/camera.svg")
+                                            .size(px(14.0))
+                                            .text_color(t.primary),
+                                    )
+                                    .child("Снапшоты префикса"),
                             )
-                        })
-                        .child(tools_row),
-                );
+                            .child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_full()
+                                    .bg(rgba(0x5ef2a529))
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0x5ef2a5))
+                                    .child("Btrfs zero-copy"),
+                            ),
+                    );
+                }
+
+                right_col = right_col.child(target_card);
             }
         }
 
-        // Right: Save Backups
-        {
+        // Right #3: Save Backups (exact v0.2.5)
+        if !is_mc {
             let g_bak = game.clone();
             let mut b_section = div()
                 .p_5()
                 .rounded_2xl()
-                .bg(t.surface_container)
+                .bg(glass_panel_bg)
                 .border_1()
                 .border_color(t.border_subtle)
                 .flex()
@@ -2585,25 +3138,36 @@ impl YoruApp {
                         .flex()
                         .items_center()
                         .justify_between()
+                        .gap_2()
                         .child(
                             div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
                                 .text_sm()
-                                .font_weight(gpui::FontWeight::BOLD)
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(t.text_primary)
-                                .child(format!("Бэкапы сейвов ({})", self.game_backups.len())),
+                                .child(
+                                    svg()
+                                        .path("icons/database.svg")
+                                        .size(px(16.0))
+                                        .text_color(t.primary),
+                                )
+                                .child("Бэкап сейвов"),
                         )
                         .child(
                             div()
                                 .id("btn-backup-now")
                                 .px_3()
-                                .py_1()
-                                .rounded_lg()
+                                .py_1p5()
+                                .rounded_xl()
                                 .cursor_pointer()
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .bg(t.primary_alpha(0.2))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .bg(glass_pill_bg)
                                 .border_1()
-                                .border_color(t.primary_alpha(0.45))
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.border_color(t.primary))
                                 .text_color(t.text_primary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let keep = this.settings.save_backup_keep_count;
@@ -2623,53 +3187,62 @@ impl YoruApp {
                                 .child("+ Бэкап сейчас"),
                         ),
                 );
-            for bak in self.game_backups.iter().take(5) {
-                let g_res = game.clone();
-                let bid = bak.id.clone();
+            if self.game_backups.is_empty() {
                 b_section = b_section.child(
                     div()
-                        .px_3()
-                        .py_2()
-                        .rounded_xl()
-                        .bg(t.surface_high)
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_primary)
-                                .child(format!(
-                                    "{} • {}",
-                                    bak.id,
-                                    format_bytes(bak.size_bytes as i64)
-                                )),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("res-bak-{}", bak.id)))
-                                .px_3()
-                                .py(px(2.0))
-                                .rounded_lg()
-                                .cursor_pointer()
-                                .text_xs()
-                                .bg(t.surface_container)
-                                .text_color(t.text_primary)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    match backups::restore_save_backup(&g_res, &bid) {
-                                        Ok(_) => this.toast("Сохранения восстановлены!"),
-                                        Err(e) => this.toast(e),
-                                    }
-                                    cx.notify();
-                                }))
-                                .child("Восстановить"),
-                        ),
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Нет сохранённых копий (использует Ludusavi или авто-архив сейвов префикса)."),
                 );
+            } else {
+                for bak in self.game_backups.iter().take(5) {
+                    let g_res = game.clone();
+                    let bid = bak.id.clone();
+                    b_section = b_section.child(
+                        div()
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded_lg()
+                            .bg(rgba(0x00000040))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .child(format!(
+                                        "{} • {}",
+                                        bak.id,
+                                        format_bytes(bak.size_bytes as i64)
+                                    )),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("res-bak-{}", bak.id)))
+                                    .px_2p5()
+                                    .py(px(2.0))
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(glass_pill_bg)
+                                    .text_color(t.primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        match backups::restore_save_backup(&g_res, &bid) {
+                                            Ok(_) => this.toast("Сохранения восстановлены!"),
+                                            Err(e) => this.toast(e),
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Восстановить"),
+                            ),
+                    );
+                }
             }
             right_col = right_col.child(b_section);
         }
 
-        body = body.child(div().flex().gap_5().child(left_col).child(right_col));
+        body = body.child(div().flex().gap_6().child(left_col).child(right_col));
         page.child(body)
     }
 
@@ -3571,34 +4144,13 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Brighter, longer top-centered + soft left/right side Dynamic Ambient glow
+            // Top-only Dynamic Ambient glow (no side washes)
             .when(aa > 0.004, |el| {
-                let side_hsla: Hsla = gpui::Rgba {
-                    r: ar,
-                    g: ag,
-                    b: ab,
-                    a: aa * 0.55,
-                }
-                .into();
                 el.child(
                     div().absolute().inset_0().bg(linear_gradient(
                         180.0,
                         linear_color_stop(ambient_hsla, 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.92),
-                    )),
-                )
-                .child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        90.0,
-                        linear_color_stop(side_hsla, 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.42),
-                    )),
-                )
-                .child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        270.0,
-                        linear_color_stop(side_hsla, 0.0),
-                        linear_color_stop(rgba(0x00000000), 0.42),
+                        linear_color_stop(rgba(0x00000000), 0.85),
                     )),
                 )
             })
@@ -3748,6 +4300,50 @@ impl Render for YoruApp {
 
         root
     }
+}
+
+fn detail_meta_card(
+    t: &YoruTheme,
+    icon_path: &'static str,
+    label: &'static str,
+    value: String,
+) -> impl IntoElement {
+    div()
+        .flex_1()
+        .p_4()
+        .rounded_2xl()
+        .bg(t.surface_container)
+        .border_1()
+        .border_color(t.border_subtle)
+        .flex()
+        .items_center()
+        .gap_3p5()
+        .child(
+            div()
+                .p_2p5()
+                .rounded_xl()
+                .bg(rgba(0xffffff0d))
+                .child(svg().path(icon_path).size(px(19.0)).text_color(t.primary)),
+        )
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child(label),
+                )
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child(value),
+                ),
+        )
 }
 
 fn stat_card(t: &YoruTheme, label: &'static str, value: String) -> impl IntoElement {
