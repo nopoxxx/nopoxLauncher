@@ -3,6 +3,7 @@
   import { resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
+  import { smoothScroll } from "../lib/smoothScroll";
   import type { Collection, Game } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
@@ -379,7 +380,7 @@
   </div>
 
   <!-- Main scrollable content -->
-  <div class="flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8">
+  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8">
     {#if games.length === 0}
       <div class="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-20 gap-4">
         <div

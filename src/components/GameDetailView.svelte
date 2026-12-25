@@ -38,6 +38,7 @@
   import { uiAudio } from "../lib/audio";
   import { formatBytes, formatHltb, formatPlaytime, formatRelativeDate } from "../lib/format";
   import { t, type Lang } from "../lib/i18n";
+  import { smoothScroll } from "../lib/smoothScroll";
   import type {
     AchievementItem,
     Collection,
@@ -355,15 +356,16 @@
 </script>
 
 <!-- Single-screen scrollable GOG Galaxy Game Detail (ZERO TABS!) -->
-<div class="h-full overflow-y-auto relative">
+<div use:smoothScroll class="scroll-gpu h-full overflow-y-auto relative">
   <!-- Hero Banner 16:9 -->
-  <div class="relative w-full h-[340px] overflow-hidden">
+  <div class="paint-contain relative w-full h-[340px] overflow-hidden">
     {#if heroSrc && !heroFailed}
       <img
         src={heroSrc}
         alt={game.title}
+        decoding="async"
         onerror={() => (heroFailed = true)}
-        class="w-full h-full object-cover object-center scale-[1.02]"
+        class="w-full h-full object-cover object-center"
       />
     {:else}
       <div
@@ -473,11 +475,12 @@
           <img
             src={logoSrc}
             alt={game.title}
+            decoding="async"
             onerror={() => (logoFailed = true)}
-            class="max-h-24 max-w-md object-contain object-left drop-shadow-2xl"
+            class="max-h-24 max-w-md object-contain object-left"
           />
         {:else}
-          <h1 class="text-4xl font-extrabold tracking-tight drop-shadow-xl">{game.title}</h1>
+          <h1 class="text-4xl font-extrabold tracking-tight">{game.title}</h1>
         {/if}
       </div>
 

@@ -17,6 +17,7 @@
   import { uiAudio } from "../lib/audio";
   import { formatPlaytime, formatRelativeDate } from "../lib/format";
   import type { Lang } from "../lib/i18n";
+  import { smoothScroll } from "../lib/smoothScroll";
   import type { Game, GlobalStats, PrismInstance } from "../lib/types";
 
   let {
@@ -178,7 +179,7 @@
     </button>
   </header>
 
-  <div class="flex-1 overflow-y-auto px-8 py-6">
+  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
     <div class="max-w-6xl mx-auto flex flex-col gap-6 pb-10">
       <!-- KPI Row -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">

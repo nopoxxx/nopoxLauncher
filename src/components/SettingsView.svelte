@@ -21,6 +21,7 @@
   import { uiAudio } from "../lib/audio";
   import { formatBytes } from "../lib/format";
   import { t } from "../lib/i18n";
+  import { smoothScroll } from "../lib/smoothScroll";
   import type { AppSettings, DiskLibraryInfo, GitSyncStatus, InirPalette } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
 
@@ -150,7 +151,7 @@
   }
 </script>
 
-<div class="h-full overflow-y-auto px-8 py-6">
+<div use:smoothScroll class="scroll-gpu h-full overflow-y-auto px-8 py-6">
   <div class="max-w-3xl mx-auto flex flex-col gap-6 pb-10">
     <div class="flex items-center justify-between">
       <h1 class="text-2xl font-bold">{t(draft.language, "settingsTitle")}</h1>

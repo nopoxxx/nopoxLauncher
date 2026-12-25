@@ -45,6 +45,17 @@ body,
 }
 
 .app-shell {
+  position: relative;
+  background: rgba(var(--rgb-surface-dim), var(--glass-opacity));
+}
+
+.app-shell::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 0;
+  transform: translateZ(0);
   background: radial-gradient(
       120% 90% at 10% 0%,
       rgba(var(--rgb-primary), 0.14) 0%,
@@ -54,8 +65,22 @@ body,
       90% 80% at 95% 100%,
       rgba(var(--rgb-secondary), 0.1) 0%,
       transparent 55%
-    ),
-    rgba(var(--rgb-surface-dim), var(--glass-opacity));
+    );
+}
+
+.app-shell > * {
+  position: relative;
+  z-index: 1;
+}
+
+.scroll-gpu {
+  transform: translateZ(0);
+  will-change: scroll-position;
+  contain: layout style paint;
+}
+
+.paint-contain {
+  contain: content;
 }
 
 .glass-sidebar {

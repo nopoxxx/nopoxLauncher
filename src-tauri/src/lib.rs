@@ -23,6 +23,7 @@ use discord_rpc::DiscordRpc;
 use downloads::DownloadManager;
 use runners::RunningTracker;
 use std::sync::Arc;
+use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -49,6 +50,18 @@ pub fn run() {
         })
         .setup(move |app| {
             let handle = app.handle().clone();
+            #[cfg(target_os = "linux")]
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.with_webview(|wv| {
+                    use webkit2gtk::{HardwareAccelerationPolicy, SettingsExt, WebViewExt};
+                    if let Some(settings) = wv.inner().settings() {
+                        settings.set_hardware_acceleration_policy(
+                            HardwareAccelerationPolicy::Always,
+                        );
+                        settings.set_enable_smooth_scrolling(true);
+                    }
+                });
+            }
             theme_sync::spawn_inir_watcher(handle.clone(), Some(inir_path));
             let _ = tray::setup_tray(&handle, db_setup, tracker_setup, discord_setup, downloads_setup);
             Ok(())

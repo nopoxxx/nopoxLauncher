@@ -16,6 +16,7 @@
   import { uiAudio } from "../lib/audio";
   import { formatBytes } from "../lib/format";
   import type { Lang } from "../lib/i18n";
+  import { smoothScroll } from "../lib/smoothScroll";
   import type {
     InstalledProton,
     MangoHudConfig,
@@ -238,7 +239,7 @@
     </div>
   </header>
 
-  <div class="flex-1 overflow-y-auto px-8 py-6">
+  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
     <!-- 1. PROTONPLUS -->
     {#if activeTool === "proton"}
       <div class="max-w-5xl mx-auto flex flex-col gap-6 pb-10">
