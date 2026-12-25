@@ -6,14 +6,26 @@ use crate::models::{
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Emitter};
 
+fn pick_free_local_port() -> Result<u16, String> {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .map_err(|e| format!("Не удалось подобрать свободный порт для aria2c: {e}"))?;
+    let port = listener
+        .local_addr()
+        .map_err(|e| format!("Не удалось получить порт aria2c: {e}"))?
+        .port();
+    drop(listener);
+    Ok(port)
+}
+
 pub struct DownloadManager {
-    rpc_port: u16,
+    rpc_port: AtomicU16,
     rpc_secret: String,
     child: Mutex<Option<Child>>,
     auto_paused: AtomicBool,
@@ -23,7 +35,7 @@ pub struct DownloadManager {
 impl Default for DownloadManager {
     fn default() -> Self {
         Self {
-            rpc_port: 16800,
+            rpc_port: AtomicU16::new(0),
             rpc_secret: uuid::Uuid::new_v4().to_string().replace('-', ""),
             child: Mutex::new(None),
             auto_paused: AtomicBool::new(false),
@@ -59,24 +71,29 @@ impl DownloadManager {
             return Err("Lock poisoned".to_string());
         };
         if let Some(ref mut c) = *guard {
-            if c.try_wait().ok().flatten().is_none() {
+            if c.try_wait().ok().flatten().is_none() && self.rpc_port.load(Ordering::Relaxed) > 0 {
                 return Ok(true);
             }
         }
+
+        let port = pick_free_local_port()?;
+        let self_pid = std::process::id();
 
         let mut cmd = Command::new("aria2c");
         cmd.args([
             "--enable-rpc=true",
             "--rpc-listen-all=false",
-            &format!("--rpc-listen-port={}", self.rpc_port),
+            &format!("--rpc-listen-port={port}"),
             &format!("--rpc-secret={}", self.rpc_secret),
+            &format!("--stop-with-process={self_pid}"),
             "--enable-dht=true",
+            "--enable-peer-exchange=true",
+            "--bt-enable-lpd=true",
             "--seed-time=0",
             "--continue=true",
             "--max-connection-per-server=8",
             "--split=8",
             "--file-allocation=none",
-            "--bt-enable-lpd=true",
             "--quiet=true",
         ]);
         if max_down_kbps > 0 {
@@ -87,16 +104,36 @@ impl DownloadManager {
         }
         cmd.stdout(Stdio::null()).stderr(Stdio::null());
 
-        let child = cmd
+        let mut child = cmd
             .spawn()
             .map_err(|e| format!("Не удалось запустить aria2c: {e}"))?;
+
+        // Wait briefly until our private aria2c actually accepts RPC connections
+        let mut ready = false;
+        for _ in 0..30 {
+            if let Ok(Some(status)) = child.try_wait() {
+                return Err(format!("aria2c завершился сразу после запуска ({status})"));
+            }
+            if TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                ready = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+
+        self.rpc_port.store(port, Ordering::Relaxed);
         *guard = Some(child);
-        // Brief pause so RPC socket binds cleanly
-        std::thread::sleep(std::time::Duration::from_millis(220));
+        if !ready {
+            std::thread::sleep(std::time::Duration::from_millis(120));
+        }
         Ok(true)
     }
 
     async fn rpc_call(&self, method: &str, mut params: Vec<Value>) -> Result<Value, String> {
+        let port = self.rpc_port.load(Ordering::Relaxed);
+        if port == 0 {
+            return Err("aria2c RPC ещё не запущен".to_string());
+        }
         let mut full_params = Vec::with_capacity(params.len() + 1);
         full_params.push(json!(format!("token:{}", self.rpc_secret)));
         full_params.append(&mut params);
@@ -108,7 +145,7 @@ impl DownloadManager {
             "params": full_params
         });
 
-        let url = format!("http://127.0.0.1:{}/jsonrpc", self.rpc_port);
+        let url = format!("http://127.0.0.1:{port}/jsonrpc");
         let client = reqwest::Client::new();
         let resp = client
             .post(&url)
@@ -335,6 +372,15 @@ impl DownloadManager {
             status = self
                 .rpc_call("aria2.tellStatus", vec![json!(&current_gid)])
                 .await?;
+        }
+
+        if status.get("status").and_then(|v| v.as_str()) == Some("error") {
+            let msg = status
+                .get("errorMessage")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Не удалось получить метаданные торрента");
+            return Err(msg.to_string());
         }
 
         let bt_name = status
@@ -648,7 +694,10 @@ impl DownloadManager {
             return;
         }
         self.auto_paused.store(true, Ordering::Relaxed);
-        let port = self.rpc_port;
+        let port = self.rpc_port.load(Ordering::Relaxed);
+        if port == 0 {
+            return;
+        }
         let secret = self.rpc_secret.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
@@ -676,7 +725,10 @@ impl DownloadManager {
         if !self.auto_paused.swap(false, Ordering::Relaxed) {
             return;
         }
-        let port = self.rpc_port;
+        let port = self.rpc_port.load(Ordering::Relaxed);
+        if port == 0 {
+            return;
+        }
         let secret = self.rpc_secret.clone();
         std::thread::spawn(move || {
             let rt = tokio::runtime::Builder::new_current_thread()
