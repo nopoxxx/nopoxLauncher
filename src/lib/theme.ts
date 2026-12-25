@@ -134,12 +134,36 @@ export function hashTitleToAmbientRgb(title: string): string {
   return `${Math.round((r + m) * 255)}, ${Math.round((g + m) * 255)}, ${Math.round((b + m) * 255)}`;
 }
 
+let activeAmbientSlot: "a" | "b" = "a";
+let currentAmbientRgb: string | null = null;
+
+/**
+ * True dual-layer GPU crossfade for dynamic ambient background glow.
+ * Alternates between two fixed gradient layers so moving from card A to card B
+ * smoothly crossfades colors over 850ms instead of snapping abruptly.
+ */
 export function setDynamicAmbientColor(rgb: string | null): void {
   const root = document.documentElement;
-  if (rgb) {
-    root.style.setProperty("--ambient-rgb", rgb);
-    root.style.setProperty("--ambient-opacity", "1");
+  if (!rgb) {
+    currentAmbientRgb = null;
+    root.style.setProperty("--ambient-op-a", "0");
+    root.style.setProperty("--ambient-op-b", "0");
+    return;
+  }
+
+  if (rgb === currentAmbientRgb) return;
+  currentAmbientRgb = rgb;
+
+  const nextSlot: "a" | "b" = activeAmbientSlot === "a" ? "b" : "a";
+  activeAmbientSlot = nextSlot;
+
+  if (nextSlot === "a") {
+    root.style.setProperty("--ambient-rgb-a", rgb);
+    root.style.setProperty("--ambient-op-a", "1");
+    root.style.setProperty("--ambient-op-b", "0");
   } else {
-    root.style.setProperty("--ambient-opacity", "0");
+    root.style.setProperty("--ambient-rgb-b", rgb);
+    root.style.setProperty("--ambient-op-b", "1");
+    root.style.setProperty("--ambient-op-a", "0");
   }
 }

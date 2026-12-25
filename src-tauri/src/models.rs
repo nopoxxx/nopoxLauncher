@@ -100,6 +100,7 @@ pub struct Collection {
     pub id: String,
     pub name: String,
     pub icon: Option<String>,
+    pub filter_json: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

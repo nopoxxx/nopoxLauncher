@@ -426,6 +426,116 @@ fn is_art_missing(path: &Option<String>) -> bool {
     }
 }
 
+/// Auto-fetch missing art (poster, hero, logo) and metadata for a single game.
+pub async fn auto_fetch_game_art(db: &Database, game_id: &str) -> Result<bool, String> {
+    let settings = db.get_settings()?;
+    let games = db.list_games()?;
+    let Some(game) = games.into_iter().find(|g| g.id == game_id) else {
+        return Ok(false);
+    };
+    if game.id == "prism-minecraft" {
+        return Ok(false);
+    }
+
+    let need_cover = is_art_missing(&game.cover_path);
+    let need_hero = is_art_missing(&game.hero_path);
+    let need_logo = is_art_missing(&game.logo_path);
+    let need_meta = game.description.is_none() || game.genres.is_empty();
+    if !need_cover && !need_hero && !need_logo && !need_meta {
+        return Ok(false);
+    }
+
+    let client = build_http_client()?;
+    let resolved_app_id = if let Some(ref id) = game.steam_app_id {
+        if !id.trim().is_empty() {
+            Some(id.clone())
+        } else {
+            resolve_steam_app_id_by_title(&client, &game.title).await
+        }
+    } else {
+        resolve_steam_app_id_by_title(&client, &game.title).await
+    };
+
+    let mut new_cover: Option<String> = None;
+    let mut new_hero: Option<String> = None;
+    let mut new_logo: Option<String> = None;
+
+    if need_cover {
+        if let Ok(list) = search_steamgriddb_assets(
+            &settings.steamgriddb_api_key,
+            &game.title,
+            resolved_app_id.as_deref(),
+            "grids",
+        )
+        .await
+        {
+            if let Some(first) = list.first() {
+                new_cover = Some(first.url.clone());
+            }
+        }
+    }
+    if need_hero {
+        if let Ok(list) = search_steamgriddb_assets(
+            &settings.steamgriddb_api_key,
+            &game.title,
+            resolved_app_id.as_deref(),
+            "heroes",
+        )
+        .await
+        {
+            if let Some(first) = list.first() {
+                new_hero = Some(first.url.clone());
+            }
+        }
+    }
+    if need_logo {
+        if let Ok(list) = search_steamgriddb_assets(
+            &settings.steamgriddb_api_key,
+            &game.title,
+            resolved_app_id.as_deref(),
+            "logos",
+        )
+        .await
+        {
+            if let Some(first) = list.first() {
+                new_logo = Some(first.url.clone());
+            }
+        }
+    }
+
+    let mut changed = false;
+    if new_cover.is_some() || new_hero.is_some() || new_logo.is_some() {
+        let _ = db.update_game_art(&game.id, new_cover, new_hero, new_logo);
+        changed = true;
+    }
+
+    if need_meta {
+        if let Ok(meta) =
+            fetch_rich_game_metadata(&game.title, resolved_app_id.as_deref(), &settings.language)
+                .await
+        {
+            if meta.description.is_some()
+                || !meta.genres.is_empty()
+                || meta.release_year.is_some()
+                || meta.steam_app_id.is_some()
+            {
+                let _ = db.update_game_rich_metadata(
+                    &game.id,
+                    meta.description.as_deref(),
+                    Some(&meta.genres),
+                    meta.release_year,
+                    meta.steam_app_id.as_deref(),
+                    meta.hltb_main_min,
+                    meta.hltb_extra_min,
+                );
+                changed = true;
+            }
+        }
+    }
+
+    Ok(changed)
+}
+
 /// Bulk auto-fetch missing posters, hero banners, logos, and metadata for the entire library.
 pub async fn auto_fetch_all_art(app: AppHandle, db: &Database) -> Result<BulkArtResult, String> {
     let settings = db.get_settings()?;

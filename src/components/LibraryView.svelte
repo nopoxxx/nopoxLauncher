@@ -1,16 +1,35 @@
 <script lang="ts">
-  import { EyeOff, Filter, Plus, RotateCcw, Search, Sparkles, Wand2 } from "lucide-svelte";
+  import {
+    EyeOff,
+    Filter,
+    Plus,
+    RotateCcw,
+    Save,
+    Search,
+    Sparkles,
+    X,
+    Zap,
+  } from "lucide-svelte";
   import { onDestroy } from "svelte";
   import { resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
+  import { libraryState } from "../lib/libraryState.svelte";
+  import {
+    cloneSmartFilter,
+    countActiveSmartFilters,
+    getGameDiskSizeBytes,
+    matchesSmartFilterConfig,
+    parseCollectionFilter,
+    type SmartFilterConfig,
+  } from "../lib/smartFilters";
   import { smoothScroll } from "../lib/smoothScroll";
   import {
     extractDominantRgb,
     hashTitleToAmbientRgb,
     setDynamicAmbientColor,
   } from "../lib/theme";
-  import type { BulkArtProgress, Collection, Game } from "../lib/types";
+  import type { Collection, Game } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
 
@@ -21,13 +40,12 @@
     runningGameIds,
     lang,
     dynamicAmbientEnabled = true,
-    bulkArtBusy = false,
-    bulkArtProgress = null,
     onOpenGame,
     onQuickPlay,
     onOpenAddModal,
     onSyncSteam,
-    onBulkFetchArt,
+    onCreateSmartCollection,
+    onUpdateSmartCollection,
   }: {
     games: Game[];
     collections: Collection[];
@@ -35,24 +53,83 @@
     runningGameIds: Set<string>;
     lang: Lang;
     dynamicAmbientEnabled?: boolean;
-    bulkArtBusy?: boolean;
-    bulkArtProgress?: BulkArtProgress | null;
     onOpenGame: (g: Game) => void;
     onQuickPlay: (g: Game) => void;
     onOpenAddModal: () => void;
     onSyncSteam: () => void;
-    onBulkFetchArt: () => void;
+    onCreateSmartCollection: (name: string, filter: SmartFilterConfig) => Promise<void>;
+    onUpdateSmartCollection: (collectionId: string, filter: SmartFilterConfig) => Promise<void>;
   } = $props();
 
-  let search = $state("");
-  let installedOnly = $state(true);
-  let showHidden = $state(false);
-  let smartFilter = $state<
-    "all" | "steam" | "local" | "merged" | "unplayed30" | "nearPlatinum" | "heavy" | "onlineFix"
-  >("all");
-  let sortBy = $state<"lastPlayed" | "title" | "playtime" | "size">("lastPlayed");
-
+  let filterMenuOpen = $state(false);
+  let filterMenuRoot: HTMLDivElement | undefined = $state();
+  let autoColName = $state("");
+  let savingAutoCol = $state(false);
   let ambientTimer: number | null = null;
+
+  const activeCollection = $derived(
+    selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null
+  );
+  const activeSmartCollectionFilter = $derived(parseCollectionFilter(activeCollection));
+
+  // When switching into an auto-collection, populate the editor draft with its filter
+  let filterDraft = $state<SmartFilterConfig>(cloneSmartFilter(libraryState.smartFilter));
+  $effect(() => {
+    if (activeSmartCollectionFilter) {
+      filterDraft = cloneSmartFilter(activeSmartCollectionFilter);
+    } else {
+      filterDraft = cloneSmartFilter(libraryState.smartFilter);
+    }
+  });
+
+  // Effective filter: auto-collection filter takes precedence when viewing an auto-collection
+  const effectiveFilter = $derived(
+    activeSmartCollectionFilter ? filterDraft : libraryState.smartFilter
+  );
+  const activeFilterCount = $derived(countActiveSmartFilters(effectiveFilter));
+
+  function applyDraftLive(next: SmartFilterConfig) {
+    filterDraft = next;
+    if (!activeSmartCollectionFilter) {
+      libraryState.smartFilter = cloneSmartFilter(next);
+    }
+  }
+
+  function handleResetFilters() {
+    uiAudio.playClick();
+    if (activeSmartCollectionFilter) {
+      filterDraft = cloneSmartFilter(null);
+    } else {
+      libraryState.resetSmartFilter();
+      filterDraft = cloneSmartFilter(null);
+    }
+  }
+
+  async function handleSaveSmartCollection() {
+    const trimmed = autoColName.trim();
+    if (!trimmed) return;
+    savingAutoCol = true;
+    try {
+      await onCreateSmartCollection(trimmed, cloneSmartFilter(filterDraft));
+      autoColName = "";
+      filterMenuOpen = false;
+      uiAudio.playSuccess();
+    } finally {
+      savingAutoCol = false;
+    }
+  }
+
+  async function handleUpdateCurrentSmartCollection() {
+    if (!activeCollection) return;
+    savingAutoCol = true;
+    try {
+      await onUpdateSmartCollection(activeCollection.id, cloneSmartFilter(filterDraft));
+      filterMenuOpen = false;
+      uiAudio.playSuccess();
+    } finally {
+      savingAutoCol = false;
+    }
+  }
 
   function handlePosterHover(g: Game, img: HTMLImageElement | null) {
     if (!dynamicAmbientEnabled) return;
@@ -61,7 +138,7 @@
       const rgb =
         (img ? extractDominantRgb(img, g.id) : null) ?? hashTitleToAmbientRgb(g.title);
       setDynamicAmbientColor(rgb);
-    }, 360);
+    }, 160);
   }
 
   function handlePosterLeave() {
@@ -71,22 +148,21 @@
     }
     ambientTimer = window.setTimeout(() => {
       setDynamicAmbientColor(null);
-    }, 450);
+    }, 380);
   }
 
   onDestroy(() => {
     if (ambientTimer !== null) clearTimeout(ambientTimer);
     setDynamicAmbientColor(null);
   });
-  let cardSize = $state<"S" | "M" | "L">(
-    (typeof localStorage !== "undefined" &&
-      (localStorage.getItem("nopox_card_size") as "S" | "M" | "L" | null)) ||
-      "M"
-  );
 
   const cardWidthStyle = $derived.by(() => {
-    if (cardSize === "S") return "grid-template-columns: repeat(auto-fill, minmax(145px, 165px));";
-    if (cardSize === "L") return "grid-template-columns: repeat(auto-fill, minmax(215px, 245px));";
+    if (libraryState.cardSize === "S") {
+      return "grid-template-columns: repeat(auto-fill, minmax(145px, 165px));";
+    }
+    if (libraryState.cardSize === "L") {
+      return "grid-template-columns: repeat(auto-fill, minmax(215px, 245px));";
+    }
     return "grid-template-columns: repeat(auto-fill, minmax(175px, 200px));";
   });
 
@@ -97,61 +173,39 @@
     { value: "size", label: t(lang, "sortSize") },
   ]);
 
-  const activeCollection = $derived(
-    selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null
-  );
+  const sourceOptions = $derived([
+    { value: "all", label: t(lang, "filterAll") },
+    { value: "steam", label: t(lang, "filterSteam") },
+    { value: "local", label: t(lang, "filterLocal") },
+    { value: "merged", label: t(lang, "filterMerged") },
+  ]);
 
-  function getDiskSize(g: Game): number {
-    return g.targets.reduce((acc, tgt) => Math.max(acc, tgt.diskSizeBytes ?? 0), 0);
-  }
+  const playedModeOptions = $derived([
+    { value: "any", label: lang === "ru" ? "Любой" : "Any" },
+    { value: "unplayedDays", label: lang === "ru" ? "Не играл > N дней" : "Unplayed > N days" },
+    { value: "recentDays", label: lang === "ru" ? "Играл за N дней" : "Played within N days" },
+  ]);
 
-  function matchesSmartFilter(g: Game, filter: typeof smartFilter): boolean {
-    if (filter === "all") return true;
-    if (filter === "steam") return g.targets.some((t) => t.runnerType === "steam");
-    if (filter === "local") return g.targets.some((t) => t.runnerType !== "steam");
-    if (filter === "merged") return g.targets.length >= 2;
-    if (filter === "unplayed30") {
-      const cutoff = Math.floor(Date.now() / 1000) - 30 * 86400;
-      return !g.lastPlayedAt || g.lastPlayedAt < cutoff;
-    }
-    if (filter === "nearPlatinum") {
-      return (
-        g.achievementTotal > 0 &&
-        g.achievementUnlocked < g.achievementTotal &&
-        g.achievementUnlocked / g.achievementTotal >= 0.8
-      );
-    }
-    if (filter === "heavy") {
-      return getDiskSize(g) >= 50 * 1024 * 1024 * 1024;
-    }
-    if (filter === "onlineFix") {
-      const hasOverride = g.targets.some((tgt) =>
-        Object.keys(tgt.dllOverrides ?? {}).some((k) =>
-          k.toLowerCase().includes("onlinefix")
-        )
-      );
-      const hasTagOrGenre = [...g.tags, ...(g.genres ?? [])].some((x) => {
-        const low = x.toLowerCase();
-        return (
-          low.includes("online") ||
-          low.includes("multiplayer") ||
-          low.includes("co-op") ||
-          low.includes("кооп") ||
-          low.includes("мультиплеер") ||
-          low.includes("сетев")
-        );
-      });
-      return hasOverride || hasTagOrGenre;
-    }
-    return true;
-  }
+  const achModeOptions = $derived([
+    { value: "any", label: lang === "ru" ? "Любые" : "Any" },
+    { value: "minPct", label: lang === "ru" ? "Открыто >= N%" : "Unlocked >= N%" },
+    { value: "nearPlatinum", label: lang === "ru" ? "Почти 100% (>=80%)" : "Near 100% (>=80%)" },
+    { value: "platinum", label: lang === "ru" ? "Закрыто на 100%" : "100% Completed" },
+  ]);
 
-  const baseVisibleGames = $derived.by(() => {
-    const q = search.trim().toLowerCase();
-    return games.filter((g) => {
-      if (showHidden ? !g.isHidden : g.isHidden) return false;
-      if (selectedCollectionId && !g.collections.includes(selectedCollectionId)) return false;
-      if (installedOnly && !g.targets.some((t) => t.isInstalled)) return false;
+  const filteredGames = $derived.by(() => {
+    const q = libraryState.search.trim().toLowerCase();
+    const list = games.filter((g) => {
+      if (libraryState.showHidden ? !g.isHidden : g.isHidden) return false;
+      if (libraryState.installedOnly && !g.targets.some((t) => t.isInstalled)) return false;
+
+      // Manual collection vs Auto-collection
+      if (selectedCollectionId && !activeSmartCollectionFilter) {
+        if (!g.collections.includes(selectedCollectionId)) return false;
+      }
+
+      if (!matchesSmartFilterConfig(g, effectiveFilter)) return false;
+
       if (q) {
         const titleHit = g.title.toLowerCase().includes(q);
         const tagHit = g.tags.some((tg) => tg.toLowerCase().includes(q));
@@ -160,51 +214,26 @@
       }
       return true;
     });
-  });
 
-  const smartFilterItems = $derived(
-    [
-      { id: "all" as const, label: t(lang, "filterAll") },
-      { id: "steam" as const, label: t(lang, "filterSteam") },
-      { id: "local" as const, label: t(lang, "filterLocal") },
-      { id: "merged" as const, label: t(lang, "filterMerged") },
-      {
-        id: "unplayed30" as const,
-        label: lang === "ru" ? "Не играл > 30д" : "Unplayed > 30d",
-      },
-      {
-        id: "nearPlatinum" as const,
-        label: lang === "ru" ? "Почти платина" : "Near Platinum",
-      },
-      {
-        id: "heavy" as const,
-        label: lang === "ru" ? "> 50 ГБ" : "> 50 GB",
-      },
-      {
-        id: "onlineFix" as const,
-        label: lang === "ru" ? "Онлайн / Online-Fix" : "Online / Co-op",
-      },
-    ].map((item) => ({
-      ...item,
-      count:
-        item.id === "all"
-          ? baseVisibleGames.length
-          : baseVisibleGames.filter((g) => matchesSmartFilter(g, item.id)).length,
-    }))
-  );
-
-  const filteredGames = $derived.by(() => {
-    const list = baseVisibleGames.filter((g) => matchesSmartFilter(g, smartFilter));
     return [...list].sort((a, b) => {
-      if (sortBy === "title") return a.title.localeCompare(b.title);
-      if (sortBy === "playtime") return b.totalPlaytimeSec - a.totalPlaytimeSec;
-      if (sortBy === "size") return getDiskSize(b) - getDiskSize(a);
+      if (libraryState.sortBy === "title") return a.title.localeCompare(b.title);
+      if (libraryState.sortBy === "playtime") return b.totalPlaytimeSec - a.totalPlaytimeSec;
+      if (libraryState.sortBy === "size") {
+        return getGameDiskSizeBytes(b) - getGameDiskSizeBytes(a);
+      }
       return (b.lastPlayedAt ?? 0) - (a.lastPlayedAt ?? 0) || a.title.localeCompare(b.title);
     });
   });
 
   const pinnedAndRecent = $derived.by(() => {
-    if (search.trim() || selectedCollectionId || showHidden || smartFilter !== "all") return [];
+    if (
+      libraryState.search.trim() ||
+      selectedCollectionId ||
+      libraryState.showHidden ||
+      activeFilterCount > 0
+    ) {
+      return [];
+    }
     const pinned = filteredGames.filter((g) => g.isPinned);
     const recent = filteredGames.filter((g) => !g.isPinned && g.lastPlayedAt && g.lastPlayedAt > 0);
     return [...pinned, ...recent].slice(0, 8);
@@ -212,10 +241,7 @@
 
   function setCardSize(sz: "S" | "M" | "L") {
     uiAudio.playClick();
-    cardSize = sz;
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem("nopox_card_size", sz);
-    }
+    libraryState.setCardSize(sz);
   }
 
   // Konami Code Cover Gravity Easter Egg (↑ ↑ ↓ ↓ ← → ← → B A)
@@ -247,42 +273,40 @@
     h: number;
   }
   let physCards = $state<PhysCard[]>([]);
-  let dragIdx: number | null = null;
+  let dragIdx = $state<number | null>(null);
   let dragOffsetX = 0;
   let dragOffsetY = 0;
   let lastPointerX = 0;
   let lastPointerY = 0;
   let rafId: number | null = null;
-  let libraryRootEl: HTMLDivElement | undefined = $state();
   let arenaEl: HTMLDivElement | undefined = $state();
+  let libraryRootEl: HTMLDivElement | undefined = $state();
 
   function startGravityMode() {
-    if (!libraryRootEl) return;
-    const rootRect = libraryRootEl.getBoundingClientRect();
-    const nodes = Array.from(
-      libraryRootEl.querySelectorAll<HTMLElement>("[data-poster-game-id]")
-    );
-    const byId = new Map(games.map((g) => [g.id, g]));
+    const rootRect = libraryRootEl?.getBoundingClientRect();
+    if (!rootRect) return;
 
+    const gameById = new Map(filteredGames.map((g) => [g.id, g]));
+    const posterNodes = libraryRootEl?.querySelectorAll<HTMLElement>("[data-poster-game-id]") ?? [];
     const spawned: PhysCard[] = [];
-    nodes.forEach((el, idx) => {
+
+    posterNodes.forEach((el, idx) => {
       const gid = el.dataset.posterGameId;
       if (!gid) return;
-      const game = byId.get(gid);
-      if (!game) return;
+      const g = gameById.get(gid);
+      if (!g) return;
       const r = el.getBoundingClientRect();
-      // Only detach cards that are currently visible inside the viewport
-      if (r.bottom < rootRect.top || r.top > rootRect.bottom || r.width < 10) return;
+      if (r.bottom < rootRect.top || r.top > rootRect.bottom) return;
+
+      const isPrism = g.id === "prism-minecraft" || g.targets.some((t) => t.runnerType === "prism");
       spawned.push({
-        key: `${gid}-${idx}`,
-        game,
-        coverSrc:
-          resolveMediaSrc(game.coverPath) ??
-          (game.id === "prism-minecraft" ? "/assets/minecraft-poster.jpg" : null),
+        key: `${g.id}-${idx}`,
+        game: g,
+        coverSrc: resolveMediaSrc(g.coverPath) ?? (isPrism ? "/assets/minecraft-poster.jpg" : null),
         x: r.left - rootRect.left,
         y: r.top - rootRect.top,
-        vx: (Math.random() - 0.5) * 110,
-        vy: -35 - Math.random() * 65,
+        vx: (Math.random() - 0.5) * 160,
+        vy: -40 - Math.random() * 90,
         angle: 0,
         vAngle: (Math.random() - 0.5) * 48,
         w: r.width,
@@ -344,7 +368,17 @@
     uiAudio.playBack();
   }
 
+  function handleWindowClick(e: MouseEvent) {
+    if (filterMenuOpen && filterMenuRoot && !filterMenuRoot.contains(e.target as Node)) {
+      filterMenuOpen = false;
+    }
+  }
+
   function handleWindowKeydown(e: KeyboardEvent) {
+    if (filterMenuOpen && e.key === "Escape") {
+      filterMenuOpen = false;
+      return;
+    }
     if (gravityActive && e.key === "Escape") {
       stopGravityMode();
       return;
@@ -363,6 +397,7 @@
 </script>
 
 <svelte:window
+  onclick={handleWindowClick}
   onkeydown={handleWindowKeydown}
   onpointermove={(e) => {
     if (!gravityActive || dragIdx === null || !arenaEl) return;
@@ -386,16 +421,14 @@
 />
 
 <div bind:this={libraryRootEl} class="h-full flex flex-col overflow-hidden relative">
-  <!-- Spacious GOG-style top bar (draggable for niri/Wayland) -->
-  <header
-    class="px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4 border-b border-white/10"
-  >
-    <div class="flex items-center gap-3 flex-1 min-w-[260px] max-w-xl">
+  <!-- Spacious Top Bar -->
+  <header class="px-8 pt-6 pb-4 flex flex-wrap items-center justify-between gap-4 border-b border-white/10">
+    <div class="flex items-center gap-3 flex-1 min-w-[240px] max-w-xl">
       <div class="relative flex-1">
         <Search class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
         <input
           type="text"
-          bind:value={search}
+          bind:value={libraryState.search}
           placeholder={t(lang, "searchPlaceholder")}
           class="w-full pl-10 pr-4 py-2.5 rounded-xl text-sm bg-black/25 border border-white/10 focus:outline-none focus:border-[var(--accent)] transition-colors"
         />
@@ -403,16 +436,16 @@
     </div>
 
     <div class="flex items-center gap-2.5 flex-wrap">
-      <!-- Installed only toggle -->
+      <!-- Installed only toggle (persisted across navigation!) -->
       <button
         type="button"
         class="glass-pill px-3.5 py-2 rounded-xl text-xs font-medium cursor-pointer"
-        style={installedOnly
+        style={libraryState.installedOnly
           ? "background: rgba(var(--rgb-primary), 0.22); border-color: rgba(var(--rgb-primary), 0.5); color: var(--text-primary);"
           : "color: var(--text-secondary);"}
         onclick={() => {
           uiAudio.playClick();
-          installedOnly = !installedOnly;
+          libraryState.setInstalledOnly(!libraryState.installedOnly);
         }}
       >
         {t(lang, "installedOnly")}
@@ -422,46 +455,251 @@
       <button
         type="button"
         class="glass-pill px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
-        style={showHidden
+        style={libraryState.showHidden
           ? "background: rgba(var(--rgb-primary), 0.22); border-color: rgba(var(--rgb-primary), 0.5); color: var(--text-primary);"
           : "color: var(--text-secondary);"}
         onclick={() => {
           uiAudio.playClick();
-          showHidden = !showHidden;
+          libraryState.showHidden = !libraryState.showHidden;
         }}
       >
         <EyeOff class="w-3.5 h-3.5" />
         {t(lang, "showHidden")}
       </button>
 
-      <!-- Custom Glass Sort Select -->
-      <GlassSelect bind:value={sortBy} options={sortOptions} compact />
-
-      <!-- Bulk auto-fetch missing posters, heroes, logos & metadata -->
-      <button
-        type="button"
-        disabled={bulkArtBusy}
-        class="glass-pill px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-        title={lang === "ru"
-          ? "Подтянуть недостающие обложки, логотипы и метаданные для всей библиотеки"
-          : "Auto-fetch missing posters, heroes, logos & metadata for entire library"}
-        onmouseenter={() => uiAudio.playHover()}
-        onclick={() => {
-          uiAudio.playClick();
-          onBulkFetchArt();
-        }}
-      >
-        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)] {bulkArtBusy ? 'animate-spin' : ''}" />
-        <span>
-          {#if bulkArtBusy && bulkArtProgress}
-            {bulkArtProgress.current}/{bulkArtProgress.total}
-          {:else if bulkArtBusy}
-            ...
-          {:else}
-            {lang === "ru" ? "Одеть библиотеку" : "Auto-Art"}
+      <!-- Configurable Smart Filters Dropdown + Auto-Collection Builder -->
+      <div bind:this={filterMenuRoot} class="relative">
+        <button
+          type="button"
+          class="glass-pill px-3.5 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+          style={filterMenuOpen || activeFilterCount > 0
+            ? "background: rgba(var(--rgb-primary), 0.22); border-color: rgba(var(--rgb-primary), 0.55); color: var(--text-primary);"
+            : "color: var(--text-secondary);"}
+          onmouseenter={() => uiAudio.playHover()}
+          onclick={() => {
+            uiAudio.playClick();
+            filterMenuOpen = !filterMenuOpen;
+          }}
+        >
+          <Filter class="w-3.5 h-3.5" />
+          <span>{t(lang, "smartFilters")}</span>
+          {#if activeFilterCount > 0}
+            <span
+              class="px-1.5 py-0.2 rounded-md text-[10px] font-bold"
+              style="background: rgb(var(--rgb-primary)); color: var(--accent-fg);"
+            >
+              {activeFilterCount}
+            </span>
           {/if}
-        </span>
-      </button>
+        </button>
+
+        {#if filterMenuOpen}
+          <div
+            class="dropdown-enter absolute right-0 mt-2 w-[360px] z-50 rounded-2xl p-4 shadow-2xl border flex flex-col gap-3.5 text-xs"
+            style="background: rgba(var(--rgb-surface-container), 0.97); border-color: rgba(var(--rgb-outline), 0.45); backdrop-filter: blur(16px);"
+          >
+            <div class="flex items-center justify-between">
+              <div class="font-bold flex items-center gap-1.5">
+                <Filter class="w-3.5 h-3.5 text-[var(--accent)]" />
+                <span>
+                  {activeSmartCollectionFilter && activeCollection
+                    ? `${lang === "ru" ? "Фильтр автоколлекции" : "Auto-Collection Filter"}: ${activeCollection.name}`
+                    : lang === "ru"
+                      ? "Настройка умного фильтра"
+                      : "Smart Filter Builder"}
+                </span>
+              </div>
+              <button
+                type="button"
+                class="text-[11px] text-[var(--text-secondary)] hover:text-white flex items-center gap-1 cursor-pointer"
+                onclick={handleResetFilters}
+              >
+                <X class="w-3 h-3" />
+                {lang === "ru" ? "Сбросить" : "Reset"}
+              </button>
+            </div>
+
+            <!-- Source / Runner -->
+            <div class="flex flex-col gap-1">
+              <span class="text-[11px] text-[var(--text-secondary)]">
+                {lang === "ru" ? "Источник / раннер" : "Source / Runner"}
+              </span>
+              <GlassSelect
+                value={filterDraft.source}
+                options={sourceOptions}
+                compact
+                fullWidth
+                onchange={(v) =>
+                  applyDraftLive({ ...filterDraft, source: v as SmartFilterConfig["source"] })}
+              />
+            </div>
+
+            <!-- Last Played -->
+            <div class="grid grid-cols-3 gap-2 items-end">
+              <div class="col-span-2 flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {lang === "ru" ? "Последний запуск" : "Last Played"}
+                </span>
+                <GlassSelect
+                  value={filterDraft.playedMode}
+                  options={playedModeOptions}
+                  compact
+                  fullWidth
+                  onchange={(v) =>
+                    applyDraftLive({
+                      ...filterDraft,
+                      playedMode: v as SmartFilterConfig["playedMode"],
+                    })}
+                />
+              </div>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {lang === "ru" ? "Дней" : "Days"}
+                </span>
+                <input
+                  type="number"
+                  min="1"
+                  max="3650"
+                  disabled={filterDraft.playedMode === "any"}
+                  value={filterDraft.playedDays}
+                  oninput={(e) =>
+                    applyDraftLive({
+                      ...filterDraft,
+                      playedDays: Math.max(1, Number((e.currentTarget as HTMLInputElement).value) || 30),
+                    })}
+                  class="px-2.5 py-2 rounded-xl bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)] disabled:opacity-40"
+                />
+              </label>
+            </div>
+
+            <!-- Achievements -->
+            <div class="grid grid-cols-3 gap-2 items-end">
+              <div class="col-span-2 flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {lang === "ru" ? "Достижения" : "Achievements"}
+                </span>
+                <GlassSelect
+                  value={filterDraft.achMode}
+                  options={achModeOptions}
+                  compact
+                  fullWidth
+                  onchange={(v) =>
+                    applyDraftLive({ ...filterDraft, achMode: v as SmartFilterConfig["achMode"] })}
+                />
+              </div>
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">%</span>
+                <input
+                  type="number"
+                  min="0"
+                  max="100"
+                  disabled={filterDraft.achMode !== "minPct"}
+                  value={filterDraft.achMinPct}
+                  oninput={(e) =>
+                    applyDraftLive({
+                      ...filterDraft,
+                      achMinPct: Math.max(
+                        0,
+                        Math.min(100, Number((e.currentTarget as HTMLInputElement).value) || 0)
+                      ),
+                    })}
+                  class="px-2.5 py-2 rounded-xl bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)] disabled:opacity-40"
+                />
+              </label>
+            </div>
+
+            <!-- Min Disk Size + Tag / Genre / Override Keyword -->
+            <div class="grid grid-cols-3 gap-2">
+              <label class="flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {lang === "ru" ? "Мин. ГБ" : "Min GB"}
+                </span>
+                <input
+                  type="number"
+                  min="0"
+                  max="2000"
+                  value={filterDraft.minSizeGb}
+                  oninput={(e) =>
+                    applyDraftLive({
+                      ...filterDraft,
+                      minSizeGb: Math.max(0, Number((e.currentTarget as HTMLInputElement).value) || 0),
+                    })}
+                  class="px-2.5 py-2 rounded-xl bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)]"
+                />
+              </label>
+              <label class="col-span-2 flex flex-col gap-1">
+                <span class="text-[11px] text-[var(--text-secondary)]">
+                  {lang === "ru" ? "Тег / жанр / DLL" : "Tag / Genre / DLL"}
+                </span>
+                <input
+                  type="text"
+                  value={filterDraft.keyword}
+                  placeholder="OnlineFix, RPG, Co-op..."
+                  oninput={(e) =>
+                    applyDraftLive({
+                      ...filterDraft,
+                      keyword: (e.currentTarget as HTMLInputElement).value,
+                    })}
+                  class="px-2.5 py-2 rounded-xl bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)]"
+                />
+              </label>
+            </div>
+
+            <!-- Save as Auto-Collection OR Update Current Auto-Collection -->
+            <div class="pt-3 border-t border-white/10 flex flex-col gap-2">
+              {#if activeSmartCollectionFilter && activeCollection}
+                <button
+                  type="button"
+                  disabled={savingAutoCol}
+                  class="btn-primary w-full py-2 px-3 rounded-xl flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+                  onclick={handleUpdateCurrentSmartCollection}
+                >
+                  <Save class="w-3.5 h-3.5" />
+                  <span>
+                    {lang === "ru"
+                      ? `Сохранить фильтр «${activeCollection.name}»`
+                      : `Update "${activeCollection.name}" filter`}
+                  </span>
+                </button>
+              {/if}
+
+              <form
+                class="flex items-center gap-2"
+                onsubmit={(e) => {
+                  e.preventDefault();
+                  handleSaveSmartCollection();
+                }}
+              >
+                <input
+                  type="text"
+                  bind:value={autoColName}
+                  placeholder={lang === "ru" ? "Имя новой автоколлекции..." : "New auto-collection name..."}
+                  class="flex-1 px-3 py-2 rounded-xl bg-black/35 border border-white/10 focus:outline-none focus:border-[var(--accent)] text-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={savingAutoCol || !autoColName.trim()}
+                  class="glass-pill px-3 py-2 rounded-xl flex items-center gap-1.5 text-[var(--accent)] font-semibold cursor-pointer disabled:opacity-45 shrink-0"
+                  title={lang === "ru"
+                    ? "Создать автоколлекцию с текущим фильтром"
+                    : "Create auto-collection from current filter"}
+                >
+                  <Zap class="w-3.5 h-3.5" />
+                  <span>{lang === "ru" ? "Создать" : "Create"}</span>
+                </button>
+              </form>
+            </div>
+          </div>
+        {/if}
+      </div>
+
+      <!-- Custom Glass Sort Select (persisted!) -->
+      <GlassSelect
+        value={libraryState.sortBy}
+        options={sortOptions}
+        compact
+        onchange={(v) => libraryState.setSortBy(v as typeof libraryState.sortBy)}
+      />
 
       <!-- Add local game -->
       <button
@@ -479,39 +717,48 @@
     </div>
   </header>
 
-  <!-- Smart Filter bar + Poster Size (S / M / L) -->
-  <div class="px-8 py-3 flex items-center justify-between gap-4 text-xs">
-    <div class="flex items-center gap-1.5 flex-wrap">
-      <Filter class="w-3.5 h-3.5 text-[var(--text-secondary)] mr-1" />
-      {#each smartFilterItems as f (f.id)}
-        {#if f.id === "all" || f.id === "steam" || f.id === "local" || f.count > 0 || smartFilter === f.id}
+  <!-- Compact Sub-bar: Active Filter Summary + Poster Scale (S / M / L) -->
+  <div class="px-8 py-2.5 flex items-center justify-between gap-4 text-xs">
+    <div class="flex items-center gap-2 flex-wrap min-h-[26px]">
+      {#if activeSmartCollectionFilter && activeCollection}
+        <span class="glass-pill px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1.5 text-[var(--accent)] font-semibold">
+          <Zap class="w-3 h-3" />
+          <span>{lang === "ru" ? "Автоколлекция" : "Auto-Collection"}: {activeCollection.name}</span>
+        </span>
+      {/if}
+      {#if activeFilterCount > 0}
+        <button
+          type="button"
+          class="glass-pill px-2.5 py-1 rounded-lg text-[11px] flex items-center gap-1 text-[var(--text-secondary)] hover:text-white cursor-pointer"
+          onclick={() => (filterMenuOpen = true)}
+        >
+          <Filter class="w-3 h-3 text-[var(--accent)]" />
+          <span>
+            {lang === "ru"
+              ? `Активно условий: ${activeFilterCount}`
+              : `Active rules: ${activeFilterCount}`}
+          </span>
+        </button>
+        {#if !activeSmartCollectionFilter}
           <button
             type="button"
-            class="px-3 py-1 rounded-lg transition-all duration-300 flex items-center gap-1.5 cursor-pointer"
-            style={smartFilter === f.id
-              ? "background: rgba(var(--rgb-primary), 0.22); color: var(--text-primary);"
-              : "color: var(--text-secondary);"}
-            onclick={() => {
-              uiAudio.playClick();
-              smartFilter = f.id;
-            }}
+            class="text-[11px] text-[var(--text-secondary)] hover:text-white flex items-center gap-1 cursor-pointer"
+            onclick={handleResetFilters}
           >
-            <span>{f.label}</span>
-            {#if f.id !== "all"}
-              <span class="text-[10px] opacity-65">{f.count}</span>
-            {/if}
+            <X class="w-3 h-3" />
+            {lang === "ru" ? "Сбросить" : "Clear"}
           </button>
         {/if}
-      {/each}
+      {/if}
     </div>
 
     <!-- Poster scale control -->
-    <div class="glass-pill p-0.5 rounded-xl flex items-center gap-0.5">
+    <div class="glass-pill p-0.5 rounded-xl flex items-center gap-0.5 ml-auto">
       {#each ["S", "M", "L"] as sz}
         <button
           type="button"
           class="px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all cursor-pointer"
-          style={cardSize === sz
+          style={libraryState.cardSize === sz
             ? "background: rgba(var(--rgb-primary), 0.28); color: var(--text-primary);"
             : "color: var(--text-secondary);"}
           onclick={() => setCardSize(sz as "S" | "M" | "L")}
@@ -587,9 +834,18 @@
       <!-- Ultrawide-safe Responsive Poster Grid -->
       <section class="flex flex-col gap-4">
         <div class="flex items-center justify-between">
-          <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
-            {activeCollection ? `# ${activeCollection.name}` : t(lang, "allLibrary")}
-            <span class="ml-2 text-xs opacity-60">({filteredGames.length})</span>
+          <h2 class="text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] flex items-center gap-1.5">
+            {#if activeCollection}
+              {#if activeCollection.filterJson}
+                <Zap class="w-3.5 h-3.5 text-[var(--accent)]" />
+              {:else}
+                <span>#</span>
+              {/if}
+              <span>{activeCollection.name}</span>
+            {:else}
+              <span>{t(lang, "allLibrary")}</span>
+            {/if}
+            <span class="ml-1 text-xs opacity-60">({filteredGames.length})</span>
           </h2>
         </div>
 
@@ -614,14 +870,14 @@
     {/if}
   </div>
 
-  <!-- Seamless Konami Code 2D Gravity Overlay (no dark veil, exact poster detachment!) -->
+  <!-- Seamless Konami Code 2D Gravity Overlay -->
   {#if gravityActive}
     <div
       bind:this={arenaEl}
       class="absolute inset-0 z-40 overflow-hidden pointer-events-none select-none"
     >
       <div class="pointer-events-auto absolute top-5 left-1/2 -translate-x-1/2 z-50 glass-panel-strong px-5 py-2.5 rounded-2xl flex items-center gap-4 text-xs shadow-2xl border border-[var(--accent)]/50">
-        <span class="font-bold text-[var(--accent)]">🎮 KONAMI GRAVITY MODE</span>
+        <span class="font-bold text-[var(--accent)]">KONAMI GRAVITY MODE</span>
         <span class="text-[var(--text-secondary)]">
           {lang === "ru" ? "Хватай и швыряй постеры мышкой!" : "Grab & fling posters with your mouse!"}
         </span>
@@ -639,7 +895,7 @@
         <div
           role="presentation"
           class="pointer-events-auto absolute rounded-2xl overflow-hidden border border-white/25 shadow-2xl cursor-grab active:cursor-grabbing bg-black/70"
-          style="width: {card.w}px; height: {card.h}px; transform: translate3d({card.x}px, {card.y}px, 0) rotate({card.angle}deg);"
+          style="width: {card.w}px; height: {card.h}px; left: 0; top: 0; transform: translate3d({card.x}px, {card.y}px, 0) rotate({card.angle}deg); will-change: transform;"
           onpointerdown={(e) => {
             if (!arenaEl) return;
             const rect = arenaEl.getBoundingClientRect();
@@ -650,7 +906,8 @@
             dragOffsetY = py - card.y;
             lastPointerX = px;
             lastPointerY = py;
-            uiAudio.playClick();
+            card.vx = 0;
+            card.vy = 0;
           }}
         >
           {#if card.coverSrc}

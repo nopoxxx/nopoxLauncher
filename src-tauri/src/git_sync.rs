@@ -162,7 +162,7 @@ fn import_snapshot(db: &Database) -> Result<(), String> {
                 });
             }
             for c in bundle.collections {
-                let _ = db.create_collection(&c.name, c.icon.as_deref());
+                let _ = db.create_collection(&c.name, c.icon.as_deref(), c.filter_json.as_deref());
             }
             for (gid, api_name, ts, source) in bundle.unlocks {
                 let _ = db.record_achievement_unlock(&gid, &api_name, ts, &source, None);

@@ -135,7 +135,9 @@
     resolveMediaSrc(game.heroPath) ??
       (isPrismGame ? "/assets/minecraft-hero.jpg" : resolveMediaSrc(game.coverPath))
   );
-  const logoSrc = $derived(resolveMediaSrc(game.logoPath));
+  const logoSrc = $derived(
+    resolveMediaSrc(game.logoPath) ?? (isPrismGame ? "/assets/minecraft-logo.svg" : null)
+  );
   const tier = $derived((protonDb?.tier ?? game.protondbTier ?? "").toLowerCase());
   const achUnlockedCount = $derived(achievements.filter((a) => a.unlocked).length);
   const achProgressPct = $derived(
@@ -378,7 +380,7 @@
   }
 </script>
 
-<!-- Single-screen scrollable GOG Galaxy Game Detail (ZERO TABS!) -->
+<!-- Single-screen scrollable Game Detail (ZERO TABS) -->
 <div {@attach smoothScroll} class="scroll-gpu h-full overflow-y-auto relative">
   <!-- Hero Banner 16:9 -->
   <div class="detail-hero-enter paint-contain relative w-full h-[340px] overflow-hidden">
@@ -777,7 +779,7 @@
       </div>
 
       <div class="flex flex-wrap items-center gap-2">
-        {#each collections as col}
+        {#each collections.filter((c) => !c.filterJson) as col}
           <button
             type="button"
             class="px-2.5 py-1 rounded-lg text-[11px] font-medium border transition-all cursor-pointer"
@@ -1157,7 +1159,7 @@
         {/if}
       </div>
 
-      <!-- Right 1/3: Activity Chart + Full Lutris Prefix Tools & Btrfs Snapshots -->
+      <!-- Right 1/3: Activity Chart + Prefix Tools & Btrfs Snapshots -->
       <div class="flex flex-col gap-6">
         <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
           <div class="flex items-center gap-2 text-sm font-semibold">
@@ -1240,7 +1242,7 @@
             {/if}
 
             {#if activeTarget.runnerType === "umu" && activeTarget.winePrefix}
-              <!-- All 9 Lutris Prefix Utilities -->
+              <!-- Prefix Utilities -->
               <div class="grid grid-cols-2 gap-2 text-[11px]">
                 <button type="button" class="glass-pill py-2 px-2.5 rounded-xl flex items-center gap-1.5 cursor-pointer" onclick={() => invokePrefixTool("kitty")}>
                   <Terminal class="w-3.5 h-3.5 text-[var(--accent)]" /> kitty

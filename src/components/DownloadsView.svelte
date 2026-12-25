@@ -424,7 +424,7 @@
         {/if}
       </section>
 
-      <!-- User-Added Hydra-Compatible JSON Sources (Zero built-in lists) -->
+      <!-- User-Added Custom JSON Sources (Zero built-in lists) -->
       <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -432,8 +432,8 @@
               <Globe class="w-4 h-4 text-[var(--accent)]" />
               <span>
                 {lang === "ru"
-                  ? "Пользовательские источники загрузок (Hydra JSON)"
-                  : "Custom Download Sources (Hydra JSON)"}
+                  ? "Пользовательские JSON-каталоги загрузок"
+                  : "Custom JSON Download Sources"}
               </span>
             </h2>
             <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">

@@ -20,8 +20,10 @@
 
   --glass-opacity: 0.82;
   --motion-scale: 1;
-  --ambient-rgb: 180, 151, 255;
-  --ambient-opacity: 0;
+  --ambient-rgb-a: 180, 151, 255;
+  --ambient-rgb-b: 138, 180, 248;
+  --ambient-op-a: 0;
+  --ambient-op-b: 0;
 
   --accent: rgb(var(--rgb-primary));
   --accent-fg: rgb(var(--rgb-on-primary));
@@ -71,28 +73,45 @@ body,
     );
 }
 
-.app-shell::after {
-  content: "";
+.ambient-layer {
   position: fixed;
   inset: 0;
   pointer-events: none;
   z-index: 0;
   transform: translateZ(0);
-  opacity: var(--ambient-opacity, 0);
-  transition: opacity 720ms ease;
+  will-change: opacity;
+  transition: opacity 880ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.ambient-layer-a {
+  opacity: var(--ambient-op-a, 0);
   background: radial-gradient(
-      95% 80% at 58% 15%,
-      rgba(var(--ambient-rgb), 0.24) 0%,
+      95% 80% at 58% 16%,
+      rgba(var(--ambient-rgb-a), 0.25) 0%,
       transparent 62%
     ),
     radial-gradient(
       75% 70% at 15% 88%,
-      rgba(var(--ambient-rgb), 0.14) 0%,
+      rgba(var(--ambient-rgb-a), 0.14) 0%,
       transparent 58%
     );
 }
 
-.app-shell > * {
+.ambient-layer-b {
+  opacity: var(--ambient-op-b, 0);
+  background: radial-gradient(
+      95% 80% at 58% 16%,
+      rgba(var(--ambient-rgb-b), 0.25) 0%,
+      transparent 62%
+    ),
+    radial-gradient(
+      75% 70% at 15% 88%,
+      rgba(var(--ambient-rgb-b), 0.14) 0%,
+      transparent 58%
+    );
+}
+
+.app-shell > *:not(.ambient-layer) {
   position: relative;
   z-index: 1;
 }
@@ -107,10 +126,10 @@ body,
   contain: content;
 }
 
-/* Pure-GPU PS4-Inspired Silky Transitions (fast start, long velvet glide) */
+/* Pure-GPU Silky Motion Curves (fast start, long velvet glide) */
 :root {
-  --ease-ps4: cubic-bezier(0.14, 0.88, 0.22, 1);
-  --ease-ps4-soft: cubic-bezier(0.2, 0.85, 0.25, 1);
+  --ease-silky: cubic-bezier(0.14, 0.88, 0.22, 1);
+  --ease-soft: cubic-bezier(0.2, 0.85, 0.25, 1);
 }
 
 @keyframes pageEnter {
@@ -200,24 +219,24 @@ body,
 }
 
 .page-enter {
-  animation: pageEnter calc(520ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
+  animation: pageEnter calc(520ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
 }
 
 .game-open-enter {
-  animation: gameOpenEnter calc(620ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
+  animation: gameOpenEnter calc(620ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
 }
 
 .detail-hero-enter {
-  animation: detailHeroEnter calc(820ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
+  animation: detailHeroEnter calc(820ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
 }
 
 .detail-body-enter {
-  animation: detailBodyEnter calc(660ms * var(--motion-scale, 1)) var(--ease-ps4)
+  animation: detailBodyEnter calc(660ms * var(--motion-scale, 1)) var(--ease-silky)
     calc(110ms * var(--motion-scale, 1)) backwards;
 }
 
 .card-stagger {
-  animation: cardStaggerEnter calc(520ms * var(--motion-scale, 1)) var(--ease-ps4)
+  animation: cardStaggerEnter calc(520ms * var(--motion-scale, 1)) var(--ease-silky)
     calc(var(--card-idx, 0) * 35ms * var(--motion-scale, 1)) backwards;
 }
 
@@ -226,11 +245,11 @@ body,
 }
 
 .modal-card-enter {
-  animation: modalCardEnter calc(480ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
+  animation: modalCardEnter calc(480ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
 }
 
 .dropdown-enter {
-  animation: dropdownEnter calc(320ms * var(--motion-scale, 1)) var(--ease-ps4) backwards;
+  animation: dropdownEnter calc(320ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
   transform-origin: top right;
 }
 
@@ -242,7 +261,7 @@ body,
 .glass-panel {
   background: rgba(var(--rgb-surface-container), 0.72);
   border: 1px solid var(--border-subtle);
-  transition: border-color 360ms var(--ease-ps4-soft), background 360ms var(--ease-ps4-soft);
+  transition: border-color 360ms var(--ease-soft), background 360ms var(--ease-soft);
 }
 
 .glass-panel-strong {
@@ -254,9 +273,9 @@ body,
 .glass-pill {
   background: rgba(var(--rgb-surface-highest), 0.62);
   border: 1px solid var(--border-subtle);
-  transition: background 320ms var(--ease-ps4),
-    border-color 320ms var(--ease-ps4),
-    transform 320ms var(--ease-ps4),
+  transition: background 320ms var(--ease-silky),
+    border-color 320ms var(--ease-silky),
+    transform 320ms var(--ease-silky),
     color 280ms ease;
 }
 
@@ -279,8 +298,8 @@ body,
   color: var(--accent-fg);
   font-weight: 600;
   box-shadow: 0 8px 24px -6px rgba(var(--rgb-primary), 0.45);
-  transition: transform 360ms var(--ease-ps4),
-    box-shadow 380ms var(--ease-ps4),
+  transition: transform 360ms var(--ease-silky),
+    box-shadow 380ms var(--ease-silky),
     filter 320ms ease;
 }
 
@@ -296,8 +315,8 @@ body,
 }
 
 .poster-card {
-  transition: transform calc(460ms * var(--motion-scale, 1)) var(--ease-ps4),
-    box-shadow calc(460ms * var(--motion-scale, 1)) var(--ease-ps4),
+  transition: transform calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
+    box-shadow calc(460ms * var(--motion-scale, 1)) var(--ease-silky),
     border-color calc(380ms * var(--motion-scale, 1)) ease;
 }
 

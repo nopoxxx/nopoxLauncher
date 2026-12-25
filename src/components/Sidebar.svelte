@@ -10,15 +10,18 @@
     Sparkles,
     Trash2,
     Wrench,
+    Zap,
   } from "lucide-svelte";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
-  import type { Collection, InirPalette, NavSection } from "../lib/types";
+  import { matchesSmartFilterConfig, parseCollectionFilter } from "../lib/smartFilters";
+  import type { Collection, Game, InirPalette, NavSection } from "../lib/types";
 
   let {
     activeSection,
     selectedCollectionId,
     collections,
+    games,
     palette,
     lang,
     gamesCount,
@@ -32,6 +35,7 @@
     activeSection: NavSection;
     selectedCollectionId: string | null;
     collections: Collection[];
+    games: Game[];
     palette: InirPalette;
     lang: Lang;
     gamesCount: number;
@@ -42,6 +46,15 @@
     onDeleteCollection: (id: string) => void;
     onSyncSteam: () => void;
   } = $props();
+
+  function collectionMatchCount(col: Collection): number {
+    const visible = games.filter((g) => !g.isHidden);
+    const parsed = parseCollectionFilter(col);
+    if (parsed) {
+      return visible.filter((g) => matchesSmartFilterConfig(g, parsed)).length;
+    }
+    return visible.filter((g) => g.collections.includes(col.id)).length;
+  }
 
   let addingCollection = $state(false);
   let newCollectionName = $state("");
@@ -82,7 +95,7 @@
               class="w-1.5 h-1.5 rounded-full"
               style="background: {palette.source === 'inir' ? '#5ef2a5' : 'rgb(var(--rgb-primary))'};"
             ></span>
-            {palette.source === "inir" ? "iNiR Sync" : "GOG Glass"}
+            {palette.source === "inir" ? "iNiR Sync" : "Dark Glass"}
           </div>
         </div>
       </div>
@@ -167,7 +180,7 @@
           >
             <button
               type="button"
-              class="flex-1 text-left truncate cursor-pointer"
+              class="flex-1 text-left truncate cursor-pointer flex items-center gap-1.5 min-w-0"
               onmouseenter={() => uiAudio.playHover()}
               onclick={() => {
                 uiAudio.playClick();
@@ -175,7 +188,13 @@
                 onSelectCollection(col.id);
               }}
             >
-              # {col.name}
+              {#if col.filterJson}
+                <Zap class="w-3 h-3 text-[var(--accent)] shrink-0" />
+              {:else}
+                <span class="opacity-60 shrink-0">#</span>
+              {/if}
+              <span class="truncate">{col.name}</span>
+              <span class="text-[10px] opacity-55 ml-auto pr-1">{collectionMatchCount(col)}</span>
             </button>
             <button
               type="button"

@@ -160,6 +160,7 @@ impl Database {
             [],
         );
         let _ = conn.execute("ALTER TABLE games ADD COLUMN release_year INTEGER", []);
+        let _ = conn.execute("ALTER TABLE collections ADD COLUMN filter_json TEXT", []);
         Ok(())
     }
 
@@ -790,7 +791,9 @@ impl Database {
     pub fn list_collections(&self) -> Result<Vec<Collection>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let mut stmt = conn
-            .prepare("SELECT id, name, icon FROM collections ORDER BY name COLLATE NOCASE ASC")
+            .prepare(
+                "SELECT id, name, icon, filter_json FROM collections ORDER BY name COLLATE NOCASE ASC",
+            )
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| {
@@ -798,25 +801,46 @@ impl Database {
                     id: row.get(0)?,
                     name: row.get(1)?,
                     icon: row.get(2)?,
+                    filter_json: row.get(3)?,
                 })
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
     }
 
-    pub fn create_collection(&self, name: &str, icon: Option<&str>) -> Result<Collection, String> {
+    pub fn create_collection(
+        &self,
+        name: &str,
+        icon: Option<&str>,
+        filter_json: Option<&str>,
+    ) -> Result<Collection, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let id = Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO collections (id, name, icon) VALUES (?1, ?2, ?3)",
-            params![id, name.trim(), icon],
+            "INSERT INTO collections (id, name, icon, filter_json) VALUES (?1, ?2, ?3, ?4)",
+            params![id, name.trim(), icon, filter_json],
         )
         .map_err(|e| e.to_string())?;
         Ok(Collection {
             id,
             name: name.trim().to_string(),
             icon: icon.map(str::to_string),
+            filter_json: filter_json.map(str::to_string),
         })
+    }
+
+    pub fn update_collection_filter(
+        &self,
+        collection_id: &str,
+        filter_json: Option<&str>,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE collections SET filter_json = ?1 WHERE id = ?2",
+            params![filter_json, collection_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn delete_collection(&self, collection_id: &str) -> Result<(), String> {

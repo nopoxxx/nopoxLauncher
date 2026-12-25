@@ -15,6 +15,7 @@
     Trash2,
     Trophy,
     Volume2,
+    Wand2,
   } from "lucide-svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
@@ -23,19 +24,31 @@
   import { t } from "../lib/i18n";
   import { smoothScroll } from "../lib/smoothScroll";
   import { applyMotionPreset } from "../lib/theme";
-  import type { AppSettings, DiskLibraryInfo, GitSyncStatus, InirPalette } from "../lib/types";
+  import type {
+    AppSettings,
+    BulkArtProgress,
+    DiskLibraryInfo,
+    GitSyncStatus,
+    InirPalette,
+  } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
 
   let {
     settings,
     palette,
+    bulkArtBusy = false,
+    bulkArtProgress = null,
     onSave,
     onPreviewOpacity,
+    onBulkFetchArt,
   }: {
     settings: AppSettings;
     palette: InirPalette;
+    bulkArtBusy?: boolean;
+    bulkArtProgress?: BulkArtProgress | null;
     onSave: (s: AppSettings) => Promise<void>;
     onPreviewOpacity: (opacity: number) => void;
+    onBulkFetchArt: () => void;
   } = $props();
 
   let draft = $state<AppSettings>({
@@ -151,15 +164,15 @@
   ];
 
   const animationOptions = $derived([
-    { value: "snappy", label: draft.language === "ru" ? "Snappy (быстрый)" : "Snappy (Fast)" },
-    { value: "ps4", label: draft.language === "ru" ? "PS4 (плавный, по умолч.)" : "PS4 (Silky, Default)" },
-    { value: "ultra", label: draft.language === "ru" ? "Ultra Smooth (кино)" : "Ultra Smooth (Cinematic)" },
+    { value: "snappy", label: draft.language === "ru" ? "Быстрый" : "Fast" },
+    { value: "ps4", label: draft.language === "ru" ? "Плавный (по умолч.)" : "Smooth (Default)" },
+    { value: "ultra", label: draft.language === "ru" ? "Кинематографичный" : "Cinematic" },
   ]);
 
   const soundPackOptions = $derived([
-    { value: "ps4", label: "PS4 Warm Glass" },
-    { value: "ps5", label: "PS5 Crystal" },
-    { value: "switch", label: "Switch Pop" },
+    { value: "ps4", label: draft.language === "ru" ? "Тёплое стекло" : "Warm Glass" },
+    { value: "ps5", label: draft.language === "ru" ? "Кристалл" : "Crystal" },
+    { value: "switch", label: draft.language === "ru" ? "Тактильный клик" : "Tactile Pop" },
     { value: "silent", label: draft.language === "ru" ? "Без звуков" : "Silent" },
   ]);
 
@@ -261,8 +274,8 @@
             />
             <span>
               {draft.language === "ru"
-                ? "PS4 Dynamic Ambient-фон при наведении"
-                : "PS4 Dynamic Ambient glow on hover"}
+                ? "Динамическая подсветка фона при наведении"
+                : "Dynamic ambient background glow on hover"}
             </span>
           </label>
           <label class="flex items-center gap-2.5 cursor-pointer">
@@ -280,7 +293,7 @@
         </div>
       </div>
 
-      <!-- Audio Packs & PS4 Menu Ambient -->
+      <!-- Audio Packs & Menu Ambient -->
       <div class="pt-3 border-t border-white/10 flex flex-col gap-3.5">
         <div class="flex flex-wrap items-center justify-between gap-4">
           <label class="flex items-center gap-2.5 text-xs cursor-pointer">
@@ -341,8 +354,8 @@
             />
             <span>
               {draft.language === "ru"
-                ? "Фоновый PS4-эмбиент в меню (авто-затухание в игре)"
-                : "PS4 menu ambient synth (auto fade-out in game)"}
+                ? "Фоновый эмбиент в меню (авто-затухание в игре)"
+                : "Menu ambient synth (auto fade-out in game)"}
             </span>
           </label>
 
@@ -433,6 +446,34 @@
           class="px-3 py-2 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
         />
       </label>
+
+      <div class="pt-3 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div class="text-[11px] text-[var(--text-secondary)] max-w-md">
+          {draft.language === "ru"
+            ? "Недостающие постеры, баннеры, логотипы и метаданные подтягиваются автоматически при первом запуске, добавлении игры и сохранении ключей. Можно запустить повторно вручную:"
+            : "Missing posters, banners, logos, and metadata are fetched automatically on first launch, when adding a game, or saving API keys. You can also re-run manually:"}
+        </div>
+        <button
+          type="button"
+          disabled={bulkArtBusy}
+          class="glass-pill px-4 py-2 rounded-xl text-xs font-medium flex items-center gap-2 cursor-pointer disabled:opacity-55 shrink-0"
+          onclick={() => {
+            uiAudio.playClick();
+            onBulkFetchArt();
+          }}
+        >
+          <Wand2 class="w-3.5 h-3.5 text-[var(--accent)] {bulkArtBusy ? 'animate-spin' : ''}" />
+          <span>
+            {#if bulkArtBusy && bulkArtProgress}
+              {bulkArtProgress.current}/{bulkArtProgress.total} — {bulkArtProgress.title}
+            {:else if bulkArtBusy}
+              {draft.language === "ru" ? "Обновление..." : "Updating..."}
+            {:else}
+              {draft.language === "ru" ? "Одеть всю библиотеку" : "Auto-Fetch All Art"}
+            {/if}
+          </span>
+        </button>
+      </div>
     </section>
 
     <!-- PrismLauncher -->
@@ -540,8 +581,8 @@
       <div class="pt-3 border-t border-white/10 flex flex-col gap-3">
         <div class="font-semibold text-[var(--text-secondary)]">
           {draft.language === "ru"
-            ? "Кастомные звуки ачивок (.wav / .ogg / .mp3 — оставь пустым для встроенных PS-звуков)"
-            : "Custom achievement sounds (.wav / .ogg / .mp3 — leave blank for built-in PS chimes)"}
+            ? "Кастомные звуки ачивок (.wav / .ogg / .mp3 — оставь пустым для встроенных звуков)"
+            : "Custom achievement sounds (.wav / .ogg / .mp3 — leave blank for built-in chimes)"}
         </div>
 
         {#each [
@@ -557,7 +598,7 @@
               oninput={(e) => {
                 draft = { ...draft, [item.key]: (e.currentTarget as HTMLInputElement).value };
               }}
-              placeholder="Built-in PlayStation Trophy SFX"
+              placeholder={draft.language === "ru" ? "Встроенный звук трофея" : "Built-in Trophy SFX"}
               class="flex-1 px-3 py-1.5 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
             />
             <button

@@ -120,8 +120,14 @@ export const api = {
     invoke<void>("update_hltb", { gameId, mainMin, extraMin }),
 
   listCollections: () => invoke<Collection[]>("list_collections"),
-  createCollection: (name: string, icon?: string | null) =>
-    invoke<Collection>("create_collection", { name, icon: icon ?? null }),
+  createCollection: (name: string, icon?: string | null, filterJson?: string | null) =>
+    invoke<Collection>("create_collection", {
+      name,
+      icon: icon ?? null,
+      filterJson: filterJson ?? null,
+    }),
+  updateCollectionFilter: (collectionId: string, filterJson: string | null) =>
+    invoke<void>("update_collection_filter", { collectionId, filterJson }),
   deleteCollection: (collectionId: string) =>
     invoke<void>("delete_collection", { collectionId }),
   toggleGameCollection: (gameId: string, collectionId: string) =>
@@ -193,6 +199,7 @@ export const api = {
   ) => invoke<SteamGridAsset[]>("search_steamgriddb", { query, steamAppId, kind }),
   fetchGameMetadata: (gameId: string) =>
     invoke<GameMetadataResult>("fetch_game_metadata", { gameId }),
+  autoFetchGameArt: (gameId: string) => invoke<boolean>("auto_fetch_game_art", { gameId }),
   autoFetchAllArt: () => invoke<BulkArtResult>("auto_fetch_all_art"),
 
   onBulkArtProgress: (cb: (p: BulkArtProgress) => void): Promise<UnlistenFn> =>

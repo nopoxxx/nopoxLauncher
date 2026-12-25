@@ -36,7 +36,7 @@
 
   let activeTool = $state<"proton" | "mangohud" | "shaders">("proton");
 
-  // ProtonPlus state
+  // Proton Manager state
   let installedProtons = $state<InstalledProton[]>([]);
   let protonFlavor = $state<"ge-proton" | "proton-cachyos" | "proton-em" | "wine-ge">("ge-proton");
   let releases = $state<ProtonRelease[]>([]);
@@ -217,7 +217,7 @@
 
     <div class="glass-pill p-1 rounded-2xl flex items-center gap-1 text-xs">
       {#each [
-        { id: "proton", label: "ProtonPlus (GE-Proton)", icon: Cpu },
+        { id: "proton", label: lang === "ru" ? "Менеджер Proton" : "Proton Manager", icon: Cpu },
         { id: "mangohud", label: lang === "ru" ? "Конструктор MangoHud" : "MangoHud Builder", icon: Gauge },
         { id: "shaders", label: lang === "ru" ? "Кэш шейдеров" : "Shader Cache", icon: Flame },
       ] as tab}
@@ -240,7 +240,7 @@
   </header>
 
   <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
-    <!-- 1. PROTONPLUS -->
+    <!-- 1. PROTON MANAGER -->
     {#if activeTool === "proton"}
       <div class="max-w-5xl mx-auto flex flex-col gap-6 pb-10">
         {#if activeDownload}
@@ -315,7 +315,7 @@
           {/if}
         </section>
 
-        <!-- Available Proton releases from GitHub (Multi-flavor ProtonPlus) -->
+        <!-- Available Proton releases from GitHub (Multi-flavor) -->
         <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
           <div class="flex flex-wrap items-center justify-between gap-3">
             <div>

@@ -83,6 +83,7 @@ export interface Collection {
   id: string;
   name: string;
   icon: string | null;
+  filterJson: string | null;
 }
 
 export interface PrismInstance {

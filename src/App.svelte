@@ -13,6 +13,7 @@
   import ToolsView from "./components/ToolsView.svelte";
   import { api, resolveMediaSrc } from "./lib/api";
   import { uiAudio } from "./lib/audio";
+  import type { SmartFilterConfig } from "./lib/smartFilters";
   import { applyInirPalette, applyMotionPreset, setDynamicAmbientColor } from "./lib/theme";
   import type {
     AddLocalGameInput,
@@ -183,28 +184,32 @@
     await refreshAll();
     selectedGameId = id;
     activeSection = "library";
-    // Auto-fetch Steam Store metadata (description, genres, year, Steam AppID) in background
+    // Auto-dress ONLY this newly added game (cover, hero, logo, description, genres, year)
     api
-      .fetchGameMetadata(id)
-      .then(() => refreshAll())
+      .autoFetchGameArt(id)
+      .then((changed) => {
+        if (changed) refreshAll();
+      })
       .catch(() => {});
   }
 
-  async function handleBulkFetchArt() {
+  async function handleBulkFetchArt(silent = false) {
     if (bulkArtBusy) return;
     bulkArtBusy = true;
     bulkArtProgress = null;
     try {
       const res = await api.autoFetchAllArt();
       await refreshAll();
-      uiAudio.playSuccess();
-      showToast(
-        settings.language === "ru"
-          ? `Библиотека одета: обновлено ${res.updated} из ${res.scanned} игр`
-          : `Library dressed: updated ${res.updated} of ${res.scanned} games`
-      );
+      if (!silent) {
+        uiAudio.playSuccess();
+        showToast(
+          settings.language === "ru"
+            ? `Библиотека оформлена: обновлено ${res.updated} из ${res.scanned} игр`
+            : `Library art updated: ${res.updated} of ${res.scanned} games`
+        );
+      }
     } catch (e) {
-      showToast(String(e));
+      if (!silent) showToast(String(e));
     } finally {
       bulkArtBusy = false;
       bulkArtProgress = null;
@@ -227,12 +232,26 @@
   }
 
   async function handleSaveSettings(next: AppSettings) {
+    const prevSteamKey = settings.steamApiKey.trim();
+    const prevSgdbKey = settings.steamgriddbApiKey.trim();
     const newPalette = await api.saveSettings(next);
     settings = next;
     palette = newPalette;
     syncAudioAndMotion(next, runningGameIds.size);
     applyInirPalette(palette, settings.glassOpacity);
     await refreshAll();
+
+    const steamKeyAddedOrChanged =
+      next.steamApiKey.trim().length > 0 && next.steamApiKey.trim() !== prevSteamKey;
+    const sgdbKeyAddedOrChanged =
+      next.steamgriddbApiKey.trim().length > 0 && next.steamgriddbApiKey.trim() !== prevSgdbKey;
+
+    if (steamKeyAddedOrChanged && next.steamId.trim().length > 0) {
+      await handleSyncSteam();
+    }
+    if (steamKeyAddedOrChanged || sgdbKeyAddedOrChanged) {
+      handleBulkFetchArt(false);
+    }
   }
 
   $effect(() => {
@@ -276,7 +295,15 @@
 
         await refreshAll();
         if (games.length === 0) {
-          handleSyncSteam();
+          await handleSyncSteam();
+        }
+        if (
+          games.length > 0 &&
+          typeof localStorage !== "undefined" &&
+          localStorage.getItem("nopox_initial_art_dressed") !== "1"
+        ) {
+          localStorage.setItem("nopox_initial_art_dressed", "1");
+          handleBulkFetchArt(true);
         }
 
         unlistenState = await api.onGameState((evt) => {
@@ -330,10 +357,15 @@
   <LogWindow gameId={logWindowGameId} gameTitle={logWindowTitle} lang={settings.language} />
 {:else}
   <div class="app-shell w-screen h-screen flex overflow-hidden">
+    <!-- Dual-layer GPU ambient crossfade -->
+    <div class="ambient-layer ambient-layer-a"></div>
+    <div class="ambient-layer ambient-layer-b"></div>
+
     <Sidebar
       {activeSection}
       {selectedCollectionId}
       {collections}
+      {games}
       {palette}
       lang={settings.language}
       gamesCount={games.filter((g) => !g.isHidden).length}
@@ -409,13 +441,20 @@
                 {runningGameIds}
                 lang={settings.language}
                 dynamicAmbientEnabled={settings.dynamicAmbientEnabled}
-                {bulkArtBusy}
-                {bulkArtProgress}
                 onOpenGame={(g) => (selectedGameId = g.id)}
                 onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
                 onOpenAddModal={() => (showAddModal = true)}
                 onSyncSteam={handleSyncSteam}
-                onBulkFetchArt={handleBulkFetchArt}
+                onCreateSmartCollection={async (name, filter: SmartFilterConfig) => {
+                  const created = await api.createCollection(name, "smart", JSON.stringify(filter));
+                  await refreshAll();
+                  selectedCollectionId = created.id;
+                  activeSection = "library";
+                }}
+                onUpdateSmartCollection={async (collectionId, filter: SmartFilterConfig) => {
+                  await api.updateCollectionFilter(collectionId, JSON.stringify(filter));
+                  await refreshAll();
+                }}
               />
             {/if}
           {:else if activeSection === "stats"}
@@ -445,8 +484,11 @@
             <SettingsView
               {settings}
               {palette}
+              {bulkArtBusy}
+              {bulkArtProgress}
               onSave={handleSaveSettings}
               onPreviewOpacity={(op) => applyInirPalette(palette, op)}
+              onBulkFetchArt={() => handleBulkFetchArt(false)}
             />
           {/if}
         </div>

@@ -345,8 +345,22 @@ pub fn create_collection(
     state: State<'_, AppState>,
     name: String,
     icon: Option<String>,
+    filter_json: Option<String>,
 ) -> Result<Collection, String> {
-    state.db.create_collection(&name, icon.as_deref())
+    state
+        .db
+        .create_collection(&name, icon.as_deref(), filter_json.as_deref())
+}
+
+#[tauri::command]
+pub fn update_collection_filter(
+    state: State<'_, AppState>,
+    collection_id: String,
+    filter_json: Option<String>,
+) -> Result<(), String> {
+    state
+        .db
+        .update_collection_filter(&collection_id, filter_json.as_deref())
 }
 
 #[tauri::command]
@@ -804,6 +818,14 @@ pub async fn fetch_game_metadata(
     )?;
 
     Ok(meta)
+}
+
+#[tauri::command]
+pub async fn auto_fetch_game_art(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<bool, String> {
+    metadata::auto_fetch_game_art(&state.db, &game_id).await
 }
 
 #[tauri::command]
