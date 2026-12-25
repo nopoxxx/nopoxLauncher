@@ -289,12 +289,6 @@ pub struct AppSettings {
     pub dvd_screensaver_enabled: bool,
     #[serde(default = "default_dvd_idle_minutes")]
     pub dvd_idle_minutes: u32,
-    #[serde(default = "default_surface_style")]
-    pub surface_style: String, // "transparent" | "glass" | "matte"
-}
-
-fn default_surface_style() -> String {
-    "transparent".to_string()
 }
 
 fn default_true() -> bool {
@@ -390,7 +384,6 @@ impl Default for AppSettings {
             seasonal_effect: "auto".to_string(),
             dvd_screensaver_enabled: true,
             dvd_idle_minutes: 5,
-            surface_style: "transparent".to_string(),
         }
     }
 }

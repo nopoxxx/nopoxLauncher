@@ -110,8 +110,6 @@ struct YoruApp {
     // 240Hz Dynamic Ambient Background (hardware bilinear dithered radial textures, 1:1 with app.css)
     ambient_cache: HashMap<String, (f32, f32, f32)>,
     ambient_base_img: Arc<gpui::RenderImage>,
-    glass_edge_img: Arc<gpui::RenderImage>,
-    matte_edge_img: Arc<gpui::RenderImage>,
     ambient_img_a: Option<Arc<gpui::RenderImage>>,
     ambient_img_b: Option<Arc<gpui::RenderImage>>,
     ambient_op_a: f32,
@@ -173,14 +171,8 @@ impl YoruApp {
     ) -> Self {
         let settings = db.get_settings().unwrap_or_default();
         let palette = theme_sync::load_inir_palette(Some(&settings.inir_colors_path));
-        let theme = YoruTheme::from_inir(
-            &palette,
-            settings.glass_opacity,
-            &settings.surface_style,
-        );
+        let theme = YoruTheme::from_inir(&palette, settings.glass_opacity);
         let ambient_base_img = bake_base_theme_ambient(&theme);
-        let glass_edge_img = bake_glass_edge_vignette(&theme, false);
-        let matte_edge_img = bake_glass_edge_vignette(&theme, true);
         let prism_instances = prism::list_prism_instances(&settings);
         let games = db.list_games().unwrap_or_default();
         let collections = db.list_collections().unwrap_or_default();
@@ -208,14 +200,9 @@ impl YoruApp {
                         YoruEvent::ThemeUpdated => {
                             app.palette =
                                 theme_sync::load_inir_palette(Some(&app.settings.inir_colors_path));
-                            app.theme = YoruTheme::from_inir(
-                                &app.palette,
-                                app.settings.glass_opacity,
-                                &app.settings.surface_style,
-                            );
+                            app.theme =
+                                YoruTheme::from_inir(&app.palette, app.settings.glass_opacity);
                             app.ambient_base_img = bake_base_theme_ambient(&app.theme);
-                            app.glass_edge_img = bake_glass_edge_vignette(&app.theme, false);
-                            app.matte_edge_img = bake_glass_edge_vignette(&app.theme, true);
                         }
                         YoruEvent::ArtReady => {}
                         YoruEvent::GameStateChanged { game_id, state } => {
@@ -287,8 +274,6 @@ impl YoruApp {
             card_hover_t: HashMap::new(),
             ambient_cache: HashMap::new(),
             ambient_base_img,
-            glass_edge_img,
-            matte_edge_img,
             ambient_img_a: None,
             ambient_img_b: None,
             ambient_op_a: 0.0,
@@ -1017,30 +1002,10 @@ impl YoruApp {
                         .flex_col()
                         .child(
                             div()
-                                .text_base()
+                                .text_lg()
                                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                                 .text_color(t.text_primary)
                                 .child("Yoru"),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child(
-                                    div()
-                                        .w(px(6.0))
-                                        .h(px(6.0))
-                                        .rounded_full()
-                                        .bg(t.emerald),
-                                )
-                                .child(if self.palette.source != "fallback" {
-                                    "Theme Sync"
-                                } else {
-                                    "Night Lobby"
-                                }),
                         ),
                 ),
         );
@@ -4110,91 +4075,6 @@ impl YoruApp {
                             .text_sm()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(t.text_primary)
-                            .child("Внешний вид и стекло"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_wrap()
-                            .gap_2p5()
-                            .children(
-                                [
-                                    ("transparent", "Прозрачный", "Чистый полупрозрачный фон"),
-                                    ("glass", "Стекло (Glass)", "Блюр + глянцевый блик стекла"),
-                                    ("matte", "Матовое стекло (Matte)", "Блюр + сатиновый матовый фрост"),
-                                ]
-                                .into_iter()
-                                .map(|(id, label, desc)| {
-                                    let active = self.settings.surface_style == id;
-                                    div()
-                                        .id(SharedString::from(format!("set-surface-{id}")))
-                                        .flex_1()
-                                        .min_w(px(190.0))
-                                        .p_3p5()
-                                        .rounded_xl()
-                                        .cursor_pointer()
-                                        .bg(if active {
-                                            t.primary_alpha(0.22)
-                                        } else {
-                                            t.surface_high
-                                        })
-                                        .border_1()
-                                        .border_color(if active {
-                                            t.primary
-                                        } else {
-                                            t.border_subtle
-                                        })
-                                        .flex()
-                                        .flex_col()
-                                        .gap_1()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.settings.surface_style = id.to_string();
-                                            let _ = this.db.save_settings(&this.settings);
-                                            this.theme = YoruTheme::from_inir(
-                                                &this.palette,
-                                                this.settings.glass_opacity,
-                                                &this.settings.surface_style,
-                                            );
-                                            this.ambient_base_img =
-                                                bake_base_theme_ambient(&this.theme);
-                                            window.set_background_appearance(
-                                                surface_style_to_bg(&this.settings.surface_style),
-                                            );
-                                            this.toast(format!("Режим фона: {label}"));
-                                            cx.notify();
-                                        }))
-                                        .child(
-                                            div()
-                                                .text_sm()
-                                                .font_weight(gpui::FontWeight::BOLD)
-                                                .text_color(t.text_primary)
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(t.text_secondary)
-                                                .child(desc),
-                                        )
-                                }),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .p_5()
-                    .rounded_2xl()
-                    .bg(t.surface_container)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.text_primary)
                             .child("Маскот и Вайб"),
                     )
                     .child(
@@ -4334,9 +4214,6 @@ impl Render for YoruApp {
         let amb_base = self.ambient_base_img.clone();
         let amb_a = self.ambient_img_a.clone();
         let amb_b = self.ambient_img_b.clone();
-        let surface_style = self.settings.surface_style.as_str();
-        let glass_edge = self.glass_edge_img.clone();
-        let matte_edge = self.matte_edge_img.clone();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -4355,58 +4232,6 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Procedural Glass / Matte Glass optical effects:
-            // Clearer center + denser refractive/frosted edges (superellipse Fresnel falloff)
-            .when(surface_style == "glass", |el| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        img(glass_edge)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Fill),
-                    ),
-                )
-                .child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        138.0,
-                        linear_color_stop(rgba(0xffffff1a), 0.0),
-                        linear_color_stop(rgba(0xffffff00), 0.34),
-                    )),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.0))
-                        .bg(rgba(0xffffff3d)),
-                )
-            })
-            .when(surface_style == "matte", |el| {
-                el.child(
-                    div().absolute().inset_0().child(
-                        img(matte_edge)
-                            .size_full()
-                            .object_fit(gpui::ObjectFit::Fill),
-                    ),
-                )
-                .child(
-                    div().absolute().inset_0().bg(linear_gradient(
-                        180.0,
-                        linear_color_stop(rgba(0xf2f5ff14), 0.0),
-                        linear_color_stop(rgba(0x090b1214), 1.0),
-                    )),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .right_0()
-                        .h(px(1.0))
-                        .bg(rgba(0xffffff24)),
-                )
-            })
             // Silky-smooth 640x360 radial ambient bubbles:
             // Default top-left/bottom-right iNiR glow fades out as game ambient fades in (taking over top-left too!)
             .when(base_op > 0.004, |el| {
@@ -4584,13 +4409,6 @@ impl Render for YoruApp {
     }
 }
 
-fn surface_style_to_bg(style: &str) -> WindowBackgroundAppearance {
-    match style {
-        "glass" | "matte" => WindowBackgroundAppearance::Blurred,
-        _ => WindowBackgroundAppearance::Transparent,
-    }
-}
-
 fn compute_logo_box(path: &std::path::Path, max_h: f32, max_w: f32) -> (f32, f32) {
     if let Ok((w, h)) = image::image_dimensions(path) {
         if w > 0 && h > 0 {
@@ -4605,75 +4423,6 @@ fn compute_logo_box(path: &std::path::Path, max_h: f32, max_w: f32) -> (f32, f32
         }
     }
     (360.0, max_h)
-}
-
-fn bake_glass_edge_vignette(t: &YoruTheme, is_matte: bool) -> Arc<gpui::RenderImage> {
-    const W: u32 = 640;
-    const H: u32 = 360;
-    let mut buf = image::RgbaImage::new(W, H);
-    let base: gpui::Rgba = t.surface_dim.into();
-    // Matte blends subtle cool milky frost into the dense edges; Glass keeps darker refractive edge + crisp Fresnel rim
-    let (er, eg, eb, peak_a, rim_a) = if is_matte {
-        (
-            (base.r * 0.78 + 0.16).min(1.0),
-            (base.g * 0.78 + 0.17).min(1.0),
-            (base.b * 0.78 + 0.21).min(1.0),
-            0.34_f32,
-            0.09_f32,
-        )
-    } else {
-        (
-            base.r * 0.85,
-            base.g * 0.85,
-            (base.b * 0.9 + 0.05).min(1.0),
-            0.26_f32,
-            0.14_f32,
-        )
-    };
-
-    for py in 0..H {
-        let v = (py as f32 + 0.5) / H as f32;
-        let ny = (2.0 * v - 1.0).abs();
-        for px_i in 0..W {
-            let u = (px_i as f32 + 0.5) / W as f32;
-            let nx = (2.0 * u - 1.0).abs();
-            // Superellipse distance: 0 at center, 1 at edges/corners
-            let e = (nx.powf(2.6) + ny.powf(2.6)).powf(1.0 / 2.6).clamp(0.0, 1.0);
-            let t_edge = ((e - 0.26) / 0.74).clamp(0.0, 1.0);
-            // Quintic smootherstep for silky-smooth edge thickening
-            let s = t_edge * t_edge * t_edge * (t_edge * (t_edge * 6.0 - 15.0) + 10.0);
-            let edge_a = peak_a * s;
-
-            // Subtle Fresnel bright glass refraction rim along the outermost 5% border
-            let rim_t = ((e - 0.93) / 0.07).clamp(0.0, 1.0);
-            let rim_s = rim_t * rim_t * rim_a;
-
-            let inv = 1.0 - rim_s;
-            let out_r = 1.0 * rim_s + er * edge_a * inv;
-            let out_g = 1.0 * rim_s + eg * edge_a * inv;
-            let out_b = 1.0 * rim_s + eb * edge_a * inv;
-            let out_a = rim_s + edge_a * inv;
-
-            let (sr, sg, sb) = if out_a > 0.00005 {
-                (out_r / out_a, out_g / out_a, out_b / out_a)
-            } else {
-                (0.0, 0.0, 0.0)
-            };
-
-            let ign = (52.9829189_f32
-                * ((px_i as f32 * 0.06711056_f32 + py as f32 * 0.00583715_f32).fract()))
-            .fract()
-                - 0.5;
-            let a_dither = (ign * 0.35) / 255.0;
-
-            let r8 = (sr.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let g8 = (sg.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let b8 = (sb.clamp(0.0, 1.0) * 255.0).round() as u8;
-            let a8 = ((out_a + a_dither).clamp(0.0, 1.0) * 255.0).round() as u8;
-            buf.put_pixel(px_i, py, image::Rgba([b8, g8, r8, a8]));
-        }
-    }
-    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)]))
 }
 
 fn bake_radial_bubbles_image(
@@ -5010,13 +4759,11 @@ fn main() {
             let audio_c = audio_viz.clone();
             let events_c = events.clone();
 
-            let init_bg =
-                surface_style_to_bg(&db.get_settings().unwrap_or_default().surface_style);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),
                     titlebar: None,
-                    window_background: init_bg,
+                    window_background: WindowBackgroundAppearance::Transparent,
                     app_id: Some("dev.nopox.yoru".to_string()),
                     ..Default::default()
                 },
