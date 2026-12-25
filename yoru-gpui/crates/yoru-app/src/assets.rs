@@ -7,10 +7,21 @@ pub struct YoruAssets;
 impl AssetSource for YoruAssets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
-            "icons/yoru-logo.png" => Some(include_bytes!("../../../assets/yoru-logo.png")),
-            "mascot/cat-idle.png" => Some(include_bytes!("../../../assets/cat-idle.png")),
-            "mascot/cat-petted.png" => Some(include_bytes!("../../../assets/cat-petted.png")),
-            "mascot/cat-panic.png" => Some(include_bytes!("../../../assets/cat-panic.png")),
+            "icons/gamepad-2.svg" => Some(include_bytes!("../../../assets/icons/gamepad-2.svg")),
+            "icons/bar-chart-3.svg" => Some(include_bytes!("../../../assets/icons/bar-chart-3.svg")),
+            "icons/download.svg" => Some(include_bytes!("../../../assets/icons/download.svg")),
+            "icons/wrench.svg" => Some(include_bytes!("../../../assets/icons/wrench.svg")),
+            "icons/settings.svg" => Some(include_bytes!("../../../assets/icons/settings.svg")),
+            "icons/layers.svg" => Some(include_bytes!("../../../assets/icons/layers.svg")),
+            "icons/search.svg" => Some(include_bytes!("../../../assets/icons/search.svg")),
+            "icons/eye-off.svg" => Some(include_bytes!("../../../assets/icons/eye-off.svg")),
+            "icons/dices.svg" => Some(include_bytes!("../../../assets/icons/dices.svg")),
+            "icons/plus.svg" => Some(include_bytes!("../../../assets/icons/plus.svg")),
+            "icons/sliders.svg" => Some(include_bytes!("../../../assets/icons/sliders.svg")),
+            "icons/play.svg" => Some(include_bytes!("../../../assets/icons/play.svg")),
+            "icons/skull.svg" => Some(include_bytes!("../../../assets/icons/skull.svg")),
+            "icons/arrow-left.svg" => Some(include_bytes!("../../../assets/icons/arrow-left.svg")),
+            "icons/folder-plus.svg" => Some(include_bytes!("../../../assets/icons/folder-plus.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))
@@ -18,10 +29,21 @@ impl AssetSource for YoruAssets {
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let all = [
-            "icons/yoru-logo.png",
-            "mascot/cat-idle.png",
-            "mascot/cat-petted.png",
-            "mascot/cat-panic.png",
+            "icons/gamepad-2.svg",
+            "icons/bar-chart-3.svg",
+            "icons/download.svg",
+            "icons/wrench.svg",
+            "icons/settings.svg",
+            "icons/layers.svg",
+            "icons/search.svg",
+            "icons/eye-off.svg",
+            "icons/dices.svg",
+            "icons/plus.svg",
+            "icons/sliders.svg",
+            "icons/play.svg",
+            "icons/skull.svg",
+            "icons/arrow-left.svg",
+            "icons/folder-plus.svg",
         ];
         Ok(all
             .iter()
@@ -33,9 +55,9 @@ impl AssetSource for YoruAssets {
 
 pub struct EmbeddedSprites {
     pub logo: Arc<Image>,
-    pub cat_idle: Arc<Image>,
-    pub cat_petted: Arc<Image>,
-    pub cat_panic: Arc<Image>,
+    pub mc_poster: Arc<Image>,
+    pub mc_hero: Arc<Image>,
+    pub mc_logo: Arc<Image>,
 }
 
 impl EmbeddedSprites {
@@ -45,17 +67,17 @@ impl EmbeddedSprites {
                 ImageFormat::Png,
                 include_bytes!("../../../assets/yoru-logo.png").to_vec(),
             )),
-            cat_idle: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../../assets/cat-idle.png").to_vec(),
+            mc_poster: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../../../assets/minecraft-poster.jpg").to_vec(),
             )),
-            cat_petted: Arc::new(Image::from_bytes(
-                ImageFormat::Png,
-                include_bytes!("../../../assets/cat-petted.png").to_vec(),
+            mc_hero: Arc::new(Image::from_bytes(
+                ImageFormat::Jpeg,
+                include_bytes!("../../../assets/minecraft-hero.jpg").to_vec(),
             )),
-            cat_panic: Arc::new(Image::from_bytes(
+            mc_logo: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
-                include_bytes!("../../../assets/cat-panic.png").to_vec(),
+                include_bytes!("../../../assets/minecraft-logo.png").to_vec(),
             )),
         }
     }

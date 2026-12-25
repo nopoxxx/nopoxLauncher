@@ -1,13 +1,16 @@
 mod assets;
+mod mascot;
 mod theme;
 
 use assets::{EmbeddedSprites, YoruAssets};
 use gpui::{
-    div, img, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, size, App,
-    Bounds, Context, FocusHandle, Focusable, Image, KeyDownEvent, Render, ScrollHandle,
-    SharedString, Window, WindowBackgroundAppearance, WindowBounds, WindowOptions,
+    div, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
+    svg, App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, Render, ScrollDelta,
+    ScrollHandle, ScrollEvent, SharedString, Window, WindowBackgroundAppearance, WindowBounds,
+    WindowOptions,
 };
-use std::collections::HashSet;
+use mascot::{render_math_cat, CatAnimState};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use theme::YoruTheme;
@@ -48,19 +51,11 @@ enum CardScale {
 impl CardScale {
     fn dims(self) -> (f32, f32) {
         match self {
-            CardScale::S => (134.0, 201.0),
-            CardScale::M => (158.0, 237.0),
-            CardScale::L => (192.0, 288.0),
+            CardScale::S => (152.0, 228.0),
+            CardScale::M => (186.0, 279.0),
+            CardScale::L => (224.0, 336.0),
         }
     }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MascotMood {
-    Idle,
-    Petted,
-    Gaming,
-    Panic,
 }
 
 struct YoruApp {
@@ -90,13 +85,27 @@ struct YoruApp {
     show_hidden: bool,
     sort_mode: SortMode,
     card_scale: CardScale,
-    scroll_handle: ScrollHandle,
 
+    // 240Hz Physical Spring Smooth Scroll
+    scroll_handle: ScrollHandle,
+    scroll_target_y: f32,
+    scroll_current_y: f32,
+
+    // Continuous GPU Animation State (240Hz)
+    started_at: Instant,
+    last_frame_at: Instant,
+    page_enter_t: f32,
+    hovered_card_key: Option<String>,
+    card_hover_t: HashMap<String, f32>,
+
+    // Mathematical Cat Mascot State (continuous spring targets)
     mascot_enabled: bool,
     mascot_bubbles: bool,
-    mascot_mood: MascotMood,
-    mascot_mood_until: Option<Instant>,
-    mascot_bubble: Option<SharedString>,
+    pet_t: f32,
+    panic_t: f32,
+    pet_until: Option<Instant>,
+    panic_until: Option<Instant>,
+    mascot_bubble: Option<(SharedString, Instant)>,
     pet_count: usize,
 
     audio_bands: Vec<f32>,
@@ -126,7 +135,6 @@ impl YoruApp {
         let collections = db.list_collections().unwrap_or_default();
         let running_ids: HashSet<String> = tracker.list_running().into_iter().collect();
 
-        // Background-cache any missing Steam covers so all 70+ cards display crisp art
         art_cache::prefetch_missing_steam_covers(games.clone(), events.clone());
 
         if settings.audio_wave_enabled {
@@ -144,25 +152,17 @@ impl YoruApp {
                             app.theme =
                                 YoruTheme::from_inir(&app.palette, app.settings.glass_opacity);
                         }
-                        YoruEvent::ArtReady => {
-                            // Simply trigger repaint so newly cached cover/hero/logo files render immediately
-                        }
+                        YoruEvent::ArtReady => {}
                         YoruEvent::GameStateChanged { game_id, state } => {
                             if state == "running" {
                                 app.running_ids.insert(game_id);
-                                app.mascot_mood = MascotMood::Gaming;
-                                app.mascot_mood_until = None;
-                                app.mascot_bubble = Some("Удачной катки!".into());
+                                app.pet_until = Some(Instant::now() + Duration::from_secs(3));
+                                app.set_bubble("Удачной катки!", 4);
                             } else {
                                 app.running_ids.remove(&game_id);
                                 if state == "crashed" {
-                                    app.mascot_mood = MascotMood::Panic;
-                                    app.mascot_mood_until =
-                                        Some(Instant::now() + Duration::from_secs(6));
-                                    app.mascot_bubble = Some("Ой! Вылет < 15с".into());
-                                } else if app.running_ids.is_empty() {
-                                    app.mascot_mood = MascotMood::Idle;
-                                    app.mascot_bubble = None;
+                                    app.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                                    app.set_bubble("Ой! Вылет < 15с", 5);
                                 }
                                 app.refresh_data();
                             }
@@ -172,10 +172,8 @@ impl YoruApp {
                         }
                         YoruEvent::MascotMood(m) => {
                             if m == "panic" {
-                                app.mascot_mood = MascotMood::Panic;
-                                app.mascot_mood_until =
-                                    Some(Instant::now() + Duration::from_secs(5));
-                                app.mascot_bubble = Some("Ш-ш-ш! Убито!".into());
+                                app.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                                app.set_bubble("Ш-ш-ш! Убито!", 4);
                             }
                         }
                         YoruEvent::AchievementUnlocked { display_name, .. } => {
@@ -188,6 +186,7 @@ impl YoruApp {
         })
         .detach();
 
+        let now = Instant::now();
         Self {
             db,
             tracker,
@@ -213,15 +212,113 @@ impl YoruApp {
             sort_mode: SortMode::Recent,
             card_scale: CardScale::M,
             scroll_handle: ScrollHandle::new(),
+            scroll_target_y: 0.0,
+            scroll_current_y: 0.0,
+            started_at: now,
+            last_frame_at: now,
+            page_enter_t: 0.0,
+            hovered_card_key: None,
+            card_hover_t: HashMap::new(),
             mascot_enabled: true,
             mascot_bubbles: true,
-            mascot_mood: MascotMood::Idle,
-            mascot_mood_until: None,
+            pet_t: 0.0,
+            panic_t: 0.0,
+            pet_until: None,
+            panic_until: None,
             mascot_bubble: None,
             pet_count: 0,
             audio_bands: vec![0.0; 24],
             status_toast: None,
         }
+    }
+
+    fn set_bubble(&mut self, msg: impl Into<SharedString>, secs: u64) {
+        self.mascot_bubble = Some((msg.into(), Instant::now() + Duration::from_secs(secs)));
+    }
+
+    fn trigger_page_transition(&mut self) {
+        self.page_enter_t = 0.0;
+        self.scroll_target_y = 0.0;
+        self.scroll_current_y = 0.0;
+        self.scroll_handle.set_offset(point(px(0.0), px(0.0)));
+    }
+
+    /// Advances all 240Hz GPU animations (spring smooth scroll, page fade/slide, card hover lift, math cat)
+    fn step_animations(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = Instant::now();
+        let dt = (now - self.last_frame_at).as_secs_f32().clamp(0.001, 0.05);
+        self.last_frame_at = now;
+
+        // 1. Page transition easing (0 -> 1 over ~280ms)
+        if self.page_enter_t < 1.0 {
+            self.page_enter_t = (self.page_enter_t + dt * 3.8).min(1.0);
+        }
+
+        // 2. Silky 240Hz spring smooth scroll
+        let max_y = f32::from(self.scroll_handle.max_offset().y).max(0.0);
+        self.scroll_target_y = self.scroll_target_y.clamp(0.0, max_y);
+        let diff = self.scroll_target_y - self.scroll_current_y;
+        if diff.abs() > 0.15 {
+            let alpha = 1.0 - (-dt * 11.5).exp();
+            self.scroll_current_y += diff * alpha;
+            self.scroll_handle
+                .set_offset(point(px(0.0), px(-self.scroll_current_y)));
+        } else if diff.abs() > 0.001 {
+            self.scroll_current_y = self.scroll_target_y;
+            self.scroll_handle
+                .set_offset(point(px(0.0), px(-self.scroll_current_y)));
+        }
+
+        // 3. Smooth card hover spring lift
+        let hover_alpha = 1.0 - (-dt * 14.0).exp();
+        if let Some(ref hk) = self.hovered_card_key {
+            self.card_hover_t.entry(hk.clone()).or_insert(0.0);
+        }
+        let active_hk = self.hovered_card_key.clone();
+        self.card_hover_t.retain(|k, v| {
+            let target = if active_hk.as_deref() == Some(k.as_str()) {
+                1.0
+            } else {
+                0.0
+            };
+            *v += (target - *v) * hover_alpha;
+            target > 0.5 || *v > 0.01
+        });
+
+        // 4. Mathematical cat continuous morphing (pet_t, panic_t)
+        let want_pet = self
+            .pet_until
+            .map(|u| now < u)
+            .unwrap_or(false)
+            || !self.running_ids.is_empty();
+        let want_panic = self.panic_until.map(|u| now < u).unwrap_or(false);
+        let cat_alpha = 1.0 - (-dt * 8.5).exp();
+        self.pet_t += ((if want_pet { 1.0 } else { 0.0 }) - self.pet_t) * cat_alpha;
+        self.panic_t += ((if want_panic { 1.0 } else { 0.0 }) - self.panic_t) * cat_alpha;
+
+        // Schedule next vsync frame while animations/cat are live
+        let view = cx.entity().downgrade();
+        window.on_next_frame(move |_window, cx| {
+            if let Some(entity) = view.upgrade() {
+                entity.update(cx, |_, cx| cx.notify());
+            }
+        });
+    }
+
+    fn handle_library_wheel(
+        &mut self,
+        ev: &ScrollEvent,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let delta_y = match ev.delta {
+            ScrollDelta::Pixels(p) => -f32::from(p.y),
+            ScrollDelta::Lines(l) => -l.y * 54.0,
+        };
+        let max_y = f32::from(self.scroll_handle.max_offset().y).max(0.0);
+        self.scroll_target_y = (self.scroll_target_y + delta_y * 1.15).clamp(0.0, max_y);
+        cx.stop_propagation();
+        cx.notify();
     }
 
     fn refresh_data(&mut self) {
@@ -244,6 +341,7 @@ impl YoruApp {
                 cx.notify();
             } else if self.selected_game_id.is_some() {
                 self.selected_game_id = None;
+                self.trigger_page_transition();
                 cx.notify();
             }
             return;
@@ -266,6 +364,7 @@ impl YoruApp {
         self.selected_game_id = Some(game.id.clone());
         self.section = NavSection::Library;
         self.search_focused = false;
+        self.trigger_page_transition();
         if let Some(ref aid) = game.steam_app_id {
             art_cache::prefetch_steam_detail_art(aid.clone(), self.events.clone());
         }
@@ -333,14 +432,13 @@ impl YoruApp {
         ) {
             Ok(_) => {
                 self.running_ids.insert(game.id.clone());
-                self.mascot_mood = MascotMood::Gaming;
-                self.mascot_bubble = Some("Удачной катки!".into());
+                self.pet_until = Some(Instant::now() + Duration::from_secs(3));
+                self.set_bubble("Удачной катки!", 4);
                 self.toast(format!("Запуск {}...", game.title));
             }
             Err(e) => {
-                self.mascot_mood = MascotMood::Panic;
-                self.mascot_mood_until = Some(Instant::now() + Duration::from_secs(5));
-                self.mascot_bubble = Some("Ошибка запуска!".into());
+                self.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                self.set_bubble("Ошибка запуска!", 5);
                 self.toast(e);
             }
         }
@@ -352,9 +450,8 @@ impl YoruApp {
         let db = self.db.clone();
         let tracker = self.tracker.clone();
         self.running_ids.remove(&game_id);
-        self.mascot_mood = MascotMood::Panic;
-        self.mascot_mood_until = Some(Instant::now() + Duration::from_secs(5));
-        self.mascot_bubble = Some("Ш-ш-ш! Panic Kill!".into());
+        self.panic_until = Some(Instant::now() + Duration::from_secs(5));
+        self.set_bubble("Ш-ш-ш! Panic Kill!", 4);
         self.toast("Panic Kill выполнен");
         std::thread::spawn(move || {
             let _ = panic_kill_game(events, &db, tracker, &game_id);
@@ -367,13 +464,12 @@ impl YoruApp {
             "Мрр~",
             "Мяу 🌙",
             "Во что поиграем?",
-            "240 Гц мурчание~",
-            "Уютное ночное лобби",
+            "Тёплый GPU~",
+            "Ночное лобби",
         ];
         self.pet_count += 1;
-        self.mascot_mood = MascotMood::Petted;
-        self.mascot_mood_until = Some(Instant::now() + Duration::from_secs(3));
-        self.mascot_bubble = Some(LINES[self.pet_count % LINES.len()].into());
+        self.pet_until = Some(Instant::now() + Duration::from_secs(3));
+        self.set_bubble(LINES[self.pet_count % LINES.len()], 3);
         cx.notify();
     }
 
@@ -390,10 +486,9 @@ impl YoruApp {
             .unwrap_or(0);
         let picked = pool[nanos % pool.len()].clone();
         self.open_game(&picked, cx);
-        self.mascot_mood = MascotMood::Petted;
-        self.mascot_mood_until = Some(Instant::now() + Duration::from_secs(4));
-        self.mascot_bubble = Some(format!("Выпало: {}!", picked.title).into());
-        self.toast(format!("🎰 Рулетка выбрала: {}", picked.title));
+        self.pet_until = Some(Instant::now() + Duration::from_secs(4));
+        self.set_bubble(format!("Выпало: {}!", picked.title), 4);
+        self.toast(format!("Рулетка выбрала: {}", picked.title));
         cx.notify();
     }
 
@@ -428,38 +523,32 @@ impl YoruApp {
         .detach();
     }
 
-    fn current_mascot_sprite(&self) -> Arc<Image> {
-        let effective = match self.mascot_mood_until {
-            Some(until) if Instant::now() < until => self.mascot_mood,
-            Some(_) => {
-                if !self.running_ids.is_empty() {
-                    MascotMood::Gaming
-                } else {
-                    MascotMood::Idle
-                }
-            }
-            None => self.mascot_mood,
-        };
-        match effective {
-            MascotMood::Panic => self.sprites.cat_panic.clone(),
-            MascotMood::Petted | MascotMood::Gaming => self.sprites.cat_petted.clone(),
-            MascotMood::Idle => self.sprites.cat_idle.clone(),
-        }
-    }
-
-    fn render_poster_card(&self, g: &Game, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_poster_card(
+        &self,
+        g: &Game,
+        key_prefix: &str,
+        cw: f32,
+        ch: f32,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let t = &self.theme;
-        let (cw, ch) = self.card_scale.dims();
         let game_clone = g.clone();
+        let card_key = format!("{key_prefix}-{}", g.id);
+        let hover_key = card_key.clone();
+        let hover_t = self.card_hover_t.get(&card_key).copied().unwrap_or(0.0);
+        let lift_px = hover_t * 6.0;
         let is_running = self.running_ids.contains(&g.id);
         let cover_file = art_cache::resolve_local_cover(g);
+        let is_mc = g.id == "prism-minecraft";
         let runner_badge = runner_badge_label(g);
         let time_str = format_playtime(g.total_playtime_sec);
 
         let mut card = div()
-            .id(SharedString::from(format!("card-{}", g.id)))
+            .id(SharedString::from(card_key))
             .w(px(cw))
             .h(px(ch))
+            .mt(px(6.0 - lift_px))
+            .mb(px(lift_px))
             .rounded_2xl()
             .overflow_hidden()
             .cursor_pointer()
@@ -468,10 +557,19 @@ impl YoruApp {
             .border_1()
             .border_color(if is_running {
                 t.emerald
+            } else if hover_t > 0.05 {
+                t.primary_alpha(0.25 + hover_t * 0.55)
             } else {
                 t.border_subtle
             })
-            .hover(|s| s.border_color(t.primary))
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                if *hovered {
+                    this.hovered_card_key = Some(hover_key.clone());
+                } else if this.hovered_card_key.as_deref() == Some(hover_key.as_str()) {
+                    this.hovered_card_key = None;
+                }
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.open_game(&game_clone, cx);
             }));
@@ -479,6 +577,13 @@ impl YoruApp {
         if let Some(path) = cover_file {
             card = card.child(
                 img(path)
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            );
+        } else if is_mc {
+            card = card.child(
+                img(self.sprites.mc_poster.clone())
                     .w_full()
                     .h_full()
                     .object_fit(gpui::ObjectFit::Cover),
@@ -508,7 +613,7 @@ impl YoruApp {
             );
         }
 
-        // Top-left runner pill (exact v0.2.5 PosterCard badge)
+        // Top-left runner pill
         card = card.child(
             div()
                 .absolute()
@@ -525,23 +630,7 @@ impl YoruApp {
                 .child(runner_badge),
         );
 
-        if g.is_pinned {
-            card = card.child(
-                div()
-                    .absolute()
-                    .top_2()
-                    .right_2()
-                    .px(px(6.0))
-                    .py(px(2.0))
-                    .rounded_md()
-                    .bg(t.primary_alpha(0.85))
-                    .text_xs()
-                    .text_color(t.on_primary)
-                    .child("★"),
-            );
-        }
-
-        // Smooth bottom gradient scrim (pixel-perfect v0.2.5 overlay, no harsh black box!)
+        // Smooth bottom gradient scrim
         card.child(
             div()
                 .absolute()
@@ -594,7 +683,7 @@ impl YoruApp {
             .cloned();
 
         let mut nav = div()
-            .w(px(252.0))
+            .w(px(248.0))
             .h_full()
             .flex()
             .flex_col()
@@ -603,11 +692,11 @@ impl YoruApp {
             .border_r_1()
             .border_color(t.border_subtle)
             .p_4()
-            .gap_4();
+            .gap_3();
 
         let mut top = div().flex().flex_col().gap_5();
 
-        // Brand Header (exact v0.2.5 proportion with Yoru crescent+cat PNG logo!)
+        // Brand Header: Yoru
         top = top.child(
             div()
                 .flex()
@@ -617,8 +706,8 @@ impl YoruApp {
                 .py_1()
                 .child(
                     div()
-                        .w(px(38.0))
-                        .h(px(38.0))
+                        .w(px(36.0))
+                        .h(px(36.0))
                         .rounded_xl()
                         .bg(t.surface_high)
                         .border_1()
@@ -629,8 +718,8 @@ impl YoruApp {
                         .overflow_hidden()
                         .child(
                             img(self.sprites.logo.clone())
-                                .w(px(32.0))
-                                .h(px(32.0))
+                                .w(px(30.0))
+                                .h(px(30.0))
                                 .object_fit(gpui::ObjectFit::Contain),
                         ),
                 )
@@ -668,18 +757,19 @@ impl YoruApp {
                 ),
         );
 
-        // Exact 5 Navigation Tabs from v0.2.5
+        // Exact 5 Navigation Tabs with authentic Lucide SVG icons!
         let nav_items: [(NavSection, &str, &str, Option<usize>); 5] = [
-            (NavSection::Library, "🎮", "Библиотека", Some(visible_count)),
-            (NavSection::Stats, "📊", "Статистика", None),
-            (NavSection::Downloads, "⬇", "Загрузки", None),
-            (NavSection::Tools, "🔧", "Инструменты", None),
-            (NavSection::Settings, "⚙", "Настройки", None),
+            (NavSection::Library, "icons/gamepad-2.svg", "Библиотека", Some(visible_count)),
+            (NavSection::Stats, "icons/bar-chart-3.svg", "Статистика", None),
+            (NavSection::Downloads, "icons/download.svg", "Загрузки", None),
+            (NavSection::Tools, "icons/wrench.svg", "Инструменты", None),
+            (NavSection::Settings, "icons/settings.svg", "Настройки", None),
         ];
 
         let mut nav_list = div().flex().flex_col().gap_1();
-        for (sec, icon, label, badge) in nav_items {
+        for (sec, icon_path, label, badge) in nav_items {
             let active = self.section == sec && self.selected_collection_id.is_none();
+            let icon_color = if active { t.primary } else { t.text_secondary };
             let mut btn = div()
                 .id(SharedString::from(format!("nav-{label}")))
                 .px_3()
@@ -711,6 +801,7 @@ impl YoruApp {
                     this.section = sec;
                     this.selected_collection_id = None;
                     this.selected_game_id = None;
+                    this.trigger_page_transition();
                     cx.notify();
                 }))
                 .child(
@@ -718,7 +809,7 @@ impl YoruApp {
                         .flex()
                         .items_center()
                         .gap_3()
-                        .child(div().text_xs().child(icon))
+                        .child(svg().path(icon_path).size(px(16.0)).text_color(icon_color))
                         .child(label),
                 );
 
@@ -738,16 +829,37 @@ impl YoruApp {
         }
         top = top.child(nav_list);
 
-        // Collections
+        // Collections Header with Lucide Layers + FolderPlus icon
         let mut cols = div().flex().flex_col().gap_1();
         cols = cols.child(
             div()
                 .px_3()
                 .pb_1()
-                .text_xs()
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(t.text_secondary)
-                .child("КОЛЛЕКЦИИ"),
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_secondary)
+                        .child(
+                            svg()
+                                .path("icons/layers.svg")
+                                .size(px(13.0))
+                                .text_color(t.text_secondary),
+                        )
+                        .child("КОЛЛЕКЦИИ"),
+                )
+                .child(
+                    svg()
+                        .path("icons/folder-plus.svg")
+                        .size(px(14.0))
+                        .text_color(t.text_secondary),
+                ),
         );
         for col in &self.collections {
             let cid = col.id.clone();
@@ -775,6 +887,7 @@ impl YoruApp {
                         this.section = NavSection::Library;
                         this.selected_collection_id = Some(cid.clone());
                         this.selected_game_id = None;
+                        this.trigger_page_transition();
                         cx.notify();
                     }))
                     .child(format!("# {}", col.name)),
@@ -783,14 +896,15 @@ impl YoruApp {
         top = top.child(cols);
         nav = nav.child(top);
 
-        // Bottom: Live Now Playing + Lineless Silhouette Black Cat Mascot
-        let mut bottom = div().flex().flex_col().gap_3();
+        // Bottom: Live Now Playing + Free-Floating Mathematical Silhouette Cat (NO box!)
+        let mut bottom = div().flex().flex_col().items_center().gap_2();
 
         if let Some(rg) = active_running {
             let rg_id = rg.id.clone();
             let rg_open = rg.clone();
             bottom = bottom.child(
                 div()
+                    .w_full()
                     .p_3()
                     .rounded_2xl()
                     .bg(t.emerald_alpha(0.15))
@@ -834,6 +948,10 @@ impl YoruApp {
                             .bg(t.error_alpha(0.22))
                             .border_1()
                             .border_color(t.error_alpha(0.45))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .gap_1()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.error)
@@ -841,65 +959,66 @@ impl YoruApp {
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.kill_game(rg_id.clone(), cx);
                             }))
+                            .child(svg().path("icons/skull.svg").size(px(13.0)).text_color(t.error))
                             .child("Panic Kill"),
                     ),
             );
         }
 
+        // Pure Mathematical Black Silhouette Cat — NO card/box around it, floats freely at bottom!
         if self.mascot_enabled {
-            let bubble_text: SharedString = if self.mascot_bubbles {
+            let now = Instant::now();
+            let active_bubble = if self.mascot_bubbles {
                 self.mascot_bubble
-                    .clone()
-                    .unwrap_or_else(|| "Мрр… нажми на меня".into())
+                    .as_ref()
+                    .filter(|(_, until)| now < *until)
+                    .map(|(txt, _)| txt.clone())
             } else {
-                "Yoru • 240Hz GPU".into()
+                None
+            };
+            let music_energy: f32 = if self.audio_bands.is_empty() {
+                0.0
+            } else {
+                self.audio_bands.iter().take(6).sum::<f32>() / 6.0
             };
 
-            bottom = bottom.child(
-                div()
-                    .id("yoru-mascot")
-                    .cursor_pointer()
-                    .px_3()
-                    .py_2()
-                    .rounded_2xl()
-                    .bg(t.primary_alpha(0.1))
-                    .border_1()
-                    .border_color(t.primary_alpha(0.22))
-                    .hover(|s| s.bg(t.primary_alpha(0.16)).border_color(t.primary_alpha(0.4)))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.pet_mascot(cx);
-                    }))
-                    .child(
-                        img(self.current_mascot_sprite())
-                            .w(px(54.0))
-                            .h(px(58.0))
-                            .object_fit(gpui::ObjectFit::Contain),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(2.0))
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(t.text_primary)
-                                    .child(bubble_text),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child("Yoru • Vulkan"),
-                            ),
-                    ),
-            );
+            let cat_state = CatAnimState {
+                time_sec: self.started_at.elapsed().as_secs_f32(),
+                pet_t: self.pet_t,
+                panic_t: self.panic_t,
+                music_energy,
+                accent: t.primary,
+            };
+
+            let mut cat_slot = div()
+                .id("yoru-math-cat")
+                .cursor_pointer()
+                .relative()
+                .flex()
+                .flex_col()
+                .items_center()
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.pet_mascot(cx);
+                }));
+
+            if let Some(bubble) = active_bubble {
+                cat_slot = cat_slot.child(
+                    div()
+                        .px_3()
+                        .py_1()
+                        .mb(px(-6.0))
+                        .rounded_full()
+                        .bg(t.surface_high)
+                        .border_1()
+                        .border_color(t.primary_alpha(0.4))
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .child(bubble),
+                );
+            }
+
+            cat_slot = cat_slot.child(render_math_cat(cat_state));
+            bottom = bottom.child(cat_slot);
         }
 
         nav.child(bottom)
@@ -908,6 +1027,7 @@ impl YoruApp {
     fn render_library(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let games = self.filtered_games();
+        let (cw, ch) = self.card_scale.dims();
 
         let show_recent_row = self.search_query.trim().is_empty()
             && self.selected_collection_id.is_none()
@@ -920,7 +1040,7 @@ impl YoruApp {
             {
                 r.push(g);
             }
-            r.into_iter().take(8).collect()
+            r.into_iter().take(6).collect()
         } else {
             Vec::new()
         };
@@ -932,7 +1052,7 @@ impl YoruApp {
             SortMode::Size => "По размеру",
         };
 
-        // Top Bar (pixel-perfect match to v0.2.5 LibraryView header)
+        // Top Bar with authentic Lucide SVG icons
         let header = div()
             .px_8()
             .pt_6()
@@ -944,12 +1064,11 @@ impl YoruApp {
             .justify_between()
             .gap_4()
             .child(
-                // Interactive Search Input
                 div()
                     .id("search-box")
                     .flex_1()
                     .max_w(px(460.0))
-                    .px_4()
+                    .px_3()
                     .py_2()
                     .rounded_xl()
                     .cursor_text()
@@ -971,23 +1090,35 @@ impl YoruApp {
                     }))
                     .child(
                         div()
-                            .text_sm()
-                            .text_color(if self.search_query.is_empty() {
-                                t.text_secondary
-                            } else {
-                                t.text_primary
-                            })
-                            .child(if self.search_query.is_empty() {
-                                if self.search_focused {
-                                    "Поиск игр...|".to_string()
-                                } else {
-                                    "🔍 Поиск по играм, тегам, жанрам...".to_string()
-                                }
-                            } else if self.search_focused {
-                                format!("{}|", self.search_query)
-                            } else {
-                                self.search_query.clone()
-                            }),
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                svg()
+                                    .path("icons/search.svg")
+                                    .size(px(15.0))
+                                    .text_color(t.text_secondary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if self.search_query.is_empty() {
+                                        t.text_secondary
+                                    } else {
+                                        t.text_primary
+                                    })
+                                    .child(if self.search_query.is_empty() {
+                                        if self.search_focused {
+                                            "Поиск игр, тегов...|".to_string()
+                                        } else {
+                                            "Поиск игр, тегов...".to_string()
+                                        }
+                                    } else if self.search_focused {
+                                        format!("{}|", self.search_query)
+                                    } else {
+                                        self.search_query.clone()
+                                    }),
+                            ),
                     )
                     .when(!self.search_query.is_empty(), |el| {
                         el.child(
@@ -1035,6 +1166,7 @@ impl YoruApp {
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.installed_only = !this.installed_only;
+                                this.scroll_target_y = 0.0;
                                 cx.notify();
                             }))
                             .child("Только установленные"),
@@ -1046,6 +1178,9 @@ impl YoruApp {
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_xs()
                             .bg(if self.show_hidden {
                                 t.primary_alpha(0.22)
@@ -1065,8 +1200,19 @@ impl YoruApp {
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.show_hidden = !this.show_hidden;
+                                this.scroll_target_y = 0.0;
                                 cx.notify();
                             }))
+                            .child(
+                                svg()
+                                    .path("icons/eye-off.svg")
+                                    .size(px(14.0))
+                                    .text_color(if self.show_hidden {
+                                        t.text_primary
+                                    } else {
+                                        t.text_secondary
+                                    }),
+                            )
                             .child("Скрытые"),
                     )
                     .child(
@@ -1076,6 +1222,9 @@ impl YoruApp {
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_xs()
                             .bg(t.surface_container)
                             .border_1()
@@ -1091,7 +1240,13 @@ impl YoruApp {
                                 };
                                 cx.notify();
                             }))
-                            .child(format!("⇅ {sort_label}")),
+                            .child(
+                                svg()
+                                    .path("icons/sliders.svg")
+                                    .size(px(13.0))
+                                    .text_color(t.text_secondary),
+                            )
+                            .child(sort_label),
                     )
                     .child(
                         div()
@@ -1100,6 +1255,9 @@ impl YoruApp {
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_xs()
                             .bg(t.surface_container)
                             .border_1()
@@ -1109,7 +1267,13 @@ impl YoruApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.spin_roulette(cx);
                             }))
-                            .child("🎲 Рулетка"),
+                            .child(
+                                svg()
+                                    .path("icons/dices.svg")
+                                    .size(px(14.0))
+                                    .text_color(t.primary),
+                            )
+                            .child("Рулетка"),
                     )
                     .child(
                         div()
@@ -1118,6 +1282,9 @@ impl YoruApp {
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_1()
                             .text_xs()
                             .font_weight(gpui::FontWeight::BOLD)
                             .bg(t.primary)
@@ -1126,23 +1293,23 @@ impl YoruApp {
                                 this.toast("Модалка «Добавить игру» переносится следующим шагом");
                                 cx.notify();
                             }))
-                            .child("+ Добавить"),
+                            .child(
+                                svg()
+                                    .path("icons/plus.svg")
+                                    .size(px(14.0))
+                                    .text_color(t.on_primary),
+                            )
+                            .child("Добавить игру"),
                     ),
             );
 
-        // Sub-bar with S / M / L Poster Scale Selector (exact v0.2.5 detail)
+        // Sub-bar: S / M / L Poster Scale Selector
         let subbar = div()
             .px_8()
             .py_2()
             .flex()
             .items_center()
-            .justify_between()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(t.text_secondary)
-                    .child(format!("ВСЯ БИБЛИОТЕКА ({})", games.len())),
-            )
+            .justify_end()
             .child(
                 div()
                     .flex()
@@ -1183,25 +1350,26 @@ impl YoruApp {
                     )),
             );
 
-        // Scrollable Body: Pinned/Recent + Full Library Grid
-        let mut body = div().flex().flex_col().gap_6().px_8().pt_2().pb_12();
+        // Scrollable Body with exact v0.2.5 card proportions
+        let mut body = div().flex().flex_col().gap_6().px_8().pt_1().pb_12();
 
         if !recent_games.is_empty() {
-            let mut row = div().flex().flex_wrap().gap_4();
+            let mut row = div().flex().flex_wrap().gap_3();
             for g in &recent_games {
-                row = row.child(self.render_poster_card(g, cx));
+                // Compact 116x174 recent/pinned cards (exact match to v0.2.5!)
+                row = row.child(self.render_poster_card(g, "recent", 116.0, 174.0, cx));
             }
             body = body.child(
                 div()
                     .flex()
                     .flex_col()
-                    .gap_3()
+                    .gap_2()
                     .child(
                         div()
                             .text_xs()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(t.text_secondary)
-                            .child("НЕДАВНИЕ / ЗАКРЕПЛЁННЫЕ"),
+                            .child("ЗАКРЕПЛЁННЫЕ И НЕДАВНИЕ"),
                     )
                     .child(row),
             );
@@ -1209,23 +1377,21 @@ impl YoruApp {
 
         let mut all_grid = div().flex().flex_wrap().gap_4();
         for g in &games {
-            all_grid = all_grid.child(self.render_poster_card(g, cx));
+            all_grid = all_grid.child(self.render_poster_card(g, "all", cw, ch, cx));
         }
 
         body = body.child(
             div()
                 .flex()
                 .flex_col()
-                .gap_3()
-                .when(!recent_games.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .text_xs()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(t.text_secondary)
-                            .child(format!("ВСЯ БИБЛИОТЕКА ({})", games.len())),
-                    )
-                })
+                .gap_2()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(t.text_secondary)
+                        .child(format!("ВСЯ БИБЛИОТЕКА ({})", games.len())),
+                )
                 .child(all_grid),
         );
 
@@ -1234,6 +1400,7 @@ impl YoruApp {
             .flex_1()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
             .child(body);
 
         div()
@@ -1250,6 +1417,7 @@ impl YoruApp {
     fn render_game_detail(&self, game: Game, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let is_running = self.running_ids.contains(&game.id);
+        let is_mc = game.id == "prism-minecraft";
         let hero_file = art_cache::resolve_local_hero(&game);
         let cover_file = art_cache::resolve_local_cover(&game);
         let logo_file = art_cache::resolve_local_logo(&game);
@@ -1264,10 +1432,11 @@ impl YoruApp {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
             .flex()
             .flex_col();
 
-        // Full-bleed 16:9 Hero Banner with smooth fade into surface_dim
         let mut hero = div()
             .w_full()
             .h(px(330.0))
@@ -1277,6 +1446,13 @@ impl YoruApp {
 
         if let Some(hp) = hero_file {
             hero = hero.child(img(hp).w_full().h_full().object_fit(gpui::ObjectFit::Cover));
+        } else if is_mc {
+            hero = hero.child(
+                img(self.sprites.mc_hero.clone())
+                    .w_full()
+                    .h_full()
+                    .object_fit(gpui::ObjectFit::Cover),
+            );
         } else {
             hero = hero.child(div().size_full().bg(linear_gradient(
                 135.0,
@@ -1284,6 +1460,47 @@ impl YoruApp {
                 linear_color_stop(t.surface_dim, 1.0),
             )));
         }
+
+        let poster_box = {
+            let b = div()
+                .w(px(128.0))
+                .h(px(192.0))
+                .rounded_2xl()
+                .overflow_hidden()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_strong);
+            if let Some(cf) = cover_file {
+                b.child(img(cf).w_full().h_full().object_fit(gpui::ObjectFit::Cover))
+            } else if is_mc {
+                b.child(
+                    img(self.sprites.mc_poster.clone())
+                        .w_full()
+                        .h_full()
+                        .object_fit(gpui::ObjectFit::Cover),
+                )
+            } else {
+                b
+            }
+        };
+
+        let title_or_logo = if let Some(lp) = logo_file {
+            div()
+                .h(px(72.0))
+                .max_w(px(360.0))
+                .child(img(lp).h_full().object_fit(gpui::ObjectFit::Contain))
+        } else if is_mc {
+            div()
+                .h(px(64.0))
+                .max_w(px(340.0))
+                .child(img(self.sprites.mc_logo.clone()).h_full().object_fit(gpui::ObjectFit::Contain))
+        } else {
+            div()
+                .text_3xl()
+                .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                .text_color(t.text_primary)
+                .child(game.title.clone())
+        };
 
         hero = hero
             .child(
@@ -1303,6 +1520,9 @@ impl YoruApp {
                     .py_2()
                     .rounded_xl()
                     .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap_2()
                     .bg(rgba(0x090a0fc0))
                     .border_1()
                     .border_color(t.border_subtle)
@@ -1311,9 +1531,16 @@ impl YoruApp {
                     .hover(|s| s.border_color(t.primary))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selected_game_id = None;
+                        this.trigger_page_transition();
                         cx.notify();
                     }))
-                    .child("← Библиотека"),
+                    .child(
+                        svg()
+                            .path("icons/arrow-left.svg")
+                            .size(px(14.0))
+                            .text_color(t.text_primary),
+                    )
+                    .child("Библиотека"),
             )
             .child(
                 div()
@@ -1324,37 +1551,14 @@ impl YoruApp {
                     .flex()
                     .items_end()
                     .gap_6()
-                    .child(
-                        div()
-                            .w(px(128.0))
-                            .h(px(192.0))
-                            .rounded_2xl()
-                            .overflow_hidden()
-                            .bg(t.surface_container)
-                            .border_1()
-                            .border_color(t.border_strong)
-                            .when_some(cover_file, |el, cf| {
-                                el.child(img(cf).w_full().h_full().object_fit(gpui::ObjectFit::Cover))
-                            }),
-                    )
+                    .child(poster_box)
                     .child(
                         div()
                             .flex()
                             .flex_col()
                             .gap_4()
                             .flex_1()
-                            .child(if let Some(lp) = logo_file {
-                                div()
-                                    .h(px(72.0))
-                                    .max_w(px(360.0))
-                                    .child(img(lp).h_full().object_fit(gpui::ObjectFit::Contain))
-                            } else {
-                                div()
-                                    .text_3xl()
-                                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                                    .text_color(t.text_primary)
-                                    .child(game.title.clone())
-                            })
+                            .child(title_or_logo)
                             .child(
                                 div()
                                     .flex()
@@ -1367,6 +1571,9 @@ impl YoruApp {
                                             .py_3()
                                             .rounded_xl()
                                             .cursor_pointer()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
                                             .text_sm()
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .bg(if is_running { t.emerald } else { t.primary })
@@ -1374,11 +1581,13 @@ impl YoruApp {
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 this.launch_game(&game_for_launch, cx);
                                             }))
-                                            .child(if is_running {
-                                                "● В игре"
-                                            } else {
-                                                "▶ Играть"
-                                            }),
+                                            .child(
+                                                svg()
+                                                    .path("icons/play.svg")
+                                                    .size(px(15.0))
+                                                    .text_color(t.on_primary),
+                                            )
+                                            .child(if is_running { "В игре" } else { "Играть" }),
                                     )
                                     .when(is_running, |el| {
                                         el.child(
@@ -1388,6 +1597,9 @@ impl YoruApp {
                                                 .py_3()
                                                 .rounded_xl()
                                                 .cursor_pointer()
+                                                .flex()
+                                                .items_center()
+                                                .gap_2()
                                                 .text_sm()
                                                 .font_weight(gpui::FontWeight::BOLD)
                                                 .bg(t.error_alpha(0.22))
@@ -1397,6 +1609,12 @@ impl YoruApp {
                                                 .on_click(cx.listener(move |this, _, _, cx| {
                                                     this.kill_game(game_id_kill.clone(), cx);
                                                 }))
+                                                .child(
+                                                    svg()
+                                                        .path("icons/skull.svg")
+                                                        .size(px(15.0))
+                                                        .text_color(t.error),
+                                                )
                                                 .child("Panic Kill"),
                                         )
                                     })
@@ -1419,8 +1637,6 @@ impl YoruApp {
         page = page.child(hero);
 
         let mut body = div().px_8().py_6().flex().flex_col().gap_5();
-
-        // 4-column Stats Strip (exact v0.2.5 GameDetailView strip)
         body = body.child(
             div()
                 .flex()
@@ -1458,8 +1674,7 @@ impl YoruApp {
             }
         }
 
-        // PrismLauncher Instances for Minecraft
-        if game.id == "prism-minecraft" && !self.prism_instances.is_empty() {
+        if is_mc && !self.prism_instances.is_empty() {
             let mut list = div().flex().flex_col().gap_2().child(
                 div()
                     .text_sm()
@@ -1556,7 +1771,7 @@ impl YoruApp {
         page.child(body)
     }
 
-    fn render_stats(&self) -> impl IntoElement {
+    fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let total_sec: i64 = self.games.iter().map(|g| g.total_playtime_sec).sum();
         let installed = self
@@ -1610,6 +1825,8 @@ impl YoruApp {
             .flex_1()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
             .p_8()
             .flex()
             .flex_col()
@@ -1728,7 +1945,7 @@ impl YoruApp {
                     .border_color(t.border_subtle)
                     .text_sm()
                     .text_color(t.text_secondary)
-                    .child("Движок aria2c + SQLite FTS5 подключается на следующем шаге Фазы 4."),
+                    .child("Движок aria2c + SQLite FTS5 переносится следующим шагом."),
             )
     }
 
@@ -1782,7 +1999,7 @@ impl YoruApp {
                                 cx.notify();
                             }))
                             .child(format!(
-                                "Силуэтный котик Yoru в сайдбаре: {}",
+                                "Силуэтный котик Yoru: {}",
                                 if self.mascot_enabled { "ВКЛ" } else { "ВЫКЛ" }
                             )),
                     )
@@ -1801,7 +2018,7 @@ impl YoruApp {
                                 cx.notify();
                             }))
                             .child(format!(
-                                "Реплики котика в баблах: {}",
+                                "Реплики котика: {}",
                                 if self.mascot_bubbles { "ВКЛ" } else { "ВЫКЛ" }
                             )),
                     )
@@ -1864,7 +2081,9 @@ impl YoruApp {
 }
 
 impl Render for YoruApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.step_animations(window, cx);
+
         let t = &self.theme;
         let selected_game = self
             .selected_game_id
@@ -1886,11 +2105,15 @@ impl Render for YoruApp {
                     self.render_library(cx).into_any_element()
                 }
             }
-            NavSection::Stats => self.render_stats().into_any_element(),
+            NavSection::Stats => self.render_stats(cx).into_any_element(),
             NavSection::Downloads => self.render_downloads().into_any_element(),
             NavSection::Tools => self.render_tools(cx).into_any_element(),
             NavSection::Settings => self.render_settings(cx).into_any_element(),
         };
+
+        // Smooth ease-out cubic page entrance animation
+        let ease = 1.0 - (1.0 - self.page_enter_t).powi(3);
+        let slide_y = (1.0 - ease) * 14.0;
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -1909,7 +2132,17 @@ impl Render for YoruApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .child(main_content)
+                    .child(
+                        div()
+                            .flex_1()
+                            .size_full()
+                            .flex()
+                            .flex_col()
+                            .overflow_hidden()
+                            .pt(px(slide_y))
+                            .opacity(ease)
+                            .child(main_content),
+                    )
                     .when(
                         self.settings.audio_wave_enabled && self.running_ids.is_empty(),
                         |el| el.child(self.render_audio_wave()),
