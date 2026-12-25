@@ -5,7 +5,6 @@
     FolderPlus,
     Gamepad2,
     Layers,
-    RefreshCw,
     Settings,
     Sparkles,
     Trash2,
@@ -25,12 +24,10 @@
     palette,
     lang,
     gamesCount,
-    syncing,
     onSelectSection,
     onSelectCollection,
     onCreateCollection,
     onRequestDeleteCollection,
-    onSyncSteam,
   }: {
     activeSection: NavSection;
     selectedCollectionId: string | null;
@@ -39,12 +36,10 @@
     palette: InirPalette;
     lang: Lang;
     gamesCount: number;
-    syncing: boolean;
     onSelectSection: (s: NavSection) => void;
     onSelectCollection: (id: string | null) => void;
     onCreateCollection: (name: string) => void;
     onRequestDeleteCollection: (col: Collection) => void;
-    onSyncSteam: () => void;
   } = $props();
 
   function collectionMatchCount(col: Collection): number {
@@ -211,22 +206,5 @@
         {/each}
       </div>
     </div>
-  </div>
-
-  <!-- Bottom quick sync -->
-  <div class="pt-4 border-t border-white/10">
-    <button
-      type="button"
-      disabled={syncing}
-      class="w-full glass-pill flex items-center justify-center gap-2 py-2.5 px-3 rounded-xl text-xs font-medium cursor-pointer disabled:opacity-50"
-      onmouseenter={() => uiAudio.playHover()}
-      onclick={() => {
-        uiAudio.playClick();
-        onSyncSteam();
-      }}
-    >
-      <RefreshCw class="w-3.5 h-3.5 {syncing ? 'animate-spin' : ''}" />
-      <span>{syncing ? t(lang, "syncing") : t(lang, "syncSteam")}</span>
-    </button>
   </div>
 </aside>

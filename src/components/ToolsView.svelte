@@ -6,6 +6,7 @@
     Download,
     Flame,
     FolderInput,
+    Gamepad2,
     Gauge,
     HardDrive,
     PieChart,
@@ -18,7 +19,7 @@
   import { api } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { formatBytes } from "../lib/format";
-  import type { Lang } from "../lib/i18n";
+  import { t, type Lang } from "../lib/i18n";
   import { smoothScroll } from "../lib/smoothScroll";
   import type {
     ExternalLauncherGame,
@@ -33,10 +34,14 @@
 
   let {
     lang,
+    syncing = false,
+    onSyncSteam,
     onNotify,
     onRefresh,
   }: {
     lang: Lang;
+    syncing?: boolean;
+    onSyncSteam: () => void;
     onNotify: (msg: string) => void;
     onRefresh: () => Promise<void>;
   } = $props();
@@ -334,7 +339,7 @@
         { id: "mangohud", label: "MangoHud", icon: Gauge },
         { id: "shaders", label: lang === "ru" ? "Шейдеры" : "Shaders", icon: Flame },
         { id: "storage", label: lang === "ru" ? "Место на диске" : "Storage", icon: PieChart },
-        { id: "import", label: lang === "ru" ? "Импорт игр" : "Import", icon: FolderInput },
+        { id: "import", label: lang === "ru" ? "Синхр. и импорт" : "Sync & Import", icon: FolderInput },
       ] as tab}
         <button
           type="button"
@@ -945,9 +950,41 @@
         {/if}
       </div>
 
-    <!-- 5. EXTERNAL LAUNCHER IMPORTER (LUTRIS / HEROIC) -->
+    <!-- 5. STEAM SYNC & EXTERNAL LAUNCHER IMPORTER (LUTRIS / HEROIC) -->
     {:else}
       <div class="max-w-5xl mx-auto flex flex-col gap-5 pb-10">
+        <!-- Steam Library Sync -->
+        <section class="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
+          <div class="flex items-center gap-3.5">
+            <div class="p-3 rounded-xl bg-white/5 text-[var(--accent)]">
+              <Gamepad2 class="w-5 h-5" />
+            </div>
+            <div>
+              <h2 class="text-sm font-bold">
+                {lang === "ru" ? "Синхронизация библиотеки Steam" : "Steam Library Sync"}
+              </h2>
+              <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+                {lang === "ru"
+                  ? "Сканирует локальные appmanifest-файлы Steam и (если указан Steam API Key) подтягивает все игры аккаунта и часы."
+                  : "Scans local Steam appmanifest files and (when Steam API Key is set) syncs owned games and playtime."}
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            disabled={syncing}
+            class="btn-primary px-4 py-2 rounded-xl text-xs flex items-center gap-2 cursor-pointer disabled:opacity-50"
+            onclick={() => {
+              uiAudio.playClick();
+              onSyncSteam();
+            }}
+          >
+            <RefreshCw class="w-3.5 h-3.5 {syncing ? 'animate-spin' : ''}" />
+            <span>{syncing ? t(lang, "syncing") : t(lang, "syncSteam")}</span>
+          </button>
+        </section>
+
         <section class="glass-panel rounded-2xl p-5 flex flex-wrap items-center justify-between gap-4">
           <div class="flex items-center gap-3.5">
             <div class="p-3 rounded-xl bg-white/5 text-[var(--accent)]">

@@ -387,7 +387,6 @@
       {palette}
       lang={settings.language}
       gamesCount={games.filter((g) => !g.isHidden).length}
-      {syncing}
       onSelectSection={(sec) => {
         activeSection = sec;
         selectedGameId = null;
@@ -403,7 +402,6 @@
       onRequestDeleteCollection={(col) => {
         pendingDeleteCol = col;
       }}
-      onSyncSteam={handleSyncSteam}
     />
 
     <main class="flex-1 h-full overflow-hidden relative">
@@ -526,7 +524,13 @@
               }}
             />
           {:else if activeSection === "tools"}
-            <ToolsView lang={settings.language} onNotify={showToast} onRefresh={refreshAll} />
+            <ToolsView
+              lang={settings.language}
+              {syncing}
+              onSyncSteam={handleSyncSteam}
+              onNotify={showToast}
+              onRefresh={refreshAll}
+            />
           {:else}
             <SettingsView
               {settings}
