@@ -1,7 +1,10 @@
 mod assets;
+mod debug_logs;
 mod mascot;
 mod modals;
+mod splash;
 mod theme;
+mod tray;
 
 use assets::{EmbeddedSprites, YoruAssets};
 use gpui::{
@@ -638,7 +641,7 @@ impl YoruApp {
                         }
                     }
                 }
-                ActiveModal::Roulette(_) => {}
+                ActiveModal::Roulette(_) | ActiveModal::DebugLog(_) => {}
                 ActiveModal::ConfirmDeleteCollection { id, name } => {
                     if key == "enter" {
                         let cid = id.clone();
@@ -942,10 +945,100 @@ impl YoruApp {
                 self.pet_until = Some(Instant::now() + Duration::from_secs(3));
                 self.set_bubble("Удачной катки!", 4);
                 self.toast(format!("Запуск {}...", game.title));
+
+                // Open standalone compact 420x216 floating launch splash window on niri
+                let sp_game = game.clone();
+                let sp_runner = runner_badge_label(game).to_string();
+                let sp_theme = self.theme.clone();
+                let sp_events = self.events.clone();
+                let sp_db = self.db.clone();
+                let sp_tracker = self.tracker.clone();
+                let splash_bounds = Bounds::centered(None, size(px(420.0), px(216.0)), cx);
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(splash_bounds)),
+                        titlebar: None,
+                        is_resizable: false,
+                        window_background: WindowBackgroundAppearance::Transparent,
+                        app_id: Some("dev.nopox.yoru.splash".to_string()),
+                        ..Default::default()
+                    },
+                    move |_, cx| {
+                        cx.new(|cx| {
+                            splash::LaunchSplashView::new(
+                                sp_game,
+                                sp_runner,
+                                sp_theme,
+                                sp_events,
+                                sp_db,
+                                sp_tracker,
+                                cx,
+                            )
+                        })
+                    },
+                )
+                .detach();
             }
             Err(e) => {
                 self.panic_until = Some(Instant::now() + Duration::from_secs(5));
                 self.set_bubble("Ошибка запуска!", 5);
+                self.toast(e);
+            }
+        }
+        cx.notify();
+    }
+
+    fn debug_launch_game(&mut self, game: &Game, cx: &mut Context<Self>) {
+        let target = game
+            .default_target_id
+            .as_deref()
+            .and_then(|tid| game.targets.iter().find(|t| t.id == tid))
+            .or_else(|| game.targets.first());
+        let Some(target) = target else {
+            self.toast("У игры нет настроенной цели запуска");
+            cx.notify();
+            return;
+        };
+        let mut dbg_target = target.clone();
+        let log_path = debug_logs::game_log_path(&game.id);
+        dbg_target
+            .env_vars
+            .insert("PROTON_LOG".to_string(), "1".to_string());
+        dbg_target.env_vars.insert(
+            "PROTON_LOG_DIR".to_string(),
+            log_path
+                .parent()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default(),
+        );
+        dbg_target
+            .env_vars
+            .insert("WINEDEBUG".to_string(), "+err,+warn".to_string());
+        let _ = std::fs::write(
+            &log_path,
+            format!(
+                "[Yoru Debug Launch] {}\nRunner: {} | Proton: {}\nPROTON_LOG=1 WINEDEBUG=+err,+warn\n----------------------------------------\n",
+                game.title,
+                dbg_target.runner_type,
+                dbg_target.proton_version.as_deref().unwrap_or("Auto")
+            ),
+        );
+        match launch_game_target(
+            self.events.clone(),
+            self.db.clone(),
+            self.tracker.clone(),
+            self.discord.clone(),
+            game,
+            &dbg_target,
+        ) {
+            Ok(_) => {
+                self.running_ids.insert(game.id.clone());
+                self.open_modal(ActiveModal::DebugLog(debug_logs::load_game_log(game)));
+                self.toast(format!("Дебаг-запуск {} (PROTON_LOG=1)", game.title));
+            }
+            Err(e) => {
+                let _ = std::fs::write(&log_path, format!("[Launch Error] {e}\n"));
+                self.open_modal(ActiveModal::DebugLog(debug_logs::load_game_log(game)));
                 self.toast(e);
             }
         }
@@ -2692,6 +2785,8 @@ impl YoruApp {
                                     .child(if is_running { "В игре" } else { "Играть" }),
                             )
                             .when(is_non_steam, |el| {
+                                let g_dbg = game.clone();
+                                let g_logs = game.clone();
                                 el.child(
                                     div()
                                         .id("btn-detail-debug")
@@ -2709,9 +2804,8 @@ impl YoruApp {
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
                                         .text_color(t.text_primary)
                                         .hover(|s| s.border_color(t.primary))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toast("Режим дебага (PROTON_LOG=1) скоро в v1.0.0");
-                                            cx.notify();
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.debug_launch_game(&g_dbg, cx);
                                         }))
                                         .child(
                                             svg()
@@ -2738,8 +2832,10 @@ impl YoruApp {
                                         .font_weight(gpui::FontWeight::MEDIUM)
                                         .text_color(t.text_primary)
                                         .hover(|s| s.border_color(t.primary))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.toast("Окно логов запуска скоро в v1.0.0");
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.open_modal(ActiveModal::DebugLog(
+                                                debug_logs::load_game_log(&g_logs),
+                                            ));
                                             cx.notify();
                                         }))
                                         .child(
@@ -6225,6 +6321,204 @@ impl YoruApp {
                             ),
                     )
             }
+
+            ActiveModal::DebugLog(ls) => {
+                let gid_ref = ls.game_id.clone();
+                let copy_text = ls.lines.join("\n");
+                let log_file_path = ls.log_path.to_string_lossy().to_string();
+                let mut log_lines_div = div().flex().flex_col().gap_0p5();
+                if ls.lines.is_empty() {
+                    log_lines_div = log_lines_div.child(
+                        div()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child("Лог пока пуст. Запусти игру через кнопку «Дебаг» (PROTON_LOG=1), чтобы записать диагностику."),
+                    );
+                } else {
+                    for line in &ls.lines {
+                        let is_err = line.to_ascii_lowercase().contains("err")
+                            || line.to_ascii_lowercase().contains("fail");
+                        log_lines_div = log_lines_div.child(
+                            div()
+                                .text_xs()
+                                .text_color(if is_err {
+                                    rgb(0xfca5a5).into()
+                                } else {
+                                    t.text_secondary
+                                })
+                                .child(line.clone()),
+                        );
+                    }
+                }
+
+                div()
+                    .w(px(740.0))
+                    .p_6()
+                    .rounded_2xl()
+                    .bg(rgb(0x141724))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .flex()
+                    .flex_col()
+                    .gap_3p5()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_base()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child(
+                                        svg()
+                                            .path("icons/terminal.svg")
+                                            .size(px(16.0))
+                                            .text_color(t.primary),
+                                    )
+                                    .child(format!("Логи запуска — {}", ls.game_title)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .truncate()
+                                    .max_w(px(300.0))
+                                    .child(log_file_path.clone()),
+                            ),
+                    )
+                    .when_some(ls.diagnosis.clone(), |el, (title, hint)| {
+                        el.child(
+                            div()
+                                .p_3p5()
+                                .rounded_xl()
+                                .bg(t.error_alpha(0.16))
+                                .border_1()
+                                .border_color(t.error_alpha(0.45))
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(rgb(0xfca5a5))
+                                        .child(format!("Crash Doctor: {title}")),
+                                )
+                                .child(div().text_xs().text_color(t.text_primary).child(hint)),
+                        )
+                    })
+                    .child(
+                        div()
+                            .id("dbg-log-scroll")
+                            .h(px(340.0))
+                            .p_3()
+                            .rounded_xl()
+                            .bg(rgba(0x07080de6))
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .overflow_y_scroll()
+                            .child(log_lines_div),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .id("dbg-refresh")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.surface_high)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                if let Some(g) = this
+                                                    .games
+                                                    .iter()
+                                                    .find(|x| x.id == gid_ref)
+                                                    .cloned()
+                                                {
+                                                    this.active_modal = Some(ActiveModal::DebugLog(
+                                                        debug_logs::load_game_log(&g),
+                                                    ));
+                                                }
+                                                cx.notify();
+                                            }))
+                                            .child("Обновить"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("dbg-copy")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.surface_high)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                    copy_text.clone(),
+                                                ));
+                                                this.toast("Лог скопирован в буфер обмена");
+                                                cx.notify();
+                                            }))
+                                            .child("Копировать"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("dbg-open-file")
+                                            .px_3()
+                                            .py_2()
+                                            .rounded_xl()
+                                            .cursor_pointer()
+                                            .bg(t.surface_high)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .text_xs()
+                                            .text_color(t.text_primary)
+                                            .on_click(cx.listener(move |_, _, _, _| {
+                                                open_external_url(&log_file_path);
+                                            }))
+                                            .child("Открыть файл"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("dbg-close")
+                                    .px_4()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_modal();
+                                        cx.notify();
+                                    }))
+                                    .child("Закрыть"),
+                            ),
+                    )
+            }
         };
 
         let (m_ease, m_slide_y) = if is_closing {
@@ -6942,10 +7236,13 @@ fn main() {
     let Some(instance_listener) = acquire_single_instance() else {
         return;
     };
+
+    let (tray_tx, tray_rx) = std::sync::mpsc::channel::<tray::TrayCommand>();
+    let sock_tx = tray_tx.clone();
     std::thread::spawn(move || {
         for conn in instance_listener.incoming().flatten() {
             drop(conn);
-            focus_existing_yoru_on_niri();
+            let _ = sock_tx.send(tray::TrayCommand::Show);
         }
     });
 
@@ -6955,31 +7252,97 @@ fn main() {
     let audio_viz = Arc::new(AudioVizManager::default());
     let events = EventBus::default();
 
+    // Native Wayland StatusNotifierItem tray (left-click focus/reopen, right-click recent 5 games + Quit)
+    tray::spawn_wayland_tray(tray_tx, db.clone());
+
     let settings = db.get_settings().unwrap_or_default();
     theme_sync::spawn_inir_watcher(events.clone(), Some(settings.inir_colors_path.clone()));
 
     gpui_platform::application()
         .with_assets(YoruAssets)
         .run(move |cx: &mut App| {
-            let bounds = Bounds::centered(None, size(px(1380.0), px(860.0)), cx);
-            let db_c = db.clone();
-            let tracker_c = tracker.clone();
-            let discord_c = discord.clone();
-            let audio_c = audio_viz.clone();
-            let events_c = events.clone();
+            let open_main = {
+                let db = db.clone();
+                let tracker = tracker.clone();
+                let discord = discord.clone();
+                let audio_viz = audio_viz.clone();
+                let events = events.clone();
+                move |cx: &mut App| {
+                    let bounds = Bounds::centered(None, size(px(1380.0), px(860.0)), cx);
+                    let db_c = db.clone();
+                    let tracker_c = tracker.clone();
+                    let discord_c = discord.clone();
+                    let audio_c = audio_viz.clone();
+                    let events_c = events.clone();
+                    cx.open_window(
+                        WindowOptions {
+                            window_bounds: Some(WindowBounds::Windowed(bounds)),
+                            titlebar: None,
+                            window_background: WindowBackgroundAppearance::Transparent,
+                            app_id: Some("dev.nopox.yoru".to_string()),
+                            ..Default::default()
+                        },
+                        move |_, cx| {
+                            cx.new(|cx| {
+                                YoruApp::new(db_c, tracker_c, discord_c, audio_c, events_c, cx)
+                            })
+                        },
+                    )
+                    .detach();
+                }
+            };
 
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: None,
-                    window_background: WindowBackgroundAppearance::Transparent,
-                    app_id: Some("dev.nopox.yoru".to_string()),
-                    ..Default::default()
-                },
-                move |_, cx| {
-                    cx.new(|cx| YoruApp::new(db_c, tracker_c, discord_c, audio_c, events_c, cx))
-                },
-            )
+            open_main(cx);
+
+            // Background tray & single-instance command loop (re-opens window from tray, launches recent games, quits)
+            let db_tray = db.clone();
+            let tracker_tray = tracker.clone();
+            let discord_tray = discord.clone();
+            let events_tray = events.clone();
+            cx.spawn(async move |cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(80))
+                        .await;
+                    while let Ok(cmd) = tray_rx.try_recv() {
+                        match cmd {
+                            tray::TrayCommand::Show => {
+                                let _ = cx.update(|cx| {
+                                    if cx.windows().is_empty() {
+                                        open_main(cx);
+                                    } else {
+                                        focus_existing_yoru_on_niri();
+                                    }
+                                });
+                            }
+                            tray::TrayCommand::LaunchGame(gid) => {
+                                if let Ok(Some(game)) = db_tray.get_game(&gid) {
+                                    let target = game
+                                        .default_target_id
+                                        .as_deref()
+                                        .and_then(|tid| game.targets.iter().find(|t| t.id == tid))
+                                        .or_else(|| game.targets.first())
+                                        .cloned();
+                                    if let Some(t) = target {
+                                        let _ = launch_game_target(
+                                            events_tray.clone(),
+                                            db_tray.clone(),
+                                            tracker_tray.clone(),
+                                            discord_tray.clone(),
+                                            &game,
+                                            &t,
+                                        );
+                                    }
+                                }
+                            }
+                            tray::TrayCommand::Quit => {
+                                let _ = cx.update(|cx| cx.quit());
+                                std::process::exit(0);
+                            }
+                        }
+                    }
+                }
+            })
             .detach();
         });
 }

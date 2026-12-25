@@ -228,6 +228,7 @@ pub enum ActiveModal {
         query: String,
     },
     Roulette(RouletteState),
+    DebugLog(crate::debug_logs::DebugLogState),
 }
 
 fn opt_trimmed(s: &str) -> Option<String> {
