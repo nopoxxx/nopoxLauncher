@@ -507,6 +507,7 @@
               {settings}
               lang={settings.language}
               onNotify={showToast}
+              onRefresh={refreshAll}
               onOpenAddWithPrefill={(title, exePath) => {
                 addPrefillTitle = title;
                 addPrefillExe = exePath;

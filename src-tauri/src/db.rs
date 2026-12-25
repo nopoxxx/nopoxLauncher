@@ -1,7 +1,7 @@
 use crate::models::{
     AchievementItem, AddLocalGameInput, AppSettings, Collection, DownloadSource, Game,
-    GameLaunchTarget, GlobalStats, LaunchPreset, PlaySession, RecentAchievementFeedItem,
-    SavePresetInput, UpdateTargetInput,
+    GameLaunchTarget, GlobalStats, HydraDownloadEntry, LaunchPreset, PlaySession,
+    RecentAchievementFeedItem, SavePresetInput, SourceSearchResult, UpdateTargetInput,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -145,9 +145,35 @@ impl Database {
                 item_count INTEGER NOT NULL DEFAULT 0,
                 updated_at INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS download_source_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                source_id TEXT NOT NULL REFERENCES download_sources(id) ON DELETE CASCADE,
+                source_name TEXT NOT NULL,
+                title TEXT NOT NULL,
+                uris_json TEXT NOT NULL,
+                file_size TEXT,
+                size_bytes INTEGER NOT NULL DEFAULT 0,
+                upload_date TEXT,
+                upload_ts INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_dsi_source ON download_source_items(source_id);
+            CREATE INDEX IF NOT EXISTS idx_dsi_size ON download_source_items(size_bytes DESC);
+            CREATE INDEX IF NOT EXISTS idx_dsi_date ON download_source_items(upload_ts DESC);
             ",
         )
         .map_err(|e| format!("DB migration failed: {e}"))?;
+
+        let _ = conn.execute_batch(
+            "CREATE VIRTUAL TABLE IF NOT EXISTS download_source_items_fts USING fts5(
+                title,
+                source_name,
+                content='download_source_items',
+                content_rowid='id',
+                tokenize='unicode61'
+            );",
+        );
 
         // Safe column migrations
         let _ = conn.execute(
@@ -1489,9 +1515,308 @@ impl Database {
 
     pub fn delete_download_source(&self, source_id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        conn.execute("DELETE FROM download_sources WHERE id = ?1", params![source_id])
-            .map_err(|e| e.to_string())?;
+        conn.execute(
+            "DELETE FROM download_sources WHERE id = ?1",
+            params![source_id],
+        )
+        .map_err(|e| e.to_string())?;
+        let _ = conn.execute(
+            "INSERT INTO download_source_items_fts(download_source_items_fts) VALUES('rebuild')",
+            [],
+        );
         Ok(())
+    }
+
+    pub fn replace_download_source_items(
+        &self,
+        source_id: &str,
+        entries: &[HydraDownloadEntry],
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute(
+            "DELETE FROM download_source_items WHERE source_id = ?1",
+            params![source_id],
+        )
+        .map_err(|e| e.to_string())?;
+
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO download_source_items
+                     (source_id, source_name, title, uris_json, file_size, size_bytes, upload_date, upload_ts)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                )
+                .map_err(|e| e.to_string())?;
+
+            for entry in entries {
+                let uris_json =
+                    serde_json::to_string(&entry.uris).unwrap_or_else(|_| "[]".to_string());
+                stmt.execute(params![
+                    source_id,
+                    entry.source_name,
+                    entry.title,
+                    uris_json,
+                    entry.file_size,
+                    entry.size_bytes as i64,
+                    entry.upload_date,
+                    entry.upload_ts,
+                ])
+                .map_err(|e| e.to_string())?;
+            }
+        }
+
+        let _ = tx.execute(
+            "INSERT INTO download_source_items_fts(download_source_items_fts) VALUES('rebuild')",
+            [],
+        );
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn search_download_source_items(
+        &self,
+        query: &str,
+        sort_by: &str,
+        source_id: Option<&str>,
+        limit: usize,
+    ) -> Result<SourceSearchResult, String> {
+        let started = std::time::Instant::now();
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let trimmed = query.trim();
+        let source_filter = source_id.map(str::trim).filter(|s| !s.is_empty());
+
+        let order_clause = match sort_by {
+            "date_desc" => "i.upload_ts DESC, i.title COLLATE NOCASE ASC",
+            "date_asc" => "CASE WHEN i.upload_ts = 0 THEN 1 ELSE 0 END ASC, i.upload_ts ASC, i.title COLLATE NOCASE ASC",
+            "size_desc" => "i.size_bytes DESC, i.title COLLATE NOCASE ASC",
+            "size_asc" => "CASE WHEN i.size_bytes = 0 THEN 1 ELSE 0 END ASC, i.size_bytes ASC, i.title COLLATE NOCASE ASC",
+            "title_asc" => "i.title COLLATE NOCASE ASC",
+            _ => {
+                if trimmed.is_empty() {
+                    "i.upload_ts DESC, i.size_bytes DESC, i.title COLLATE NOCASE ASC"
+                } else {
+                    "bm25(download_source_items_fts), i.upload_ts DESC"
+                }
+            }
+        };
+
+        let mut items = Vec::new();
+        let mut total_matches: usize = 0;
+
+        if trimmed.is_empty() {
+            let count_sql = if source_filter.is_some() {
+                "SELECT COUNT(*) FROM download_source_items WHERE source_id = ?1"
+            } else {
+                "SELECT COUNT(*) FROM download_source_items"
+            };
+            total_matches = if let Some(sid) = source_filter {
+                conn.query_row(count_sql, params![sid], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0) as usize
+            } else {
+                conn.query_row(count_sql, [], |r| r.get::<_, i64>(0))
+                    .unwrap_or(0) as usize
+            };
+
+            let sql = if source_filter.is_some() {
+                format!(
+                    "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                     FROM download_source_items i
+                     WHERE i.source_id = ?1
+                     ORDER BY {order_clause}
+                     LIMIT ?2"
+                )
+            } else {
+                format!(
+                    "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                     FROM download_source_items i
+                     ORDER BY {order_clause}
+                     LIMIT ?1"
+                )
+            };
+
+            let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+            let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<HydraDownloadEntry> {
+                let uris_raw: String = r.get(3)?;
+                Ok(HydraDownloadEntry {
+                    source_id: r.get(0)?,
+                    source_name: r.get(1)?,
+                    title: r.get(2)?,
+                    uris: serde_json::from_str(&uris_raw).unwrap_or_default(),
+                    file_size: r.get(4)?,
+                    size_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                    upload_date: r.get(6)?,
+                    upload_ts: r.get(7)?,
+                })
+            };
+
+            if let Some(sid) = source_filter {
+                let rows = stmt
+                    .query_map(params![sid, limit as i64], map_row)
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    items.push(row);
+                }
+            } else {
+                let rows = stmt
+                    .query_map(params![limit as i64], map_row)
+                    .map_err(|e| e.to_string())?;
+                for row in rows.flatten() {
+                    items.push(row);
+                }
+            }
+        } else {
+            // Build safe FTS5 prefix query: `"tok1"* AND "tok2"*`
+            let fts_tokens: Vec<String> = trimmed
+                .split(|c: char| !c.is_alphanumeric())
+                .filter(|s| !s.is_empty())
+                .map(|tok| format!("\"{}\"*", tok.replace('"', "")))
+                .collect();
+
+            let fts_expr = fts_tokens.join(" AND ");
+            let mut fts_ok = false;
+
+            if !fts_expr.is_empty() {
+                let count_sql = if source_filter.is_some() {
+                    "SELECT COUNT(*) FROM download_source_items_fts f
+                     JOIN download_source_items i ON i.id = f.rowid
+                     WHERE download_source_items_fts MATCH ?1 AND i.source_id = ?2"
+                } else {
+                    "SELECT COUNT(*) FROM download_source_items_fts
+                     WHERE download_source_items_fts MATCH ?1"
+                };
+
+                let count_res = if let Some(sid) = source_filter {
+                    conn.query_row(count_sql, params![&fts_expr, sid], |r| r.get::<_, i64>(0))
+                } else {
+                    conn.query_row(count_sql, params![&fts_expr], |r| r.get::<_, i64>(0))
+                };
+
+                if let Ok(cnt) = count_res {
+                    total_matches = cnt.max(0) as usize;
+                    let sql = if source_filter.is_some() {
+                        format!(
+                            "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                             FROM download_source_items_fts
+                             JOIN download_source_items i ON i.id = download_source_items_fts.rowid
+                             WHERE download_source_items_fts MATCH ?1 AND i.source_id = ?2
+                             ORDER BY {order_clause}
+                             LIMIT ?3"
+                        )
+                    } else {
+                        format!(
+                            "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                             FROM download_source_items_fts
+                             JOIN download_source_items i ON i.id = download_source_items_fts.rowid
+                             WHERE download_source_items_fts MATCH ?1
+                             ORDER BY {order_clause}
+                             LIMIT ?2"
+                        )
+                    };
+
+                    if let Ok(mut stmt) = conn.prepare(&sql) {
+                        let map_row =
+                            |r: &rusqlite::Row<'_>| -> rusqlite::Result<HydraDownloadEntry> {
+                                let uris_raw: String = r.get(3)?;
+                                Ok(HydraDownloadEntry {
+                                    source_id: r.get(0)?,
+                                    source_name: r.get(1)?,
+                                    title: r.get(2)?,
+                                    uris: serde_json::from_str(&uris_raw).unwrap_or_default(),
+                                    file_size: r.get(4)?,
+                                    size_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                                    upload_date: r.get(6)?,
+                                    upload_ts: r.get(7)?,
+                                })
+                            };
+
+                        if let Some(sid) = source_filter {
+                            if let Ok(rows) =
+                                stmt.query_map(params![&fts_expr, sid, limit as i64], map_row)
+                            {
+                                for row in rows.flatten() {
+                                    items.push(row);
+                                }
+                                fts_ok = true;
+                            }
+                        } else if let Ok(rows) =
+                            stmt.query_map(params![&fts_expr, limit as i64], map_row)
+                        {
+                            for row in rows.flatten() {
+                                items.push(row);
+                            }
+                            fts_ok = true;
+                        }
+                    }
+                }
+            }
+
+            // Fallback to LIKE if FTS5 returned an error or special punctuation-only query
+            if !fts_ok {
+                let like = format!("%{}%", trimmed.to_lowercase());
+                let fallback_order = match sort_by {
+                    "date_desc" => "i.upload_ts DESC, i.title COLLATE NOCASE ASC",
+                    "date_asc" => "i.upload_ts ASC, i.title COLLATE NOCASE ASC",
+                    "size_desc" => "i.size_bytes DESC, i.title COLLATE NOCASE ASC",
+                    "size_asc" => "i.size_bytes ASC, i.title COLLATE NOCASE ASC",
+                    _ => "i.title COLLATE NOCASE ASC",
+                };
+                let sql = if source_filter.is_some() {
+                    format!(
+                        "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                         FROM download_source_items i
+                         WHERE LOWER(i.title) LIKE ?1 AND i.source_id = ?2
+                         ORDER BY {fallback_order}
+                         LIMIT ?3"
+                    )
+                } else {
+                    format!(
+                        "SELECT i.source_id, i.source_name, i.title, i.uris_json, i.file_size, i.size_bytes, i.upload_date, i.upload_ts
+                         FROM download_source_items i
+                         WHERE LOWER(i.title) LIKE ?1
+                         ORDER BY {fallback_order}
+                         LIMIT ?2"
+                    )
+                };
+                let mut stmt = conn.prepare(&sql).map_err(|e| e.to_string())?;
+                let map_row = |r: &rusqlite::Row<'_>| -> rusqlite::Result<HydraDownloadEntry> {
+                    let uris_raw: String = r.get(3)?;
+                    Ok(HydraDownloadEntry {
+                        source_id: r.get(0)?,
+                        source_name: r.get(1)?,
+                        title: r.get(2)?,
+                        uris: serde_json::from_str(&uris_raw).unwrap_or_default(),
+                        file_size: r.get(4)?,
+                        size_bytes: r.get::<_, i64>(5)?.max(0) as u64,
+                        upload_date: r.get(6)?,
+                        upload_ts: r.get(7)?,
+                    })
+                };
+                if let Some(sid) = source_filter {
+                    let rows = stmt
+                        .query_map(params![&like, sid, limit as i64], map_row)
+                        .map_err(|e| e.to_string())?;
+                    for row in rows.flatten() {
+                        items.push(row);
+                    }
+                } else {
+                    let rows = stmt
+                        .query_map(params![&like, limit as i64], map_row)
+                        .map_err(|e| e.to_string())?;
+                    for row in rows.flatten() {
+                        items.push(row);
+                    }
+                }
+                total_matches = items.len();
+            }
+        }
+
+        let elapsed_ms = (started.elapsed().as_secs_f64() * 1000.0 * 10.0).round() / 10.0;
+        Ok(SourceSearchResult {
+            items,
+            total_matches,
+            elapsed_ms,
+        })
     }
 
     pub fn list_all_unlocks(&self) -> Result<Vec<(String, String, i64, String)>, String> {

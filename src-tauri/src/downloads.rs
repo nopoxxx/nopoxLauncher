@@ -1,19 +1,23 @@
 use crate::db::Database;
-use crate::models::{Aria2Status, DownloadSource, DownloadTask, HydraDownloadEntry};
+use crate::models::{
+    Aria2Status, DownloadScanResult, DownloadSource, DownloadTask, HydraDownloadEntry,
+    InstalledExeCandidate, InstallerStateEvent, TorrentFileItem, TorrentFilesResult,
+};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Emitter};
 
 pub struct DownloadManager {
     rpc_port: u16,
     rpc_secret: String,
     child: Mutex<Option<Child>>,
     auto_paused: AtomicBool,
-    cached_items: Mutex<HashMap<String, Vec<HydraDownloadEntry>>>,
+    active_installers: Arc<Mutex<HashMap<String, (u32, String)>>>,
 }
 
 impl Default for DownloadManager {
@@ -23,7 +27,7 @@ impl Default for DownloadManager {
             rpc_secret: uuid::Uuid::new_v4().to_string().replace('-', ""),
             child: Mutex::new(None),
             auto_paused: AtomicBool::new(false),
-            cached_items: Mutex::new(HashMap::new()),
+            active_installers: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 }
@@ -251,6 +255,341 @@ impl DownloadManager {
         Ok(res.as_str().unwrap_or("").to_string())
     }
 
+    /// Adds a local `.torrent` file with optional 1-based `select-file` indices.
+    pub async fn add_torrent_file_selected(
+        &self,
+        torrent_path: &str,
+        dest_dir: &str,
+        selected_indices: &[usize],
+        max_down_kbps: u64,
+        max_up_kbps: u64,
+    ) -> Result<String, String> {
+        if !self.ensure_started(max_down_kbps, max_up_kbps)? {
+            return Err("aria2c не установлен (установи: sudo pacman -S aria2)".to_string());
+        }
+        std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+        let raw = std::fs::read(torrent_path)
+            .map_err(|e| format!("Не удалось прочитать .torrent файл: {e}"))?;
+        let b64 = encode_base64(&raw);
+        let mut opts = serde_json::Map::new();
+        opts.insert("dir".to_string(), json!(dest_dir));
+        if !selected_indices.is_empty() {
+            let sel = selected_indices
+                .iter()
+                .map(|i| i.to_string())
+                .collect::<Vec<_>>()
+                .join(",");
+            opts.insert("select-file".to_string(), json!(sel));
+        }
+        let res = self
+            .rpc_call(
+                "aria2.addTorrent",
+                vec![json!(b64), json!([]), Value::Object(opts)],
+            )
+            .await?;
+        Ok(res.as_str().unwrap_or("").to_string())
+    }
+
+    /// Adds a magnet URI with `pause-metadata=true` so aria2 fetches the torrent file list
+    /// and automatically pauses before transferring game data.
+    pub async fn prepare_magnet_files(
+        &self,
+        uri: &str,
+        dest_dir: &str,
+        max_down_kbps: u64,
+        max_up_kbps: u64,
+    ) -> Result<String, String> {
+        if !self.ensure_started(max_down_kbps, max_up_kbps)? {
+            return Err("aria2c не установлен (установи: sudo pacman -S aria2)".to_string());
+        }
+        std::fs::create_dir_all(dest_dir).map_err(|e| e.to_string())?;
+        let res = self
+            .rpc_call(
+                "aria2.addUri",
+                vec![
+                    json!([uri.trim()]),
+                    json!({
+                        "dir": dest_dir,
+                        "pause-metadata": "true"
+                    }),
+                ],
+            )
+            .await?;
+        Ok(res.as_str().unwrap_or("").to_string())
+    }
+
+    /// Polls aria2 for a GID's torrent file tree (following `followedBy` for magnet metadata).
+    pub async fn poll_torrent_files(&self, gid: &str) -> Result<TorrentFilesResult, String> {
+        let mut current_gid = gid.to_string();
+        let mut status = self
+            .rpc_call("aria2.tellStatus", vec![json!(&current_gid)])
+            .await?;
+
+        if let Some(next_gid) = status
+            .get("followedBy")
+            .and_then(|v| v.as_array())
+            .and_then(|arr| arr.first())
+            .and_then(|v| v.as_str())
+        {
+            current_gid = next_gid.to_string();
+            status = self
+                .rpc_call("aria2.tellStatus", vec![json!(&current_gid)])
+                .await?;
+        }
+
+        let bt_name = status
+            .get("bittorrent")
+            .and_then(|b| b.get("info"))
+            .and_then(|i| i.get("name"))
+            .and_then(|n| n.as_str())
+            .map(str::to_string);
+
+        let dir = status
+            .get("dir")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let dir_prefix = if dir.is_empty() {
+            String::new()
+        } else if dir.ends_with('/') {
+            dir.to_string()
+        } else {
+            format!("{dir}/")
+        };
+
+        let mut files = Vec::new();
+        let mut total_bytes = 0u64;
+        if let Some(arr) = status.get("files").and_then(|f| f.as_array()) {
+            for item in arr {
+                let raw_path = item.get("path").and_then(|v| v.as_str()).unwrap_or("");
+                if raw_path.starts_with("[METADATA]") {
+                    continue;
+                }
+                let index = item
+                    .get("index")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(files.len() + 1);
+                let size_bytes = item
+                    .get("length")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let completed_bytes = item
+                    .get("completedLength")
+                    .and_then(|v| v.as_str())
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or(0);
+                let selected = item
+                    .get("selected")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s == "true")
+                    .unwrap_or(true);
+                let rel_path = if !dir_prefix.is_empty() && raw_path.starts_with(&dir_prefix) {
+                    raw_path[dir_prefix.len()..].to_string()
+                } else {
+                    raw_path.to_string()
+                };
+                if rel_path.is_empty() {
+                    continue;
+                }
+                total_bytes = total_bytes.saturating_add(size_bytes);
+                files.push(TorrentFileItem {
+                    index,
+                    path: rel_path,
+                    size_bytes,
+                    completed_bytes,
+                    selected,
+                });
+            }
+        }
+
+        let ready = !files.is_empty() && (bt_name.is_some() || total_bytes > 0);
+        let title = bt_name
+            .or_else(|| files.first().map(|f| f.path.clone()))
+            .unwrap_or_else(|| format!("Torrent {current_gid}"));
+
+        Ok(TorrentFilesResult {
+            ready,
+            source_kind: "gid".to_string(),
+            title,
+            gid: Some(current_gid),
+            torrent_path: None,
+            total_bytes,
+            files,
+        })
+    }
+
+    pub async fn apply_torrent_file_selection(
+        &self,
+        gid: &str,
+        selected_indices: &[usize],
+        resume: bool,
+    ) -> Result<(), String> {
+        if selected_indices.is_empty() {
+            return Err("Выбери хотя бы один файл для скачивания".to_string());
+        }
+        let sel = selected_indices
+            .iter()
+            .map(|i| i.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = self
+            .rpc_call(
+                "aria2.changeOption",
+                vec![json!(gid), json!({ "select-file": sel })],
+            )
+            .await?;
+        if resume {
+            let _ = self.rpc_call("aria2.unpause", vec![json!(gid)]).await;
+        }
+        Ok(())
+    }
+
+    /// Launches a Windows game installer (`setup.exe`) inside a fresh isolated Wine prefix.
+    pub fn run_setup_installer(
+        &self,
+        app: AppHandle,
+        installer_exe: &str,
+        game_title: &str,
+        wine_prefix: &str,
+        proton_version: Option<&str>,
+        install_dest_dir: Option<&str>,
+    ) -> Result<String, String> {
+        let exe_path = Path::new(installer_exe);
+        if !exe_path.is_file() {
+            return Err("Файл установщика не найден".to_string());
+        }
+
+        std::fs::create_dir_all(wine_prefix)
+            .map_err(|e| format!("Не удалось создать префикс: {e}"))?;
+
+        // If user picked a dedicated library disk folder, create a convenient symlink
+        // inside drive_c/Games/<slug> so default C:\Games\<slug> installs directly onto that disk.
+        if let Some(dest) = install_dest_dir.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = std::fs::create_dir_all(dest);
+            let games_dir = Path::new(wine_prefix).join("drive_c").join("Games");
+            let _ = std::fs::create_dir_all(&games_dir);
+            let slug: String = game_title
+                .chars()
+                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                .collect();
+            let link_name = if slug.trim_matches('_').is_empty() {
+                "InstalledGame".to_string()
+            } else {
+                slug.trim_matches('_').to_string()
+            };
+            let link_path = games_dir.join(link_name);
+            if !link_path.exists() {
+                #[cfg(unix)]
+                let _ = std::os::unix::fs::symlink(dest, &link_path);
+            }
+        }
+
+        let session_id = uuid::Uuid::new_v4().to_string();
+        let mut cmd = if Command::new("which")
+            .arg("umu-run")
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+        {
+            let mut c = Command::new("umu-run");
+            c.arg(exe_path);
+            c
+        } else {
+            let mut c = Command::new("wine");
+            c.arg(exe_path);
+            c
+        };
+
+        cmd.env("WINEPREFIX", wine_prefix);
+        cmd.env("GAMEID", "umu-default");
+        if let Some(proton) = proton_version.map(str::trim).filter(|s| !s.is_empty()) {
+            cmd.env("PROTONPATH", proton);
+        }
+        if let Some(parent) = exe_path.parent() {
+            cmd.current_dir(parent);
+        }
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Не удалось запустить установщик: {e}"))?;
+        let pid = child.id();
+
+        if let Ok(mut map) = self.active_installers.lock() {
+            map.insert(session_id.clone(), (pid, wine_prefix.to_string()));
+        }
+
+        let _ = app.emit(
+            "installer:state",
+            InstallerStateEvent {
+                session_id: session_id.clone(),
+                state: "running".to_string(),
+                pid: Some(pid),
+                exit_code: None,
+                message: None,
+            },
+        );
+
+        let sid = session_id.clone();
+        let installers_arc = self.active_installers.clone();
+        std::thread::spawn(move || {
+            let status = child.wait();
+            if let Ok(mut map) = installers_arc.lock() {
+                map.remove(&sid);
+            }
+            match status {
+                Ok(st) => {
+                    let code = st.code();
+                    let _ = app.emit(
+                        "installer:state",
+                        InstallerStateEvent {
+                            session_id: sid,
+                            state: if st.success() {
+                                "finished".to_string()
+                            } else {
+                                "failed".to_string()
+                            },
+                            pid: Some(pid),
+                            exit_code: code,
+                            message: None,
+                        },
+                    );
+                }
+                Err(e) => {
+                    let _ = app.emit(
+                        "installer:state",
+                        InstallerStateEvent {
+                            session_id: sid,
+                            state: "failed".to_string(),
+                            pid: Some(pid),
+                            exit_code: None,
+                            message: Some(e.to_string()),
+                        },
+                    );
+                }
+            }
+        });
+
+        Ok(session_id)
+    }
+
+    pub fn cancel_setup_installer(&self, session_id: &str) -> Result<(), String> {
+        let entry = self
+            .active_installers
+            .lock()
+            .ok()
+            .and_then(|mut m| m.remove(session_id));
+        if let Some((pid, prefix)) = entry {
+            let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            let _ = Command::new("wineserver")
+                .arg("-k")
+                .env("WINEPREFIX", prefix)
+                .status();
+        }
+        Ok(())
+    }
+
     pub async fn pause(&self, gid: &str) -> Result<(), String> {
         let _ = self.rpc_call("aria2.forcePause", vec![json!(gid)]).await?;
         Ok(())
@@ -361,10 +700,10 @@ impl DownloadManager {
         });
     }
 
-    /// Fetches and caches a user-supplied Hydra-compatible JSON source URL.
+    /// Fetches and indexes a user-supplied JSON download source URL into SQLite FTS5.
     pub async fn fetch_hydra_source(&self, db: &Database, url: &str) -> Result<DownloadSource, String> {
         let client = reqwest::Client::builder()
-            .user_agent("nopoxLauncher/0.4")
+            .user_agent("nopoxLauncher/0.2.3")
             .build()
             .map_err(|e| e.to_string())?;
         let resp = client
@@ -378,7 +717,7 @@ impl DownloadManager {
         let parsed: RawHydraSource = resp
             .json()
             .await
-            .map_err(|e| format!("Некорректный Hydra JSON: {e}"))?;
+            .map_err(|e| format!("Некорректный JSON-каталог: {e}"))?;
 
         let source_name = parsed
             .name
@@ -389,19 +728,31 @@ impl DownloadManager {
         let entries: Vec<HydraDownloadEntry> = parsed
             .downloads
             .into_iter()
-            .map(|d| HydraDownloadEntry {
-                source_id: src.id.clone(),
-                source_name: src.name.clone(),
-                title: d.title,
-                uris: d.uris,
-                file_size: d.file_size,
-                upload_date: d.upload_date,
+            .map(|d| {
+                let size_bytes = d
+                    .file_size
+                    .as_deref()
+                    .map(parse_human_size_bytes)
+                    .unwrap_or(0);
+                let upload_ts = d
+                    .upload_date
+                    .as_deref()
+                    .map(parse_upload_date_ts)
+                    .unwrap_or(0);
+                HydraDownloadEntry {
+                    source_id: src.id.clone(),
+                    source_name: src.name.clone(),
+                    title: d.title,
+                    uris: d.uris,
+                    file_size: d.file_size,
+                    size_bytes,
+                    upload_date: d.upload_date,
+                    upload_ts,
+                }
             })
             .collect();
 
-        if let Ok(mut map) = self.cached_items.lock() {
-            map.insert(src.id.clone(), entries);
-        }
+        db.replace_download_source_items(&src.id, &entries)?;
         Ok(src)
     }
 
@@ -412,31 +763,262 @@ impl DownloadManager {
         }
         db.list_download_sources()
     }
+}
 
-    pub fn remove_source_cache(&self, source_id: &str) {
-        if let Ok(mut map) = self.cached_items.lock() {
-            map.remove(source_id);
+pub fn parse_human_size_bytes(raw: &str) -> u64 {
+    let clean = raw.trim().replace(',', ".");
+    let mut num_str = String::new();
+    let mut unit_str = String::new();
+    let mut seen_digit = false;
+    for ch in clean.chars() {
+        if ch.is_ascii_digit() || (ch == '.' && seen_digit) {
+            seen_digit = true;
+            num_str.push(ch);
+        } else if seen_digit && !ch.is_whitespace() {
+            unit_str.push(ch.to_ascii_lowercase());
         }
     }
+    let val = num_str.parse::<f64>().unwrap_or(0.0);
+    if val <= 0.0 {
+        return 0;
+    }
+    let mult: f64 = if unit_str.starts_with("tb") || unit_str.starts_with("tib") || unit_str == "t" {
+        1024.0 * 1024.0 * 1024.0 * 1024.0
+    } else if unit_str.starts_with("gb") || unit_str.starts_with("gib") || unit_str == "g" {
+        1024.0 * 1024.0 * 1024.0
+    } else if unit_str.starts_with("mb") || unit_str.starts_with("mib") || unit_str == "m" {
+        1024.0 * 1024.0
+    } else if unit_str.starts_with("kb") || unit_str.starts_with("kib") || unit_str == "k" {
+        1024.0
+    } else {
+        1.0
+    };
+    (val * mult) as u64
+}
 
-    pub fn search_sources(&self, query: &str) -> Vec<HydraDownloadEntry> {
-        let q = query.trim().to_lowercase();
-        let Ok(map) = self.cached_items.lock() else {
-            return Vec::new();
+pub fn parse_upload_date_ts(raw: &str) -> i64 {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return 0;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return dt.timestamp();
+    }
+    if let Ok(nd) = chrono::NaiveDate::parse_from_str(&trimmed[..trimmed.len().min(10)], "%Y-%m-%d")
+    {
+        return nd
+            .and_hms_opt(0, 0, 0)
+            .map(|dt| dt.and_utc().timestamp())
+            .unwrap_or(0);
+    }
+    if let Ok(ts) = trimmed.parse::<i64>() {
+        return ts;
+    }
+    0
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((n >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(n & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+// ── Minimal Pure-Rust Bencode Parser for Local `.torrent` File Previews ──────────────────────────
+
+#[derive(Debug)]
+enum BVal {
+    Int(i64),
+    Bytes(Vec<u8>),
+    List(Vec<BVal>),
+    Dict(Vec<(Vec<u8>, BVal)>),
+}
+
+impl BVal {
+    fn dict_get(&self, key: &[u8]) -> Option<&BVal> {
+        let BVal::Dict(entries) = self else {
+            return None;
         };
-        let mut results = Vec::new();
-        for items in map.values() {
-            for item in items {
-                if q.is_empty() || item.title.to_lowercase().contains(&q) {
-                    results.push(item.clone());
-                    if results.len() >= 80 {
-                        return results;
-                    }
-                }
-            }
-        }
-        results
+        entries.iter().find(|(k, _)| k.as_slice() == key).map(|(_, v)| v)
     }
+
+    fn as_str_lossy(&self) -> Option<String> {
+        let BVal::Bytes(b) = self else {
+            return None;
+        };
+        Some(String::from_utf8_lossy(b).to_string())
+    }
+
+    fn as_u64(&self) -> Option<u64> {
+        let BVal::Int(n) = self else {
+            return None;
+        };
+        (*n >= 0).then_some(*n as u64)
+    }
+}
+
+fn parse_bencode(data: &[u8], pos: &mut usize) -> Result<BVal, String> {
+    if *pos >= data.len() {
+        return Err("Неожиданный конец .torrent файла".to_string());
+    }
+    match data[*pos] {
+        b'i' => {
+            *pos += 1;
+            let end = data[*pos..]
+                .iter()
+                .position(|&b| b == b'e')
+                .ok_or_else(|| "Некорректное целое в bencode".to_string())?;
+            let s = std::str::from_utf8(&data[*pos..*pos + end])
+                .map_err(|_| "Некорректная строка числа".to_string())?;
+            let n = s
+                .parse::<i64>()
+                .map_err(|_| "Не удалось разобрать число в bencode".to_string())?;
+            *pos += end + 1;
+            Ok(BVal::Int(n))
+        }
+        b'l' => {
+            *pos += 1;
+            let mut list = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                list.push(parse_bencode(data, pos)?);
+            }
+            if *pos >= data.len() {
+                return Err("Незакрытый список в bencode".to_string());
+            }
+            *pos += 1;
+            Ok(BVal::List(list))
+        }
+        b'd' => {
+            *pos += 1;
+            let mut entries = Vec::new();
+            while *pos < data.len() && data[*pos] != b'e' {
+                let BVal::Bytes(key) = parse_bencode(data, pos)? else {
+                    return Err("Ключ словаря в bencode не является строкой".to_string());
+                };
+                let val = parse_bencode(data, pos)?;
+                entries.push((key, val));
+            }
+            if *pos >= data.len() {
+                return Err("Незакрытый словарь в bencode".to_string());
+            }
+            *pos += 1;
+            Ok(BVal::Dict(entries))
+        }
+        b'0'..=b'9' => {
+            let colon = data[*pos..]
+                .iter()
+                .position(|&b| b == b':')
+                .ok_or_else(|| "Ожидался ':' в строке bencode".to_string())?;
+            let len_str = std::str::from_utf8(&data[*pos..*pos + colon])
+                .map_err(|_| "Некорректная длина строки".to_string())?;
+            let len = len_str
+                .parse::<usize>()
+                .map_err(|_| "Некорректное число длины строки".to_string())?;
+            *pos += colon + 1;
+            if *pos + len > data.len() {
+                return Err("Длина строки выходит за пределы .torrent".to_string());
+            }
+            let bytes = data[*pos..*pos + len].to_vec();
+            *pos += len;
+            Ok(BVal::Bytes(bytes))
+        }
+        other => Err(format!("Неизвестный байт bencode: {other}")),
+    }
+}
+
+pub fn parse_torrent_file(path: &str) -> Result<TorrentFilesResult, String> {
+    let raw = std::fs::read(path).map_err(|e| format!("Не удалось открыть .torrent: {e}"))?;
+    let mut pos = 0;
+    let root = parse_bencode(&raw, &mut pos)?;
+    let info = root
+        .dict_get(b"info")
+        .ok_or_else(|| "В .torrent файле отсутствует секция info".to_string())?;
+
+    let title = info
+        .dict_get(b"name.utf-8")
+        .or_else(|| info.dict_get(b"name"))
+        .and_then(BVal::as_str_lossy)
+        .unwrap_or_else(|| {
+            Path::new(path)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("Torrent")
+                .to_string()
+        });
+
+    let mut files = Vec::new();
+    let mut total_bytes = 0u64;
+
+    if let Some(BVal::List(entries)) = info.dict_get(b"files") {
+        for (idx, item) in entries.iter().enumerate() {
+            let size_bytes = item.dict_get(b"length").and_then(BVal::as_u64).unwrap_or(0);
+            let parts = item
+                .dict_get(b"path.utf-8")
+                .or_else(|| item.dict_get(b"path"))
+                .and_then(|v| {
+                    if let BVal::List(l) = v {
+                        Some(
+                            l.iter()
+                                .filter_map(BVal::as_str_lossy)
+                                .collect::<Vec<_>>()
+                                .join("/"),
+                        )
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or_else(|| format!("file_{}", idx + 1));
+
+            // Skip BitTorrent v1 padding files
+            if parts.contains(".pad/") || parts.starts_with(".pad") {
+                continue;
+            }
+            total_bytes = total_bytes.saturating_add(size_bytes);
+            files.push(TorrentFileItem {
+                index: idx + 1,
+                path: parts,
+                size_bytes,
+                completed_bytes: 0,
+                selected: true,
+            });
+        }
+    } else if let Some(len) = info.dict_get(b"length").and_then(BVal::as_u64) {
+        total_bytes = len;
+        files.push(TorrentFileItem {
+            index: 1,
+            path: title.clone(),
+            size_bytes: len,
+            completed_bytes: 0,
+            selected: true,
+        });
+    }
+
+    Ok(TorrentFilesResult {
+        ready: true,
+        source_kind: "torrent".to_string(),
+        title,
+        gid: None,
+        torrent_path: Some(path.to_string()),
+        total_bytes,
+        files,
+    })
 }
 
 #[derive(Deserialize)]
@@ -513,6 +1095,207 @@ pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
         return Err("Архивов (.zip/.7z/.rar/.tar.*) для распаковки не найдено".to_string());
     }
     Ok(extracted)
+}
+
+/// Scans a directory for both setup installers (`setup.exe` / `install.exe`) and regular executables.
+pub fn scan_download_dir(dir: &str) -> DownloadScanResult {
+    let mut installers: Vec<(u64, PathBuf)> = Vec::new();
+    for entry in walkdir::WalkDir::new(dir).max_depth(4).into_iter().flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if (lower.ends_with(".exe") || lower.ends_with(".msi"))
+            && (lower == "setup.exe"
+                || lower == "install.exe"
+                || lower.starts_with("setup")
+                || lower.contains("installer"))
+            && !lower.contains("dxsetup")
+            && !lower.contains("vcredist")
+            && !lower.contains("unins")
+        {
+            let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+            installers.push((size, p.to_path_buf()));
+        }
+    }
+    installers.sort_by(|a, b| {
+        let a_exact = a.1.file_name().and_then(|n| n.to_str()).map(|s| s.eq_ignore_ascii_case("setup.exe")).unwrap_or(false);
+        let b_exact = b.1.file_name().and_then(|n| n.to_str()).map(|s| s.eq_ignore_ascii_case("setup.exe")).unwrap_or(false);
+        b_exact.cmp(&a_exact).then_with(|| b.0.cmp(&a.0))
+    });
+
+    DownloadScanResult {
+        installers: installers
+            .into_iter()
+            .take(10)
+            .map(|(_, p)| p.to_string_lossy().to_string())
+            .collect(),
+        executables: scan_executables_in_dir(dir),
+    }
+}
+
+/// Scans a freshly installed Wine prefix (`drive_c/Games`, `Program Files*`) and optional extra folder
+/// to detect the final game `.exe`.
+pub fn scan_installed_game_exes(
+    wine_prefix: &str,
+    extra_dir: Option<&str>,
+) -> Vec<InstalledExeCandidate> {
+    let ignored_names = [
+        "unins",
+        "vcredist",
+        "dxsetup",
+        "crashhandler",
+        "crashreport",
+        "unitycrashhandler",
+        "ue4prereq",
+        "ueprereq",
+        "directx",
+        "dotnet",
+        "redist",
+        "setup",
+        "install",
+        "vc_redist",
+        "physx",
+        "openal",
+        "ndp",
+        "easyanticheat_setup",
+        "quicksfv",
+        "verify",
+    ];
+    let ignored_dirs = [
+        "common files",
+        "internet explorer",
+        "windows media player",
+        "windows nt",
+        "reference assemblies",
+        "msbuild",
+        "windows",
+        "users",
+    ];
+
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let drive_c = Path::new(wine_prefix).join("drive_c");
+    for sub in ["Games", "Program Files", "Program Files (x86)"] {
+        let candidate = drive_c.join(sub);
+        if candidate.is_dir() {
+            roots.push(candidate);
+        }
+    }
+    if let Some(extra) = extra_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        let ep = PathBuf::from(extra);
+        if ep.is_dir() {
+            roots.push(ep);
+        }
+    }
+
+    let mut seen = std::collections::HashSet::new();
+    let mut found: Vec<(u64, InstalledExeCandidate)> = Vec::new();
+
+    for root in roots {
+        for entry in walkdir::WalkDir::new(&root)
+            .follow_links(true)
+            .max_depth(5)
+            .into_iter()
+            .flatten()
+        {
+            let p = entry.path();
+            if !p.is_file() {
+                continue;
+            }
+            let lower_path = p.to_string_lossy().to_ascii_lowercase();
+            if ignored_dirs
+                .iter()
+                .any(|d| lower_path.contains(&format!("/{d}/")))
+            {
+                continue;
+            }
+            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let lower = name.to_ascii_lowercase();
+            if !lower.ends_with(".exe") {
+                continue;
+            }
+            if ignored_names.iter().any(|bad| lower.contains(bad)) {
+                continue;
+            }
+            let canonical = p
+                .canonicalize()
+                .unwrap_or_else(|_| p.to_path_buf())
+                .to_string_lossy()
+                .to_string();
+            if !seen.insert(canonical.clone()) {
+                continue;
+            }
+            let size_bytes = p.metadata().map(|m| m.len()).unwrap_or(0);
+            let display_name = p
+                .strip_prefix(&root)
+                .map(|r| r.to_string_lossy().to_string())
+                .unwrap_or_else(|_| name.to_string());
+            found.push((
+                size_bytes,
+                InstalledExeCandidate {
+                    path: canonical,
+                    display_name,
+                    size_bytes,
+                },
+            ));
+        }
+    }
+
+    found.sort_by(|a, b| b.0.cmp(&a.0));
+    found.into_iter().take(20).map(|(_, c)| c).collect()
+}
+
+/// Safely removes temporary installer files (refuses to delete root, `$HOME`, or top-level disk roots).
+pub fn cleanup_installer_dir(path: &str, protected_roots: &[String]) -> Result<u64, String> {
+    let target = Path::new(path);
+    if !target.exists() {
+        return Ok(0);
+    }
+    let canon = target
+        .canonicalize()
+        .map_err(|e| format!("Некорректный путь: {e}"))?;
+
+    if canon == Path::new("/") || canon.components().count() <= 3 {
+        return Err("Отказ: небезопасный путь для удаления".to_string());
+    }
+    if let Some(home) = dirs::home_dir().and_then(|h| h.canonicalize().ok()) {
+        if canon == home {
+            return Err("Отказ: нельзя удалить домашнюю директорию".to_string());
+        }
+    }
+    for root in protected_roots {
+        if let Ok(rc) = Path::new(root).canonicalize() {
+            if canon == rc {
+                return Err(
+                    "Отказ: нельзя удалить корневую папку загрузок или библиотеки целиком (удалите конкретную подпапку установщика)"
+                        .to_string(),
+                );
+            }
+        }
+    }
+
+    let mut freed = 0u64;
+    if canon.is_dir() {
+        for entry in walkdir::WalkDir::new(&canon).into_iter().flatten() {
+            if entry.file_type().is_file() {
+                freed = freed.saturating_add(entry.metadata().map(|m| m.len()).unwrap_or(0));
+            }
+        }
+        std::fs::remove_dir_all(&canon)
+            .map_err(|e| format!("Не удалось удалить папку установщика: {e}"))?;
+    } else {
+        freed = canon.metadata().map(|m| m.len()).unwrap_or(0);
+        std::fs::remove_file(&canon)
+            .map_err(|e| format!("Не удалось удалить файл установщика: {e}"))?;
+    }
+
+    Ok(freed)
 }
 
 /// Scans a directory for candidate game executables (.exe or Linux scripts/binaries)

@@ -466,7 +466,52 @@ export interface HydraDownloadEntry {
   title: string;
   uris: string[];
   fileSize: string | null;
+  sizeBytes: number;
   uploadDate: string | null;
+  uploadTs: number;
+}
+
+export interface SourceSearchResult {
+  items: HydraDownloadEntry[];
+  totalMatches: number;
+  elapsedMs: number;
+}
+
+export interface TorrentFileItem {
+  index: number;
+  path: string;
+  sizeBytes: number;
+  completedBytes: number;
+  selected: boolean;
+}
+
+export interface TorrentFilesResult {
+  ready: boolean;
+  sourceKind: "torrent" | "gid" | string;
+  title: string;
+  gid: string | null;
+  torrentPath: string | null;
+  totalBytes: number;
+  files: TorrentFileItem[];
+}
+
+export interface DownloadScanResult {
+  installers: string[];
+  executables: string[];
+}
+
+export interface InstalledExeCandidate {
+  path: string;
+  displayName: string;
+  sizeBytes: number;
+}
+
+export interface InstallerStateEvent {
+  sessionId: string;
+  state: "running" | "finished" | "failed" | string;
+  pid: number | null;
+  exitCode: number | null;
+  message: string | null;
 }
 
 export interface DownloadTask {

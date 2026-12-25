@@ -13,6 +13,7 @@ import type {
   Collection,
   CrashDiagnosisItem,
   DiskLibraryInfo,
+  DownloadScanResult,
   DownloadSource,
   ExternalLauncherGame,
   Game,
@@ -22,9 +23,10 @@ import type {
   GameStateEvent,
   GitSyncStatus,
   GlobalStats,
-  HydraDownloadEntry,
   InirPalette,
+  InstalledExeCandidate,
   InstalledProton,
+  InstallerStateEvent,
   LaunchPreset,
   MangoHudConfig,
   PlaySession,
@@ -37,10 +39,12 @@ import type {
   SaveBackupEntry,
   SavePresetInput,
   ShaderCacheEntry,
+  SourceSearchResult,
   SteamGridAsset,
   SteamNewsItem,
   StorageBreakdown,
   SyncSteamResult,
+  TorrentFilesResult,
   UpdateTargetInput,
 } from "./types";
 
@@ -181,8 +185,59 @@ export const api = {
   refreshDownloadSources: () => invoke<DownloadSource[]>("refresh_download_sources"),
   deleteDownloadSource: (sourceId: string) =>
     invoke<void>("delete_download_source", { sourceId }),
-  searchDownloadSources: (query: string) =>
-    invoke<HydraDownloadEntry[]>("search_download_sources", { query }),
+  searchDownloadSources: (
+    query: string,
+    sortBy = "relevance",
+    sourceId?: string | null
+  ) =>
+    invoke<SourceSearchResult>("search_download_sources", {
+      query,
+      sortBy,
+      sourceId: sourceId ?? null,
+    }),
+  parseTorrentFile: (path: string) =>
+    invoke<TorrentFilesResult>("parse_torrent_file", { path }),
+  addTorrentFileSelected: (
+    torrentPath: string,
+    destDir: string | null,
+    selectedIndices: number[]
+  ) =>
+    invoke<string>("add_torrent_file_selected", {
+      torrentPath,
+      destDir,
+      selectedIndices,
+    }),
+  prepareMagnetFiles: (uri: string, destDir?: string | null) =>
+    invoke<string>("prepare_magnet_files", { uri, destDir: destDir ?? null }),
+  pollTorrentFiles: (gid: string) =>
+    invoke<TorrentFilesResult>("poll_torrent_files", { gid }),
+  applyTorrentFileSelection: (gid: string, selectedIndices: number[], resume: boolean) =>
+    invoke<void>("apply_torrent_file_selection", { gid, selectedIndices, resume }),
+  scanDownloadDir: (dir: string) =>
+    invoke<DownloadScanResult>("scan_download_dir", { dir }),
+  runSetupInstaller: (
+    installerExe: string,
+    gameTitle: string,
+    winePrefix: string,
+    protonVersion?: string | null,
+    installDestDir?: string | null
+  ) =>
+    invoke<string>("run_setup_installer", {
+      installerExe,
+      gameTitle,
+      winePrefix,
+      protonVersion: protonVersion ?? null,
+      installDestDir: installDestDir ?? null,
+    }),
+  cancelSetupInstaller: (sessionId: string) =>
+    invoke<void>("cancel_setup_installer", { sessionId }),
+  scanInstalledGameExes: (winePrefix: string, extraDir?: string | null) =>
+    invoke<InstalledExeCandidate[]>("scan_installed_game_exes", {
+      winePrefix,
+      extraDir: extraDir ?? null,
+    }),
+  cleanupInstallerDir: (path: string) =>
+    invoke<number>("cleanup_installer_dir", { path }),
   extractDownloadArchive: (dir: string) => invoke<number>("extract_download_archive", { dir }),
   scanDownloadExecutables: (dir: string) => invoke<string[]>("scan_download_executables", { dir }),
 
@@ -238,6 +293,8 @@ export const api = {
     listen<ProtonDownloadProgress>("proton:download-progress", (e) => cb(e.payload)),
   onAchievementUnlocked: (cb: (e: AchievementUnlockedEvent) => void): Promise<UnlistenFn> =>
     listen<AchievementUnlockedEvent>("achievement:unlocked", (e) => cb(e.payload)),
+  onInstallerState: (cb: (e: InstallerStateEvent) => void): Promise<UnlistenFn> =>
+    listen<InstallerStateEvent>("installer:state", (e) => cb(e.payload)),
 
   pickFile: (title: string, extensions?: string[]) =>
     openDialog({

@@ -11,7 +11,7 @@ use crate::metadata;
 use crate::models::{
     AchievementItem, AchievementUnlockedEvent, AddLocalGameInput, AppSettings, Aria2Status,
     Collection, DiskLibraryInfo, DownloadSource, Game, GameLogLine, GitSyncStatus, GlobalStats,
-    HydraDownloadEntry, InirPalette, InstalledProton, LaunchPreset, MangoHudConfig, PlaySession,
+    InirPalette, InstalledProton, LaunchPreset, MangoHudConfig, PlaySession,
     PrefixSnapshot, PrefixStatus, PrismInstance, ProtonDbSummary, ProtonRelease, SaveBackupEntry,
     SavePresetInput, ShaderCacheEntry, SteamGridAsset, SteamNewsItem, SyncSteamResult,
     UpdateTargetInput,
@@ -683,7 +683,6 @@ pub fn delete_download_source(
     state: State<'_, AppState>,
     source_id: String,
 ) -> Result<(), String> {
-    state.downloads.remove_source_cache(&source_id);
     state.db.delete_download_source(&source_id)
 }
 
@@ -691,8 +690,137 @@ pub fn delete_download_source(
 pub fn search_download_sources(
     state: State<'_, AppState>,
     query: String,
-) -> Vec<HydraDownloadEntry> {
-    state.downloads.search_sources(&query)
+    sort_by: Option<String>,
+    source_id: Option<String>,
+) -> Result<crate::models::SourceSearchResult, String> {
+    state.db.search_download_source_items(
+        &query,
+        sort_by.as_deref().unwrap_or("relevance"),
+        source_id.as_deref(),
+        120,
+    )
+}
+
+#[tauri::command]
+pub fn parse_torrent_file(path: String) -> Result<crate::models::TorrentFilesResult, String> {
+    downloads::parse_torrent_file(&path)
+}
+
+#[tauri::command]
+pub async fn add_torrent_file_selected(
+    state: State<'_, AppState>,
+    torrent_path: String,
+    dest_dir: Option<String>,
+    selected_indices: Vec<usize>,
+) -> Result<String, String> {
+    let settings = state.db.get_settings()?;
+    let target_dir = dest_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(settings.default_download_dir);
+    state
+        .downloads
+        .add_torrent_file_selected(
+            &torrent_path,
+            &target_dir,
+            &selected_indices,
+            settings.download_max_down_kbps,
+            settings.download_max_up_kbps,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn prepare_magnet_files(
+    state: State<'_, AppState>,
+    uri: String,
+    dest_dir: Option<String>,
+) -> Result<String, String> {
+    let settings = state.db.get_settings()?;
+    let target_dir = dest_dir
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or(settings.default_download_dir);
+    state
+        .downloads
+        .prepare_magnet_files(
+            &uri,
+            &target_dir,
+            settings.download_max_down_kbps,
+            settings.download_max_up_kbps,
+        )
+        .await
+}
+
+#[tauri::command]
+pub async fn poll_torrent_files(
+    state: State<'_, AppState>,
+    gid: String,
+) -> Result<crate::models::TorrentFilesResult, String> {
+    state.downloads.poll_torrent_files(&gid).await
+}
+
+#[tauri::command]
+pub async fn apply_torrent_file_selection(
+    state: State<'_, AppState>,
+    gid: String,
+    selected_indices: Vec<usize>,
+    resume: bool,
+) -> Result<(), String> {
+    state
+        .downloads
+        .apply_torrent_file_selection(&gid, &selected_indices, resume)
+        .await
+}
+
+#[tauri::command]
+pub fn scan_download_dir(dir: String) -> crate::models::DownloadScanResult {
+    downloads::scan_download_dir(&dir)
+}
+
+#[tauri::command]
+pub fn run_setup_installer(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    installer_exe: String,
+    game_title: String,
+    wine_prefix: String,
+    proton_version: Option<String>,
+    install_dest_dir: Option<String>,
+) -> Result<String, String> {
+    state.downloads.run_setup_installer(
+        app,
+        &installer_exe,
+        &game_title,
+        &wine_prefix,
+        proton_version.as_deref(),
+        install_dest_dir.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub fn cancel_setup_installer(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<(), String> {
+    state.downloads.cancel_setup_installer(&session_id)
+}
+
+#[tauri::command]
+pub fn scan_installed_game_exes(
+    wine_prefix: String,
+    extra_dir: Option<String>,
+) -> Vec<crate::models::InstalledExeCandidate> {
+    downloads::scan_installed_game_exes(&wine_prefix, extra_dir.as_deref())
+}
+
+#[tauri::command]
+pub fn cleanup_installer_dir(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<u64, String> {
+    let settings = state.db.get_settings()?;
+    let mut protected = settings.library_disks;
+    protected.push(settings.default_download_dir);
+    downloads::cleanup_installer_dir(&path, &protected)
 }
 
 #[tauri::command]

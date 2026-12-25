@@ -2,8 +2,11 @@
   import {
     AlertTriangle,
     Archive,
+    ArrowUpDown,
     Download,
+    FileUp,
     FolderOpen,
+    FolderTree,
     Gauge,
     Globe,
     Pause,
@@ -13,6 +16,8 @@
     RefreshCw,
     Search,
     Trash2,
+    Wand2,
+    Zap,
   } from "lucide-svelte";
   import { onMount } from "svelte";
   import { api } from "../lib/api";
@@ -28,16 +33,20 @@
     HydraDownloadEntry,
   } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
+  import InstallerWizardModal from "./InstallerWizardModal.svelte";
+  import TorrentFilesModal from "./TorrentFilesModal.svelte";
 
   let {
     settings,
     lang,
     onNotify,
+    onRefresh,
     onOpenAddWithPrefill,
   }: {
     settings: AppSettings;
     lang: Lang;
     onNotify: (msg: string) => void;
+    onRefresh: () => Promise<void>;
     onOpenAddWithPrefill: (title: string, exePath: string) => void;
   } = $props();
 
@@ -55,13 +64,32 @@
   let maxDownKbps = $state(0);
   let maxUpKbps = $state(0);
 
-  // Hydra JSON user sources (zero built-in lists)
+  // User JSON download sources (SQLite FTS5-backed)
   let sources = $state<DownloadSource[]>([]);
   let newSourceUrl = $state("");
   let sourceQuery = $state("");
+  let sourceSort = $state("relevance");
+  let activeSourceFilter = $state<string | null>(null);
   let sourceResults = $state<HydraDownloadEntry[]>([]);
+  let totalSourceMatches = $state(0);
+  let searchElapsedMs = $state(0);
   let busySources = $state(false);
   let extractingGid = $state<string | null>(null);
+
+  // Torrent File Tree Picker modal state
+  let filePickerModal = $state<{
+    mode: "torrent" | "magnet" | "existing";
+    torrentPath?: string;
+    magnetUri?: string;
+    existingGid?: string;
+  } | null>(null);
+
+  // Setup.exe Installer Wizard modal state
+  let installerWizard = $state<{
+    title: string;
+    installerExe: string;
+    sourceDir: string;
+  } | null>(null);
 
   const diskOptions = $derived([
     {
@@ -75,6 +103,17 @@
         label: `${d.path} (${formatBytes(d.freeBytes, lang)} free)`,
       })),
   ]);
+
+  const sortOptions = $derived([
+    { value: "relevance", label: lang === "ru" ? "По релевантности" : "Relevance" },
+    { value: "date_desc", label: lang === "ru" ? "По дате (сначала новые)" : "Date (Newest)" },
+    { value: "date_asc", label: lang === "ru" ? "По дате (сначала старые)" : "Date (Oldest)" },
+    { value: "size_desc", label: lang === "ru" ? "По размеру (большие)" : "Size (Largest)" },
+    { value: "size_asc", label: lang === "ru" ? "По размеру (маленькие)" : "Size (Smallest)" },
+    { value: "title_asc", label: lang === "ru" ? "По алфавиту (А–Я)" : "Title (A–Z)" },
+  ]);
+
+  const isMagnetInput = $derived(magnetOrUrl.trim().toLowerCase().startsWith("magnet:"));
 
   async function pollStatus() {
     try {
@@ -91,11 +130,31 @@
       await api.addDownloadUri(uri, selectedDestDir || settings.defaultDownloadDir);
       magnetOrUrl = "";
       uiAudio.playSuccess();
-      onNotify(lang === "ru" ? "Загрузка добавлена в очередь aria2c" : "Download added to aria2c queue");
+      onNotify(
+        lang === "ru" ? "Загрузка добавлена в очередь aria2c" : "Download added to aria2c queue"
+      );
       await pollStatus();
     } catch (e) {
       onNotify(String(e));
     }
+  }
+
+  function handleSelectMagnetFiles() {
+    const uri = magnetOrUrl.trim();
+    if (!uri) return;
+    uiAudio.playClick();
+    filePickerModal = { mode: "magnet", magnetUri: uri };
+    magnetOrUrl = "";
+  }
+
+  async function handlePickTorrentFile() {
+    const path = await api.pickFile(
+      lang === "ru" ? "Выбери .torrent файл" : "Select .torrent file",
+      ["torrent"]
+    );
+    if (typeof path !== "string") return;
+    uiAudio.playClick();
+    filePickerModal = { mode: "torrent", torrentPath: path };
   }
 
   async function handleSaveSpeedLimits() {
@@ -116,9 +175,13 @@
       const src = await api.addDownloadSource(url);
       newSourceUrl = "";
       sources = await api.listDownloadSources();
-      sourceResults = await api.searchDownloadSources(sourceQuery);
+      await runSourceSearch();
       uiAudio.playSuccess();
-      onNotify(`${src.name}: ${src.itemCount} записей загружено`);
+      onNotify(
+        lang === "ru"
+          ? `${src.name}: проиндексировано ${src.itemCount} записей (FTS5)`
+          : `${src.name}: indexed ${src.itemCount} entries (FTS5)`
+      );
     } catch (e) {
       onNotify(String(e));
     } finally {
@@ -130,7 +193,7 @@
     busySources = true;
     try {
       sources = await api.refreshDownloadSources();
-      sourceResults = await api.searchDownloadSources(sourceQuery);
+      await runSourceSearch();
       uiAudio.playSuccess();
     } catch (e) {
       onNotify(String(e));
@@ -140,13 +203,27 @@
   }
 
   async function runSourceSearch() {
-    sourceResults = await api.searchDownloadSources(sourceQuery);
+    try {
+      const res = await api.searchDownloadSources(sourceQuery, sourceSort, activeSourceFilter);
+      sourceResults = res.items;
+      totalSourceMatches = res.totalMatches;
+      searchElapsedMs = res.elapsedMs;
+    } catch {
+      // ignore transient error
+    }
   }
 
-  async function startHydraEntry(entry: HydraDownloadEntry) {
+  async function startCatalogEntry(entry: HydraDownloadEntry, selectFilesFirst = false) {
     const uri = entry.uris[0];
     if (!uri) {
-      onNotify("У этой записи нет ссылки для скачивания");
+      onNotify(
+        lang === "ru" ? "У этой записи нет ссылки для скачивания" : "No download URI available"
+      );
+      return;
+    }
+    if (selectFilesFirst && uri.toLowerCase().startsWith("magnet:")) {
+      uiAudio.playClick();
+      filePickerModal = { mode: "magnet", magnetUri: uri };
       return;
     }
     try {
@@ -172,10 +249,28 @@
     }
   }
 
-  async function handleAddCompletedToLibrary(name: string, dir: string) {
-    const exes = await api.scanDownloadExecutables(dir);
+  async function handleSmartAddOrInstall(name: string, dir: string) {
     uiAudio.playClick();
-    onOpenAddWithPrefill(name, exes[0] ?? dir);
+    const scan = await api.scanDownloadDir(dir);
+    if (scan.installers.length > 0) {
+      installerWizard = {
+        title: name,
+        installerExe: scan.installers[0],
+        sourceDir: dir,
+      };
+    } else {
+      onOpenAddWithPrefill(name, scan.executables[0] ?? dir);
+    }
+  }
+
+  async function openSetupWizardForDownload(name: string, dir: string) {
+    uiAudio.playClick();
+    const scan = await api.scanDownloadDir(dir);
+    installerWizard = {
+      title: name,
+      installerExe: scan.installers[0] ?? "",
+      sourceDir: dir,
+    };
   }
 
   onMount(() => {
@@ -189,7 +284,7 @@
       disks = d;
       sources = s;
       if (s.length > 0) {
-        sourceResults = await api.searchDownloadSources("");
+        await runSourceSearch();
       }
     })();
 
@@ -212,9 +307,23 @@
       {/if}
     </div>
 
-    <div class="flex items-center gap-2 text-xs">
-      <span class="text-[var(--text-secondary)]">{lang === "ru" ? "Папка:" : "Dest:"}</span>
-      <GlassSelect bind:value={selectedDestDir} options={diskOptions} compact />
+    <div class="flex flex-wrap items-center gap-2.5 text-xs">
+      <button
+        type="button"
+        class="glass-pill px-3.5 py-2 rounded-xl font-medium flex items-center gap-1.5 cursor-pointer"
+        onclick={() => {
+          uiAudio.playClick();
+          installerWizard = { title: "", installerExe: "", sourceDir: "" };
+        }}
+      >
+        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)]" />
+        <span>{lang === "ru" ? "Установить setup.exe" : "Install setup.exe"}</span>
+      </button>
+
+      <div class="flex items-center gap-2">
+        <span class="text-[var(--text-secondary)]">{lang === "ru" ? "Папка:" : "Dest:"}</span>
+        <GlassSelect bind:value={selectedDestDir} options={diskOptions} compact />
+      </div>
     </div>
   </header>
 
@@ -235,10 +344,10 @@
         </div>
       {/if}
 
-      <!-- Direct Magnet / URL + Speed Limits -->
+      <!-- Direct Magnet / .torrent / URL + Speed Limits -->
       <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <form
-          class="lg:col-span-2 glass-panel rounded-2xl p-4 flex items-center gap-2.5 text-xs"
+          class="lg:col-span-2 glass-panel rounded-2xl p-4 flex flex-wrap items-center gap-2 text-xs"
           onsubmit={(e) => {
             e.preventDefault();
             handleAddDirectUri();
@@ -248,10 +357,35 @@
             type="text"
             bind:value={magnetOrUrl}
             placeholder={lang === "ru"
-              ? "Вставь magnet:?xt=... или прямую HTTP/HTTPS ссылку..."
-              : "Paste magnet:?xt=... or direct HTTP/HTTPS URL..."}
-            class="flex-1 px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
+              ? "Вставь magnet:?xt=..., URL или выбери .torrent файл..."
+              : "Paste magnet:?xt=..., URL or open a .torrent file..."}
+            class="flex-1 min-w-[200px] px-3.5 py-2.5 rounded-xl bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)] font-mono text-[11px]"
           />
+
+          <button
+            type="button"
+            disabled={!status.installed}
+            class="glass-pill px-3 py-2.5 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+            title={lang === "ru" ? "Открыть .torrent с выбором файлов" : "Open .torrent & select files"}
+            onclick={handlePickTorrentFile}
+          >
+            <FileUp class="w-3.5 h-3.5 text-[var(--accent)]" />
+            <span>.torrent</span>
+          </button>
+
+          {#if isMagnetInput}
+            <button
+              type="button"
+              disabled={!status.installed}
+              class="glass-pill px-3 py-2.5 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+              title={lang === "ru" ? "Выбрать файлы торрента перед загрузкой" : "Select files before downloading"}
+              onclick={handleSelectMagnetFiles}
+            >
+              <FolderTree class="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>{lang === "ru" ? "Файлы" : "Files"}</span>
+            </button>
+          {/if}
+
           <button
             type="submit"
             disabled={!magnetOrUrl.trim() || !status.installed}
@@ -320,8 +454,8 @@
         {#if status.downloads.length === 0}
           <div class="text-xs text-[var(--text-secondary)] py-6 text-center">
             {lang === "ru"
-              ? "Очередь пуста. Вставь magnet/URL выше или подключи свой JSON-источник ниже."
-              : "Queue is empty. Paste a magnet/URL above or add a custom JSON source below."}
+              ? "Очередь пуста. Вставь magnet/URL, открой .torrent файл выше или подключи свой JSON-источник ниже."
+              : "Queue is empty. Paste a magnet/URL, pick a .torrent file above, or add a JSON source below."}
           </div>
         {:else}
           <div class="flex flex-col gap-3">
@@ -344,11 +478,12 @@
                     </div>
                   </div>
 
-                  <div class="flex items-center gap-1.5 text-xs shrink-0">
+                  <div class="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
                     {#if dl.status === "active"}
                       <button
                         type="button"
                         class="glass-pill p-2 rounded-xl cursor-pointer"
+                        title={lang === "ru" ? "Пауза" : "Pause"}
                         onclick={() => api.pauseDownload(dl.gid).then(pollStatus)}
                       >
                         <Pause class="w-3.5 h-3.5" />
@@ -357,9 +492,25 @@
                       <button
                         type="button"
                         class="glass-pill p-2 rounded-xl cursor-pointer"
+                        title={lang === "ru" ? "Продолжить" : "Resume"}
                         onclick={() => api.resumeDownload(dl.gid).then(pollStatus)}
                       >
                         <Play class="w-3.5 h-3.5" />
+                      </button>
+                    {/if}
+
+                    {#if dl.status !== "complete" && dl.status !== "removed"}
+                      <button
+                        type="button"
+                        class="glass-pill px-2.5 py-1.5 rounded-xl flex items-center gap-1 cursor-pointer"
+                        title={lang === "ru" ? "Выбор файлов торрента" : "Select torrent files"}
+                        onclick={() => {
+                          uiAudio.playClick();
+                          filePickerModal = { mode: "existing", existingGid: dl.gid };
+                        }}
+                      >
+                        <FolderTree class="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>{lang === "ru" ? "Файлы" : "Files"}</span>
                       </button>
                     {/if}
 
@@ -375,8 +526,16 @@
                       </button>
                       <button
                         type="button"
+                        class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+                        onclick={() => openSetupWizardForDownload(dl.name, dl.dir)}
+                      >
+                        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>setup.exe</span>
+                      </button>
+                      <button
+                        type="button"
                         class="btn-primary px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                        onclick={() => handleAddCompletedToLibrary(dl.name, dl.dir)}
+                        onclick={() => handleSmartAddOrInstall(dl.name, dl.dir)}
                       >
                         <PlusCircle class="w-3.5 h-3.5" />
                         <span>{lang === "ru" ? "В библиотеку" : "Add to Library"}</span>
@@ -424,7 +583,7 @@
         {/if}
       </section>
 
-      <!-- User-Added Custom JSON Sources (Zero built-in lists) -->
+      <!-- User-Added Custom JSON Sources (SQLite FTS5 Indexed) -->
       <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <div>
@@ -435,11 +594,15 @@
                   ? "Пользовательские JSON-каталоги загрузок"
                   : "Custom JSON Download Sources"}
               </span>
+              <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-400/15 text-emerald-300 flex items-center gap-1">
+                <Zap class="w-2.5 h-2.5" />
+                SQLite FTS5
+              </span>
             </h2>
             <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
               {lang === "ru"
-                ? "Встроенных списков нет — ты сам добавляешь URL любых совместимых JSON-фидов."
-                : "No built-in lists — add any compatible external JSON source URLs yourself."}
+                ? "Встроенных списков нет — подключённые JSON-каталоги локально индексируются в SQLite FTS5 для мгновенного поиска."
+                : "No built-in lists — connected JSON feeds are indexed locally in SQLite FTS5 for instant search."}
             </p>
           </div>
           {#if sources.length > 0}
@@ -450,7 +613,7 @@
               onclick={handleRefreshSources}
             >
               <RefreshCw class="w-3.5 h-3.5 {busySources ? 'animate-spin' : ''}" />
-              <span>{lang === "ru" ? "Обновить все" : "Refresh All"}</span>
+              <span>{lang === "ru" ? "Обновить индекс" : "Re-index All"}</span>
             </button>
           {/if}
         </div>
@@ -478,16 +641,48 @@
         </form>
 
         {#if sources.length > 0}
-          <div class="flex flex-wrap gap-2">
+          <!-- Filter pills per source -->
+          <div class="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              class="px-3 py-1.5 rounded-xl text-xs font-medium border transition-colors cursor-pointer"
+              style={activeSourceFilter === null
+                ? "background: rgba(var(--rgb-primary), 0.24); border-color: rgba(var(--rgb-primary), 0.5); color: var(--text-primary);"
+                : "border-color: var(--border-subtle); color: var(--text-secondary);"}
+              onclick={() => {
+                uiAudio.playClick();
+                activeSourceFilter = null;
+                runSourceSearch();
+              }}
+            >
+              {lang === "ru" ? "Все источники" : "All Sources"}
+            </button>
+
             {#each sources as src (src.id)}
-              <div class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-2">
-                <span class="font-semibold">{src.name}</span>
+              <div
+                class="px-3 py-1.5 rounded-xl text-xs flex items-center gap-2 border transition-colors"
+                style={activeSourceFilter === src.id
+                  ? "background: rgba(var(--rgb-primary), 0.24); border-color: rgba(var(--rgb-primary), 0.5); color: var(--text-primary);"
+                  : "background: rgba(var(--rgb-surface-highest), 0.5); border-color: var(--border-subtle);"}
+              >
+                <button
+                  type="button"
+                  class="font-semibold cursor-pointer"
+                  onclick={() => {
+                    uiAudio.playClick();
+                    activeSourceFilter = activeSourceFilter === src.id ? null : src.id;
+                    runSourceSearch();
+                  }}
+                >
+                  {src.name}
+                </button>
                 <span class="text-[10px] text-[var(--text-secondary)]">({src.itemCount})</span>
                 <button
                   type="button"
                   class="text-red-400 hover:text-red-300 cursor-pointer"
                   onclick={async () => {
                     await api.deleteDownloadSource(src.id);
+                    if (activeSourceFilter === src.id) activeSourceFilter = null;
                     sources = await api.listDownloadSources();
                     await runSourceSearch();
                   }}
@@ -498,25 +693,52 @@
             {/each}
           </div>
 
-          <!-- Search across user JSON sources -->
-          <div class="relative">
-            <Search class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
-            <input
-              type="text"
-              bind:value={sourceQuery}
-              oninput={runSourceSearch}
-              placeholder={lang === "ru" ? "Поиск по подключённым источникам..." : "Search connected sources..."}
-              class="w-full pl-10 pr-4 py-2 rounded-xl text-xs bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)]"
-            />
+          <!-- Instant FTS5 Search + Sort bar -->
+          <div class="flex flex-wrap items-center gap-2.5">
+            <div class="relative flex-1 min-w-[240px]">
+              <Search class="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--text-secondary)]" />
+              <input
+                type="text"
+                bind:value={sourceQuery}
+                oninput={runSourceSearch}
+                placeholder={lang === "ru"
+                  ? "Мгновенный поиск по FTS5-индексу..."
+                  : "Instant FTS5 catalog search..."}
+                class="w-full pl-10 pr-4 py-2 rounded-xl text-xs bg-black/30 border border-white/10 focus:outline-none focus:border-[var(--accent)]"
+              />
+            </div>
+
+            <div class="flex items-center gap-1.5 text-xs">
+              <ArrowUpDown class="w-3.5 h-3.5 text-[var(--text-secondary)]" />
+              <div class="w-48">
+                <GlassSelect
+                  bind:value={sourceSort}
+                  options={sortOptions}
+                  fullWidth
+                  compact
+                  onchange={() => runSourceSearch()}
+                />
+              </div>
+            </div>
+          </div>
+
+          <!-- Match count + query speed -->
+          <div class="flex items-center justify-between text-[11px] text-[var(--text-secondary)] px-1">
+            <span>
+              {lang === "ru"
+                ? `Найдено: ${totalSourceMatches} (показано ${sourceResults.length})`
+                : `Found: ${totalSourceMatches} (showing ${sourceResults.length})`}
+            </span>
+            <span class="font-mono text-emerald-300/85">FTS5: {searchElapsedMs.toFixed(1)} ms</span>
           </div>
 
           {#if sourceResults.length > 0}
-            <div class="flex flex-col gap-2 max-h-80 overflow-y-auto pr-1">
-              {#each sourceResults as entry, idx (idx)}
+            <div class="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
+              {#each sourceResults as entry, idx (`${entry.sourceId}-${idx}-${entry.title}`)}
                 <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
                   <div class="min-w-0">
                     <div class="text-xs font-bold truncate">{entry.title}</div>
-                    <div class="text-[10px] text-[var(--text-secondary)] flex gap-2.5 mt-0.5">
+                    <div class="text-[10px] text-[var(--text-secondary)] flex flex-wrap gap-2.5 mt-0.5">
                       <span>{entry.sourceName}</span>
                       {#if entry.fileSize}
                         <span>• {entry.fileSize}</span>
@@ -526,17 +748,35 @@
                       {/if}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    disabled={!status.installed}
-                    class="btn-primary px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer shrink-0 disabled:opacity-45"
-                    onclick={() => startHydraEntry(entry)}
-                  >
-                    <Download class="w-3.5 h-3.5" />
-                    <span>{lang === "ru" ? "Скачать" : "Get"}</span>
-                  </button>
+                  <div class="flex items-center gap-1.5 shrink-0">
+                    {#if entry.uris[0]?.toLowerCase().startsWith("magnet:")}
+                      <button
+                        type="button"
+                        disabled={!status.installed}
+                        class="glass-pill px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                        title={lang === "ru" ? "Выбрать файлы перед скачиванием" : "Select files before downloading"}
+                        onclick={() => startCatalogEntry(entry, true)}
+                      >
+                        <FolderTree class="w-3.5 h-3.5 text-[var(--accent)]" />
+                        <span>{lang === "ru" ? "Файлы" : "Files"}</span>
+                      </button>
+                    {/if}
+                    <button
+                      type="button"
+                      disabled={!status.installed}
+                      class="btn-primary px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                      onclick={() => startCatalogEntry(entry, false)}
+                    >
+                      <Download class="w-3.5 h-3.5" />
+                      <span>{lang === "ru" ? "Скачать" : "Get"}</span>
+                    </button>
+                  </div>
                 </div>
               {/each}
+            </div>
+          {:else if sourceQuery.trim()}
+            <div class="text-center py-6 text-xs text-[var(--text-secondary)]">
+              {lang === "ru" ? "Ничего не найдено по запросу." : "No matching entries found."}
             </div>
           {/if}
         {/if}
@@ -544,3 +784,29 @@
     </div>
   </div>
 </div>
+
+{#if filePickerModal}
+  <TorrentFilesModal
+    mode={filePickerModal.mode}
+    torrentPath={filePickerModal.torrentPath ?? null}
+    magnetUri={filePickerModal.magnetUri ?? null}
+    existingGid={filePickerModal.existingGid ?? null}
+    destDir={selectedDestDir || settings.defaultDownloadDir}
+    {lang}
+    onClose={() => (filePickerModal = null)}
+    onApplied={pollStatus}
+    {onNotify}
+  />
+{/if}
+
+{#if installerWizard}
+  <InstallerWizardModal
+    initialTitle={installerWizard.title}
+    initialInstallerExe={installerWizard.installerExe}
+    installerSourceDir={installerWizard.sourceDir}
+    {lang}
+    onClose={() => (installerWizard = null)}
+    onAdded={onRefresh}
+    {onNotify}
+  />
+{/if}

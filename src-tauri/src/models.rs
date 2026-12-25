@@ -727,7 +727,66 @@ pub struct HydraDownloadEntry {
     pub title: String,
     pub uris: Vec<String>,
     pub file_size: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
     pub upload_date: Option<String>,
+    #[serde(default)]
+    pub upload_ts: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SourceSearchResult {
+    pub items: Vec<HydraDownloadEntry>,
+    pub total_matches: usize,
+    pub elapsed_ms: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFileItem {
+    pub index: usize,
+    pub path: String,
+    pub size_bytes: u64,
+    pub completed_bytes: u64,
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TorrentFilesResult {
+    pub ready: bool,
+    pub source_kind: String, // "torrent" | "gid"
+    pub title: String,
+    pub gid: Option<String>,
+    pub torrent_path: Option<String>,
+    pub total_bytes: u64,
+    pub files: Vec<TorrentFileItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadScanResult {
+    pub installers: Vec<String>,
+    pub executables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstalledExeCandidate {
+    pub path: String,
+    pub display_name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallerStateEvent {
+    pub session_id: String,
+    pub state: String, // "running" | "finished" | "failed"
+    pub pid: Option<u32>,
+    pub exit_code: Option<i32>,
+    pub message: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
