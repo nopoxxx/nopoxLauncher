@@ -1,9 +1,11 @@
 <script lang="ts">
   import {
+    Activity,
     Bell,
     Check,
     CloudDownload,
     Database,
+    Disc3,
     Download,
     ExternalLink,
     FolderOpen,
@@ -15,6 +17,7 @@
     Plus,
     RefreshCw,
     Save,
+    Snowflake,
     Trash2,
     Trophy,
     Volume2,
@@ -47,6 +50,7 @@
     onSave,
     onPreviewOpacity,
     onBulkFetchArt,
+    onTestScreensaver,
   }: {
     settings: AppSettings;
     palette: InirPalette;
@@ -55,6 +59,7 @@
     onSave: (s: AppSettings) => Promise<void>;
     onPreviewOpacity: (opacity: number) => void;
     onBulkFetchArt: () => void;
+    onTestScreensaver?: () => void;
   } = $props();
 
   let draft = $state<AppSettings>({
@@ -94,6 +99,10 @@
     soundPack: "ps4",
     ambientMusicEnabled: false,
     ambientMusicVolume: 0.25,
+    audioWaveEnabled: false,
+    seasonalEffect: "auto",
+    dvdScreensaverEnabled: true,
+    dvdIdleMinutes: 5,
   });
   let savedFlash = $state(false);
   let disksInfo = $state<DiskLibraryInfo[]>([]);
@@ -472,6 +481,85 @@
                 )}
               class="w-24 accent-[var(--accent)]"
             />
+          </div>
+        </div>
+      </div>
+
+      <!-- Vibe & Effects (v0.2.5) -->
+      <div class="pt-3 border-t border-white/10 flex flex-col gap-3.5 text-xs">
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-4 items-center">
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              bind:checked={draft.audioWaveEnabled}
+              class="accent-[var(--accent)]"
+            />
+            <Activity class="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <span>
+              {draft.language === "ru"
+                ? "Живая аудио-волна системного звука (PipeWire)"
+                : "Live system audio wave (PipeWire)"}
+            </span>
+          </label>
+
+          <div class="flex items-center justify-between gap-3">
+            <span class="flex items-center gap-2 text-[var(--text-secondary)]">
+              <Snowflake class="w-4 h-4 text-[var(--accent)] shrink-0" />
+              {draft.language === "ru" ? "Сезонный эффект" : "Seasonal Effect"}
+            </span>
+            <GlassSelect
+              bind:value={draft.seasonalEffect}
+              options={[
+                { value: "auto", label: draft.language === "ru" ? "Авто (по сезону)" : "Auto (by month)" },
+                { value: "snow", label: draft.language === "ru" ? "Зима (снег)" : "Winter (Snow)" },
+                { value: "sakura", label: draft.language === "ru" ? "Весна (сакура)" : "Spring (Sakura)" },
+                { value: "fireflies", label: draft.language === "ru" ? "Лето (светлячки)" : "Summer (Fireflies)" },
+                { value: "leaves", label: draft.language === "ru" ? "Осень (листья)" : "Autumn (Leaves)" },
+                { value: "off", label: draft.language === "ru" ? "Выключен" : "Off" },
+              ]}
+              compact
+            />
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <label class="flex items-center gap-2.5 cursor-pointer">
+            <input
+              type="checkbox"
+              bind:checked={draft.dvdScreensaverEnabled}
+              class="accent-[var(--accent)]"
+            />
+            <Disc3 class="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <span>
+              {draft.language === "ru"
+                ? "DVD-скринсейвер из постера при простое"
+                : "DVD poster screensaver on idle"}
+            </span>
+          </label>
+
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] text-[var(--text-secondary)]">
+              {draft.language === "ru" ? "Через (мин):" : "After (min):"}
+            </span>
+            <input
+              type="number"
+              min="1"
+              max="60"
+              bind:value={draft.dvdIdleMinutes}
+              class="w-16 px-2.5 py-1 rounded-lg bg-black/30 border border-white/10 text-xs text-center focus:outline-none focus:border-[var(--accent)]"
+            />
+            {#if onTestScreensaver}
+              <button
+                type="button"
+                class="glass-pill px-3 py-1 rounded-lg text-[11px] cursor-pointer"
+                onclick={() => {
+                  uiAudio.playClick();
+                  onTestScreensaver();
+                }}
+              >
+                {draft.language === "ru" ? "Тест" : "Preview"}
+              </button>
+            {/if}
           </div>
         </div>
       </div>

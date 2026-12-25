@@ -357,4 +357,7 @@ export const api = {
     }),
   openExternalUrl: (url: string) => invoke<void>("open_external", { target: url }),
   openLocalPath: (path: string) => invoke<void>("open_external", { target: path }),
+  setAudioVizEnabled: (enabled: boolean) => invoke<void>("set_audio_viz_enabled", { enabled }),
+  onAudioSpectrum: (cb: (bands: number[]) => void) =>
+    listen<number[]>("audio:spectrum", (e) => cb(e.payload)),
 };

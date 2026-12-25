@@ -281,10 +281,26 @@ pub struct AppSettings {
     pub ambient_music_enabled: bool,
     #[serde(default = "default_ambient_volume")]
     pub ambient_music_volume: f32,
+    #[serde(default)]
+    pub audio_wave_enabled: bool,
+    #[serde(default = "default_seasonal_effect")]
+    pub seasonal_effect: String, // "off" | "auto" | "snow" | "sakura" | "leaves" | "fireflies"
+    #[serde(default = "default_true")]
+    pub dvd_screensaver_enabled: bool,
+    #[serde(default = "default_dvd_idle_minutes")]
+    pub dvd_idle_minutes: u32,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_seasonal_effect() -> String {
+    "auto".to_string()
+}
+
+fn default_dvd_idle_minutes() -> u32 {
+    5
 }
 
 fn default_animation_preset() -> String {
@@ -364,6 +380,10 @@ impl Default for AppSettings {
             sound_pack: "ps4".to_string(),
             ambient_music_enabled: false,
             ambient_music_volume: 0.25,
+            audio_wave_enabled: false,
+            seasonal_effect: "auto".to_string(),
+            dvd_screensaver_enabled: true,
+            dvd_idle_minutes: 5,
         }
     }
 }

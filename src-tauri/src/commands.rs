@@ -1,4 +1,5 @@
 use crate::achievements;
+use crate::audio_viz::AudioVizManager;
 use crate::backups;
 use crate::db::Database;
 use crate::discord_rpc::DiscordRpc;
@@ -29,6 +30,16 @@ pub struct AppState {
     pub tracker: Arc<RunningTracker>,
     pub discord: Arc<DiscordRpc>,
     pub downloads: Arc<DownloadManager>,
+    pub audio_viz: Arc<AudioVizManager>,
+}
+
+#[tauri::command]
+pub fn set_audio_viz_enabled(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enabled: bool,
+) {
+    state.audio_viz.set_enabled(app, enabled);
 }
 
 #[tauri::command]

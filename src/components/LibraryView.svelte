@@ -1,6 +1,7 @@
 <script lang="ts">
   import {
     Check,
+    Dices,
     ExternalLink,
     Eye,
     EyeOff,
@@ -35,6 +36,7 @@
   import { smoothScroll } from "../lib/smoothScroll";
   import { resolveAmbientColorForGame, setDynamicAmbientColor } from "../lib/theme";
   import type { Collection, Game, PinnedPatchInfo } from "../lib/types";
+  import GameRouletteModal from "./GameRouletteModal.svelte";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
 
@@ -95,9 +97,10 @@
   let ctxQuickColName = $state("");
   let pendingDeleteGame = $state<Game | null>(null);
 
-  // Manual Collection Game Picker Modal
+  // Manual Collection Game Picker Modal & Roulette Modal
   let showPickerModal = $state(false);
   let pickerSearch = $state("");
+  let showRouletteModal = $state(false);
 
   const activeCollection = $derived(
     selectedCollectionId ? collections.find((c) => c.id === selectedCollectionId) ?? null : null
@@ -853,6 +856,21 @@
         onchange={(v) => libraryState.setSortBy(v as typeof libraryState.sortBy)}
       />
 
+      <!-- Game Roulette ("What to Play?") -->
+      <button
+        type="button"
+        class="glass-pill px-3 py-2 rounded-xl text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+        title={lang === "ru" ? "Рулетка «Во что поиграть?»" : "What to Play Roulette"}
+        onmouseenter={() => uiAudio.playHover()}
+        onclick={() => {
+          uiAudio.playClick();
+          showRouletteModal = true;
+        }}
+      >
+        <Dices class="w-3.5 h-3.5 text-[var(--accent)]" />
+        <span>{lang === "ru" ? "Рулетка" : "Roulette"}</span>
+      </button>
+
       <!-- Add local game -->
       <button
         type="button"
@@ -1406,5 +1424,16 @@
         </div>
       {/each}
     </div>
+  {/if}
+
+  {#if showRouletteModal}
+    <GameRouletteModal
+      {games}
+      currentFilteredGames={filteredGames}
+      {lang}
+      onClose={() => (showRouletteModal = false)}
+      onPlayGame={(g) => onQuickPlay(g)}
+      onOpenGame={(g) => onOpenGame(g)}
+    />
   {/if}
 </div>

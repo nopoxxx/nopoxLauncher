@@ -176,6 +176,10 @@ export interface AppSettings {
   soundPack: "ps4" | "ps5" | "switch" | "silent";
   ambientMusicEnabled: boolean;
   ambientMusicVolume: number;
+  audioWaveEnabled: boolean;
+  seasonalEffect: "off" | "auto" | "snow" | "sakura" | "leaves" | "fireflies";
+  dvdScreensaverEnabled: boolean;
+  dvdIdleMinutes: number;
 }
 
 export interface GameMetadataResult {

@@ -1,4 +1,5 @@
 mod achievements;
+mod audio_viz;
 mod backups;
 mod commands;
 mod db;
@@ -17,6 +18,7 @@ mod theme_sync;
 mod tray;
 mod vdf;
 
+use audio_viz::AudioVizManager;
 use commands::AppState;
 use db::Database;
 use discord_rpc::DiscordRpc;
@@ -97,12 +99,15 @@ pub fn run() {
     let tracker = Arc::new(RunningTracker::default());
     let discord = Arc::new(DiscordRpc::default());
     let downloads = Arc::new(DownloadManager::default());
+    let audio_viz = Arc::new(AudioVizManager::default());
     let settings = db.get_settings().unwrap_or_default();
 
     let db_setup = db.clone();
     let tracker_setup = tracker.clone();
     let discord_setup = discord.clone();
     let downloads_setup = downloads.clone();
+    let audio_viz_setup = audio_viz.clone();
+    let audio_wave_on_start = settings.audio_wave_enabled;
     let inir_path = settings.inir_colors_path.clone();
 
     tauri::Builder::default()
@@ -121,6 +126,7 @@ pub fn run() {
             tracker,
             discord,
             downloads,
+            audio_viz,
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -151,6 +157,9 @@ pub fn run() {
                 });
             }
             theme_sync::spawn_inir_watcher(handle.clone(), Some(inir_path));
+            if audio_wave_on_start {
+                audio_viz_setup.set_enabled(handle.clone(), true);
+            }
             #[cfg(target_os = "linux")]
             if let Some(listener) = instance_listener {
                 let focus_handle = handle.clone();
@@ -282,6 +291,7 @@ pub fn run() {
             commands::auto_fetch_all_art,
             commands::list_running_games,
             commands::open_external,
+            commands::set_audio_viz_enabled,
         ])
         .run(tauri::generate_context!())
         .expect("error while running nopoxLauncher");

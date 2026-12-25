@@ -1,6 +1,6 @@
 # Maintainer: nopox <nopox@users.noreply.github.com>
 pkgname=nopox-launcher
-pkgver=0.2.4
+pkgver=0.2.5
 pkgrel=1
 pkgdesc="Unified dark-glass Linux game launcher for Wayland / niri + iNiR (Steam, Proton/umu, PrismLauncher, aria2c)"
 arch=('x86_64')

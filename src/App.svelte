@@ -3,13 +3,16 @@
   import { onMount } from "svelte";
   import AddGameModal from "./components/AddGameModal.svelte";
   import ArtModal from "./components/ArtModal.svelte";
+  import AudioWave from "./components/AudioWave.svelte";
   import DownloadsView from "./components/DownloadsView.svelte";
+  import DvdScreensaver from "./components/DvdScreensaver.svelte";
   import FpsOverlay from "./components/FpsOverlay.svelte";
   import GameDetailView from "./components/GameDetailView.svelte";
   import InstallerWizardModal from "./components/InstallerWizardModal.svelte";
   import LaunchOverlay from "./components/LaunchOverlay.svelte";
   import LibraryView from "./components/LibraryView.svelte";
   import LogWindow from "./components/LogWindow.svelte";
+  import SeasonalOverlay from "./components/SeasonalOverlay.svelte";
   import SettingsView from "./components/SettingsView.svelte";
   import Sidebar from "./components/Sidebar.svelte";
   import StatsView from "./components/StatsView.svelte";
@@ -81,6 +84,8 @@
   let addPrefillExe = $state("");
   let artModalGame = $state<Game | null>(null);
   let pendingDeleteCol = $state<Collection | null>(null);
+  let dvdActive = $state(false);
+  let lastActivityAt = Date.now();
   let toast = $state<string | null>(null);
 
   let palette = $state<InirPalette>({
@@ -141,6 +146,10 @@
     soundPack: "ps4",
     ambientMusicEnabled: false,
     ambientMusicVolume: 0.25,
+    audioWaveEnabled: false,
+    seasonalEffect: "auto",
+    dvdScreensaverEnabled: true,
+    dvdIdleMinutes: 5,
   });
 
   const selectedGame = $derived(
@@ -339,6 +348,33 @@
     );
   });
 
+  // Sync PipeWire Audio Wave backend (auto-paused while a game is running)
+  $effect(() => {
+    if (isLogWindow || isLaunchSplashWindow) return;
+    const shouldRun = Boolean(settings.audioWaveEnabled) && runningGameIds.size === 0;
+    api.setAudioVizEnabled(shouldRun).catch(() => {});
+  });
+
+  // DVD Screensaver idle detector (activates after dvdIdleMinutes of inactivity when no game is running)
+  $effect(() => {
+    if (isLogWindow || isLaunchSplashWindow) return;
+    if (!settings.dvdScreensaverEnabled || runningGameIds.size > 0) {
+      dvdActive = false;
+      return;
+    }
+    const idleMs = Math.max(1, settings.dvdIdleMinutes || 5) * 60_000;
+    const id = setInterval(() => {
+      if (!dvdActive && !document.hidden && Date.now() - lastActivityAt >= idleMs) {
+        dvdActive = true;
+      }
+    }, 5000);
+    return () => clearInterval(id);
+  });
+
+  function markUserActivity() {
+    lastActivityAt = Date.now();
+  }
+
   onMount(() => {
     let unlistenTheme: (() => void) | null = null;
     let unlistenState: (() => void) | null = null;
@@ -445,7 +481,11 @@
   oncontextmenu={(e) => {
     e.preventDefault();
   }}
+  onpointermove={markUserActivity}
+  onmousedown={markUserActivity}
+  onwheel={markUserActivity}
   onkeydown={(e) => {
+    markUserActivity();
     if (e.key === "Escape" && pendingDeleteCol) {
       uiAudio.playBack();
       pendingDeleteCol = null;
@@ -468,6 +508,14 @@
     <!-- Dual-layer GPU ambient crossfade -->
     <div class="ambient-layer ambient-layer-a"></div>
     <div class="ambient-layer ambient-layer-b"></div>
+
+    {#if settings.seasonalEffect && settings.seasonalEffect !== "off"}
+      <SeasonalOverlay mode={settings.seasonalEffect} paused={runningGameIds.size > 0 || dvdActive} />
+    {/if}
+
+    {#if settings.audioWaveEnabled}
+      <AudioWave paused={runningGameIds.size > 0 || dvdActive} />
+    {/if}
 
     <Sidebar
       {activeSection}
@@ -652,6 +700,9 @@
               onSave={handleSaveSettings}
               onPreviewOpacity={(op) => applyInirPalette(palette, op)}
               onBulkFetchArt={() => handleBulkFetchArt(false)}
+              onTestScreensaver={() => {
+                dvdActive = true;
+              }}
             />
           {/if}
         </div>
@@ -670,6 +721,17 @@
       {/if}
     </main>
   </div>
+
+  {#if dvdActive}
+    <DvdScreensaver
+      {games}
+      lang={settings.language}
+      onDismiss={() => {
+        dvdActive = false;
+        lastActivityAt = Date.now();
+      }}
+    />
+  {/if}
 
   {#if showAddModal}
     <AddGameModal
