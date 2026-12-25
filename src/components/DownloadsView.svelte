@@ -1,7 +1,6 @@
 <script lang="ts">
   import {
     AlertTriangle,
-    Archive,
     ArrowUpDown,
     Download,
     ExternalLink,
@@ -10,6 +9,7 @@
     FolderTree,
     Gauge,
     Globe,
+    Loader2,
     Pause,
     Play,
     Plus,
@@ -44,6 +44,7 @@
     onNotify,
     onRefresh,
     onOpenSettings,
+    onOpenGame,
     onOpenAddWithPrefill,
   }: {
     settings: AppSettings;
@@ -51,6 +52,7 @@
     onNotify: (msg: string) => void;
     onRefresh: () => Promise<void>;
     onOpenSettings: () => void;
+    onOpenGame: (gameId: string) => void;
     onOpenAddWithPrefill: (title: string, exePath: string) => void;
   } = $props();
 
@@ -76,7 +78,8 @@
   let sourceResults = $state<HydraDownloadEntry[]>([]);
   let totalSourceMatches = $state(0);
   let searchElapsedMs = $state(0);
-  let extractingGid = $state<string | null>(null);
+  let busyAddGid = $state<string | null>(null);
+  let busyAddStage = $state("");
 
   // Torrent File Tree Picker modal state
   let filePickerModal = $state<{
@@ -268,41 +271,86 @@
     }
   }
 
-  async function handleExtract(gid: string, dir: string) {
-    extractingGid = gid;
+  function cleanDownloadedTitle(raw: string): string {
+    const cleaned = raw
+      .replace(/\[[^\]]*\]/g, " ")
+      .replace(/\([^)]*\)/g, " ")
+      .replace(/\b(v\.?\d[\w.-]*|build\s*\d+|free\s+download|repack|portable|by\s+xatab|fitgirl|dodi|steamrip|online-?fix|архив)\b/gi, " ")
+      .replace(/[_]+/g, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+      .replace(/^[-|:]+|[-|:]+$/g, "")
+      .trim();
+    return cleaned || raw.trim();
+  }
+
+  async function handleAutoAddToLibrary(gid: string, name: string, dir: string) {
+    uiAudio.playClick();
+    busyAddGid = gid;
+    const cleanTitle = cleanDownloadedTitle(name);
     try {
-      const count = await api.extractDownloadArchive(dir);
-      uiAudio.playSuccess();
-      onNotify(`${lang === "ru" ? "Распаковано архивов:" : "Extracted archives:"} ${count}`);
+      // Step 1: Check existing files; auto-extract archives if present
+      let scan = await api.scanDownloadDir(dir);
+      if (scan.executables.length === 0 && scan.installers.length === 0) {
+        busyAddStage = lang === "ru" ? "Распаковка..." : "Extracting...";
+        const extracted = await api.extractDownloadArchive(dir).catch(() => 0);
+        if (extracted > 0) {
+          onNotify(
+            lang === "ru"
+              ? `Распаковано архивов: ${extracted}`
+              : `Extracted ${extracted} archive(s)`
+          );
+        }
+        scan = await api.scanDownloadDir(dir);
+      }
+
+      // Step 2: Portable game executable found -> add directly + auto-dress art & metadata
+      if (scan.executables.length > 0) {
+        busyAddStage = lang === "ru" ? "Добавление..." : "Adding...";
+        const exe = scan.executables[0];
+        const lower = exe.toLowerCase();
+        const isWindows = lower.endsWith(".exe");
+        const installDir = exe.split("/").slice(0, -1).join("/") || dir;
+        const gameId = await api.addLocalGame({
+          title: cleanTitle,
+          runnerType: isWindows ? "umu" : "native",
+          exePath: exe,
+          installDir,
+          useGamemode: true,
+          label: isWindows ? "Proton" : "Native",
+        });
+
+        busyAddStage = lang === "ru" ? "Подбор артов..." : "Fetching art...";
+        await api.autoFetchGameArt(gameId).catch(() => false);
+        await onRefresh();
+        uiAudio.playSuccess();
+        onNotify(
+          lang === "ru"
+            ? `«${cleanTitle}» добавлена и оформлена в библиотеке!`
+            : `"${cleanTitle}" added and dressed in library!`
+        );
+        onOpenGame(gameId);
+        return;
+      }
+
+      // Step 3: Setup installer found -> launch setup.exe wizard automatically
+      if (scan.installers.length > 0) {
+        installerWizard = {
+          title: cleanTitle,
+          installerExe: scan.installers[0],
+          sourceDir: dir,
+        };
+        return;
+      }
+
+      // Step 4: Fallback to manual picker pre-filled with clean title
+      onOpenAddWithPrefill(cleanTitle, dir);
     } catch (e) {
       onNotify(String(e));
     } finally {
-      extractingGid = null;
+      busyAddGid = null;
+      busyAddStage = "";
     }
-  }
-
-  async function handleSmartAddOrInstall(name: string, dir: string) {
-    uiAudio.playClick();
-    const scan = await api.scanDownloadDir(dir);
-    if (scan.installers.length > 0) {
-      installerWizard = {
-        title: name,
-        installerExe: scan.installers[0],
-        sourceDir: dir,
-      };
-    } else {
-      onOpenAddWithPrefill(name, scan.executables[0] ?? dir);
-    }
-  }
-
-  async function openSetupWizardForDownload(name: string, dir: string) {
-    uiAudio.playClick();
-    const scan = await api.scanDownloadDir(dir);
-    installerWizard = {
-      title: name,
-      installerExe: scan.installers[0] ?? "",
-      sourceDir: dir,
-    };
   }
 
   onMount(() => {
@@ -549,28 +597,20 @@
                     {#if dl.status === "complete"}
                       <button
                         type="button"
-                        disabled={extractingGid === dl.gid}
-                        class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                        onclick={() => handleExtract(dl.gid, dl.dir)}
+                        disabled={busyAddGid === dl.gid}
+                        class="btn-primary px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                        title={lang === "ru"
+                          ? "Автоматически распакует архив, запустит setup.exe (если нужно) или сразу добавит игру с обложкой и логотипом"
+                          : "Automatically extracts archives, launches setup wizard if needed, or adds game with art & metadata"}
+                        onclick={() => handleAutoAddToLibrary(dl.gid, dl.name, dl.dir)}
                       >
-                        <Archive class="w-3.5 h-3.5 text-[var(--accent)]" />
-                        <span>{lang === "ru" ? "Распаковать" : "Extract"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                        onclick={() => openSetupWizardForDownload(dl.name, dl.dir)}
-                      >
-                        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)]" />
-                        <span>setup.exe</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-primary px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
-                        onclick={() => handleSmartAddOrInstall(dl.name, dl.dir)}
-                      >
-                        <PlusCircle class="w-3.5 h-3.5" />
-                        <span>{lang === "ru" ? "В библиотеку" : "Add to Library"}</span>
+                        {#if busyAddGid === dl.gid}
+                          <Loader2 class="w-3.5 h-3.5 animate-spin" />
+                          <span>{busyAddStage || "..."}</span>
+                        {:else}
+                          <PlusCircle class="w-3.5 h-3.5" />
+                          <span>{lang === "ru" ? "В библиотеку" : "Add to Library"}</span>
+                        {/if}
                       </button>
                     {/if}
 

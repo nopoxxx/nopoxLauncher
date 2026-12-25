@@ -512,6 +512,10 @@
                 uiAudio.playClick();
                 activeSection = "settings";
               }}
+              onOpenGame={(gid) => {
+                selectedGameId = gid;
+                activeSection = "library";
+              }}
               onOpenAddWithPrefill={(title, exePath) => {
                 addPrefillTitle = title;
                 addPrefillExe = exePath;

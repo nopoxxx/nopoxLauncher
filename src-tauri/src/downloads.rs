@@ -1114,6 +1114,7 @@ struct RawHydraItem {
 }
 
 /// Extracts supported archives (.zip, .7z, .rar, .tar.*) inside a completed download folder.
+/// Returns `Ok(0)` cleanly when no archives are present so auto-import pipelines can call it unconditionally.
 pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
     let root = Path::new(dir);
     if !root.is_dir() {
@@ -1121,7 +1122,7 @@ pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
     }
     let mut extracted = 0usize;
 
-    for entry in walkdir::WalkDir::new(root).max_depth(2).into_iter().flatten() {
+    for entry in walkdir::WalkDir::new(root).max_depth(3).into_iter().flatten() {
         let p = entry.path();
         if !p.is_file() {
             continue;
@@ -1133,27 +1134,45 @@ pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
             .to_ascii_lowercase();
         let target_dir = p.parent().unwrap_or(root);
 
-        let ok = if name.ends_with(".zip") || name.ends_with(".7z") {
+        let ok = if name.ends_with(".zip")
+            || name.ends_with(".7z")
+            || name.ends_with(".7z.001")
+            || name.ends_with(".zip.001")
+        {
             Command::new("7z")
                 .args(["x", "-y", &format!("-o{}", target_dir.to_string_lossy())])
                 .arg(p)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
-        } else if name.ends_with(".rar") && !name.contains(".part") || name.ends_with(".part1.rar") {
+        } else if (name.ends_with(".rar") && !name.contains(".part"))
+            || name.ends_with(".part1.rar")
+            || name.ends_with(".part01.rar")
+            || name.ends_with(".part001.rar")
+        {
             Command::new("unrar")
                 .args(["x", "-o+"])
                 .arg(p)
                 .arg(target_dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
-        } else if name.ends_with(".tar.gz") || name.ends_with(".tar.xz") || name.ends_with(".tar.zst") {
+        } else if name.ends_with(".tar.gz")
+            || name.ends_with(".tgz")
+            || name.ends_with(".tar.xz")
+            || name.ends_with(".tar.zst")
+        {
             Command::new("tar")
                 .arg("-xf")
                 .arg(p)
                 .arg("-C")
                 .arg(target_dir)
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .status()
                 .map(|s| s.success())
                 .unwrap_or(false)
@@ -1166,9 +1185,6 @@ pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
         }
     }
 
-    if extracted == 0 {
-        return Err("Архивов (.zip/.7z/.rar/.tar.*) для распаковки не найдено".to_string());
-    }
     Ok(extracted)
 }
 

@@ -399,9 +399,104 @@ pub async fn fetch_protondb_summary(app_id: &str) -> Result<ProtonDbSummary, Str
     })
 }
 
-/// Find a Steam AppID by game title via public Steam Store Search API.
-pub async fn resolve_steam_app_id_by_title(client: &reqwest::Client, title: &str) -> Option<String> {
-    let q = url_encode_simple(title.trim());
+/// Strips release year, version numbers, archive/repack tags, and brackets from a game title
+/// so Steam Store Search and SteamGridDB reliably match titles like
+/// "Balatro v.1.0.1o [Архив] (2024)" -> "Balatro".
+pub fn clean_game_title_for_search(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut round_depth = 0usize;
+    let mut square_depth = 0usize;
+    for ch in raw.chars() {
+        match ch {
+            '(' => round_depth += 1,
+            ')' => {
+                if round_depth > 0 {
+                    round_depth -= 1;
+                }
+            }
+            '[' => square_depth += 1,
+            ']' => {
+                if square_depth > 0 {
+                    square_depth -= 1;
+                }
+            }
+            _ if round_depth == 0 && square_depth == 0 => out.push(ch),
+            _ => {}
+        }
+    }
+
+    let cleaned_separators = out.replace('_', " ");
+    let mut tokens: Vec<&str> = Vec::new();
+    let stop_phrases = [
+        "free download",
+        "repack",
+        "portable",
+        "by xatab",
+        "fitgirl",
+        "dodi",
+        "online-fix",
+        "onlinefix",
+        "steamrip",
+        "gog",
+        "архив",
+        "пиратка",
+        "лицензия",
+    ];
+
+    let raw_tokens: Vec<&str> = cleaned_separators.split_whitespace().collect();
+    let mut i = 0;
+    while i < raw_tokens.len() {
+        let tok = raw_tokens[i];
+        let lower = tok.to_ascii_lowercase();
+        let next_pair = if i + 1 < raw_tokens.len() {
+            format!("{lower} {}", raw_tokens[i + 1].to_ascii_lowercase())
+        } else {
+            String::new()
+        };
+
+        if stop_phrases.iter().any(|p| *p == next_pair) {
+            i += 2;
+            continue;
+        }
+        if stop_phrases.iter().any(|p| *p == lower) {
+            i += 1;
+            continue;
+        }
+        // Strip version tokens like "v1.0.1o", "v.1.0.1o", "v12", "build", "b12345"
+        let is_version = (lower.starts_with('v')
+            && lower.len() >= 2
+            && lower[1..].chars().next().map(|c| c.is_ascii_digit() || c == '.').unwrap_or(false))
+            || lower == "build";
+        if is_version {
+            // Everything after version tag is almost always build/release metadata
+            if !tokens.is_empty() {
+                break;
+            }
+            i += 1;
+            continue;
+        }
+        if tok == "-" || tok == "|" || tok == "+" {
+            if !tokens.is_empty() && i + 1 == raw_tokens.len() {
+                break;
+            }
+        }
+        tokens.push(tok);
+        i += 1;
+    }
+
+    let result = tokens
+        .join(" ")
+        .trim_matches(|c: char| c.is_whitespace() || c == '-' || c == '|' || c == ':')
+        .to_string();
+    if result.is_empty() {
+        raw.trim().to_string()
+    } else {
+        result
+    }
+}
+
+async fn search_steam_store_app_id(client: &reqwest::Client, query: &str) -> Option<String> {
+    let q = url_encode_simple(query.trim());
     if q.is_empty() {
         return None;
     }
@@ -409,9 +504,8 @@ pub async fn resolve_steam_app_id_by_title(client: &reqwest::Client, title: &str
     let resp = client.get(&url).send().await.ok()?;
     let val: Value = resp.json().await.ok()?;
     let items = val.get("items")?.as_array()?;
-    let target_lower = title.trim().to_lowercase();
+    let target_lower = query.trim().to_lowercase();
 
-    // Prefer exact or prefix title match, else first result
     let best = items
         .iter()
         .find(|it| {
@@ -423,6 +517,18 @@ pub async fn resolve_steam_app_id_by_title(client: &reqwest::Client, title: &str
         .or_else(|| items.first())?;
 
     best.get("id").and_then(|id| id.as_i64()).map(|n| n.to_string())
+}
+
+/// Find a Steam AppID by game title via public Steam Store Search API.
+pub async fn resolve_steam_app_id_by_title(client: &reqwest::Client, title: &str) -> Option<String> {
+    let cleaned = clean_game_title_for_search(title);
+    if let Some(id) = search_steam_store_app_id(client, &cleaned).await {
+        return Some(id);
+    }
+    if cleaned.to_lowercase() != title.trim().to_lowercase() {
+        return search_steam_store_app_id(client, title).await;
+    }
+    None
 }
 
 fn extract_year(date_str: &str) -> Option<i64> {
@@ -600,9 +706,10 @@ pub async fn search_steamgriddb_assets(
     let url = if let Some(app_id) = steam_app_id.filter(|s| !s.trim().is_empty()) {
         format!("https://www.steamgriddb.com/api/v2/{kind}/steam/{app_id}?types=static,animated")
     } else {
+        let clean_q = clean_game_title_for_search(query);
         let search_url = format!(
             "https://www.steamgriddb.com/api/v2/search/autocomplete/{}",
-            url_encode_simple(query)
+            url_encode_simple(&clean_q)
         );
         let sresp: Value = client
             .get(&search_url)
@@ -714,54 +821,55 @@ pub async fn auto_fetch_game_art(db: &Database, game_id: &str) -> Result<bool, S
     let mut new_cover: Option<String> = None;
     let mut new_hero: Option<String> = None;
     let mut new_logo: Option<String> = None;
+    let clean_title = clean_game_title_for_search(&game.title);
+
+    let fetch_best_art = |kind: &'static str| {
+        let api_key = settings.steamgriddb_api_key.clone();
+        let title_q = clean_title.clone();
+        let app_id_opt = resolved_app_id.clone();
+        async move {
+            if let Ok(list) =
+                search_steamgriddb_assets(&api_key, &title_q, app_id_opt.as_deref(), kind).await
+            {
+                if let Some(first) = list.first() {
+                    return Some(first.url.clone());
+                }
+            }
+            // If SGDB key was set but returned empty/error, still fall back to official Steam CDN
+            if !api_key.trim().is_empty() && app_id_opt.is_some() {
+                if let Ok(list) =
+                    search_steamgriddb_assets("", &title_q, app_id_opt.as_deref(), kind).await
+                {
+                    if let Some(first) = list.first() {
+                        return Some(first.url.clone());
+                    }
+                }
+            }
+            None
+        }
+    };
 
     if need_cover {
-        if let Ok(list) = search_steamgriddb_assets(
-            &settings.steamgriddb_api_key,
-            &game.title,
-            resolved_app_id.as_deref(),
-            "grids",
-        )
-        .await
-        {
-            if let Some(first) = list.first() {
-                new_cover = Some(first.url.clone());
-            }
-        }
+        new_cover = fetch_best_art("grids").await;
     }
     if need_hero {
-        if let Ok(list) = search_steamgriddb_assets(
-            &settings.steamgriddb_api_key,
-            &game.title,
-            resolved_app_id.as_deref(),
-            "heroes",
-        )
-        .await
-        {
-            if let Some(first) = list.first() {
-                new_hero = Some(first.url.clone());
-            }
-        }
+        new_hero = fetch_best_art("heroes").await;
     }
     if need_logo {
-        if let Ok(list) = search_steamgriddb_assets(
-            &settings.steamgriddb_api_key,
-            &game.title,
-            resolved_app_id.as_deref(),
-            "logos",
-        )
-        .await
-        {
-            if let Some(first) = list.first() {
-                new_logo = Some(first.url.clone());
-            }
-        }
+        new_logo = fetch_best_art("logos").await;
     }
 
     let mut changed = false;
     if new_cover.is_some() || new_hero.is_some() || new_logo.is_some() {
         let _ = db.update_game_art(&game.id, new_cover, new_hero, new_logo);
         changed = true;
+    }
+
+    if game.steam_app_id.as_deref().unwrap_or("").trim().is_empty() {
+        if let Some(ref sid) = resolved_app_id {
+            let _ = db.update_game_rich_metadata(&game.id, None, None, None, Some(sid), None, None);
+            changed = true;
+        }
     }
 
     if need_meta {

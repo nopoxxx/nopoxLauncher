@@ -285,17 +285,20 @@
   async function handleFetchMetadata() {
     fetchingMeta = true;
     try {
-      const meta = await api.fetchGameMetadata(game.id);
+      const [meta, artUpdated] = await Promise.all([
+        api.fetchGameMetadata(game.id),
+        api.autoFetchGameArt(game.id).catch(() => false),
+      ]);
       await onRefresh();
       uiAudio.playSuccess();
       onNotify(
-        meta.description || meta.genres.length > 0
+        artUpdated || meta.description || meta.genres.length > 0
           ? lang === "ru"
-            ? "Метаданные игры обновлены!"
-            : "Game metadata updated!"
+            ? "Обложки и метаданные игры обновлены!"
+            : "Game art & metadata updated!"
           : lang === "ru"
-            ? "Не удалось найти описание в Steam Store"
-            : "No metadata found on Steam Store"
+            ? "Не удалось найти данные в Steam / SteamGridDB"
+            : "No metadata found on Steam / SteamGridDB"
       );
     } catch (e) {
       onNotify(String(e));
