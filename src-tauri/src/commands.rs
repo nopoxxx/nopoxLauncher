@@ -121,7 +121,7 @@ pub async fn panic_kill_game(
     let db = state.db.clone();
     let tracker = state.tracker.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        runners::panic_kill_game(&app, &db, &tracker, &game_id)
+        runners::panic_kill_game(&app, &db, tracker, &game_id)
     })
     .await
     .map_err(|e| format!("Panic Kill failed: {e}"))?

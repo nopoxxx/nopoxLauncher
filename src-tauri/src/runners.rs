@@ -37,9 +37,37 @@ pub struct RunningTracker {
     pub active_pids: Mutex<HashMap<String, u32>>,
     pub logs: Mutex<HashMap<String, Vec<GameLogLine>>>,
     pub last_runs: Mutex<HashMap<String, LastRunMeta>>,
+    pub cancelled_until: Mutex<HashMap<String, std::time::Instant>>,
 }
 
 impl RunningTracker {
+    pub fn mark_cancelled(&self, game_id: &str, secs: u64) {
+        if let Ok(mut map) = self.cancelled_until.lock() {
+            map.insert(
+                game_id.to_string(),
+                std::time::Instant::now() + std::time::Duration::from_secs(secs),
+            );
+        }
+    }
+
+    pub fn clear_cancelled(&self, game_id: &str) {
+        if let Ok(mut map) = self.cancelled_until.lock() {
+            map.remove(game_id);
+        }
+    }
+
+    pub fn is_cancelled(&self, game_id: &str) -> bool {
+        if let Ok(mut map) = self.cancelled_until.lock() {
+            if let Some(&deadline) = map.get(game_id) {
+                if std::time::Instant::now() < deadline {
+                    return true;
+                }
+                map.remove(game_id);
+            }
+        }
+        false
+    }
+
     pub fn clear_logs(&self, game_id: &str) {
         if let Ok(mut map) = self.logs.lock() {
             map.insert(game_id.to_string(), Vec::new());
@@ -424,6 +452,7 @@ pub fn launch_game_target(
     let game_id = game.id.clone();
     let game_title = game.title.clone();
     let target_id = target.id.clone();
+    tracker.clear_cancelled(&game_id);
     db.mark_game_launched(&game_id)?;
 
     if settings.auto_pause_downloads_in_game {
@@ -521,7 +550,12 @@ pub fn launch_game_target(
             let settings_c = settings.clone();
             std::thread::spawn(move || {
                 let started = chrono::Utc::now().timestamp();
-                track_steam_process_loop(install_dir.as_deref(), Some(&app_id_owned));
+                track_steam_process_loop(
+                    install_dir.as_deref(),
+                    Some(&app_id_owned),
+                    &tracker_c,
+                    &game_id,
+                );
                 let ended = chrono::Utc::now().timestamp();
                 if ended - started >= 3 {
                     let _ = db_c.record_play_session(
@@ -1087,7 +1121,7 @@ fn collect_game_pids(
 pub fn panic_kill_game(
     app: &AppHandle,
     db: &Database,
-    tracker: &RunningTracker,
+    tracker: Arc<RunningTracker>,
     game_id: &str,
 ) -> Result<usize, String> {
     use sysinfo::{ProcessesToUpdate, Signal, System};
@@ -1095,6 +1129,9 @@ pub fn panic_kill_game(
     let game = db
         .get_game(game_id)?
         .ok_or_else(|| "Игра не найдена".to_string())?;
+
+    // Guard for 15s against late-spawning Steam/Proton child processes after clicking Cancel during launch
+    tracker.mark_cancelled(game_id, 15);
 
     let tracked_root_pid = tracker
         .active_pids
@@ -1163,6 +1200,55 @@ pub fn panic_kill_game(
             exit_code: Some(-9),
         },
     );
+
+    // Background cancellation guard: intercepts Steam/Proton processes that spawn 1-15s after Cancel
+    let app_g = app.clone();
+    let tracker_g = tracker.clone();
+    let game_g = game.clone();
+    let gid_g = game_id.to_string();
+    std::thread::spawn(move || {
+        let mut gsys = System::new();
+        while tracker_g.is_cancelled(&gid_g) {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if !tracker_g.is_cancelled(&gid_g) {
+                break;
+            }
+            gsys.refresh_processes(ProcessesToUpdate::All, true);
+            let (late_pids, late_prefixes) = collect_game_pids(&gsys, &game_g, None);
+            if !late_pids.is_empty() {
+                for pid in late_pids.into_iter().rev() {
+                    if let Some(proc) = gsys.process(pid) {
+                        let _ = proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill();
+                    }
+                }
+                for pfx in &late_prefixes {
+                    let _ = crate::prefix_tools::kill_wineserver(pfx, None);
+                }
+                for target in &game_g.targets {
+                    if let Some(ref prefix) = target.wine_prefix {
+                        let _ = crate::prefix_tools::kill_wineserver(
+                            prefix,
+                            target.proton_version.as_deref(),
+                        );
+                    }
+                }
+                if let Ok(mut map) = tracker_g.active_pids.lock() {
+                    map.remove(&gid_g);
+                }
+                close_launch_splash_window(&app_g);
+                let _ = app_g.emit(
+                    "game:state",
+                    GameStateEvent {
+                        game_id: gid_g.clone(),
+                        target_id: None,
+                        state: "stopped".to_string(),
+                        pid: None,
+                        exit_code: Some(-9),
+                    },
+                );
+            }
+        }
+    });
 
     Ok(killed)
 }
@@ -1729,7 +1815,7 @@ pub fn spawn_external_game_watcher(
 
             // Start tracking newly detected external games (skip those launched by nopoxLauncher itself)
             for (gid, (pid, game)) in &seen_now {
-                if external_active.contains_key(gid) {
+                if external_active.contains_key(gid) || tracker.is_cancelled(gid) {
                     continue;
                 }
                 let already_managed = tracker
@@ -1828,7 +1914,12 @@ fn has_binary(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn track_steam_process_loop(install_dir: Option<&str>, app_id: Option<&str>) {
+fn track_steam_process_loop(
+    install_dir: Option<&str>,
+    app_id: Option<&str>,
+    tracker: &RunningTracker,
+    game_id: &str,
+) {
     use sysinfo::{ProcessesToUpdate, System};
     let needle = install_dir
         .map(str::trim)
@@ -1839,6 +1930,9 @@ fn track_steam_process_loop(install_dir: Option<&str>, app_id: Option<&str>) {
 
     for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(1500));
+        if tracker.is_cancelled(game_id) {
+            return;
+        }
         sys.refresh_processes(ProcessesToUpdate::All, true);
         if is_steam_game_running(&sys, needle.as_deref(), app_id) {
             detected = true;
@@ -1850,6 +1944,9 @@ fn track_steam_process_loop(install_dir: Option<&str>, app_id: Option<&str>) {
     }
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3));
+        if tracker.is_cancelled(game_id) {
+            break;
+        }
         sys.refresh_processes(ProcessesToUpdate::All, true);
         if !is_steam_game_running(&sys, needle.as_deref(), app_id) {
             break;

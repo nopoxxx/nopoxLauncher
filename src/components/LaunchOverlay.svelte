@@ -33,6 +33,7 @@
   let game = $state<Game | null>(null);
   let status = $state<"starting" | "error">("starting");
   let errorMessage = $state<string | null>(null);
+  let cancelling = $state(false);
   let stageIndex = $state(0);
   let stageTimer: ReturnType<typeof setInterval> | null = null;
   let unlistenState: (() => void) | null = null;
@@ -341,15 +342,19 @@
         {#if status !== "error"}
           <button
             type="button"
-            class="px-2 py-1 rounded-lg bg-red-500/12 hover:bg-red-500/25 border border-red-400/25 text-red-200/90 hover:text-red-100 flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer"
+            disabled={cancelling}
+            class="px-2 py-1 rounded-lg bg-red-500/12 hover:bg-red-500/25 border border-red-400/25 text-red-200/90 hover:text-red-100 flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60"
             onclick={async () => {
+              if (cancelling) return;
+              cancelling = true;
               uiAudio.playClick();
               await api.panicKillGame(gameId).catch(() => {});
+              await api.closeLaunchSplash().catch(() => {});
               closeWindow();
             }}
           >
             <Skull class="w-3 h-3" />
-            <span>{lang === "ru" ? "Отмена" : "Cancel"}</span>
+            <span>{cancelling ? (lang === "ru" ? "Отмена..." : "Cancelling...") : lang === "ru" ? "Отмена" : "Cancel"}</span>
           </button>
         {/if}
       </div>
