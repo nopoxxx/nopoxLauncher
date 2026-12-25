@@ -4,6 +4,7 @@ use tokio::sync::broadcast;
 #[derive(Debug, Clone, Serialize)]
 pub enum YoruEvent {
     ThemeUpdated,
+    ArtReady,
     GameStateChanged { game_id: String, state: String },
     AudioSpectrum(Vec<f32>),
     AchievementUnlocked { game_id: String, display_name: String, is_rare: bool, is_platinum: bool },

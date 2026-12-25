@@ -1,3 +1,4 @@
+pub mod art_cache;
 pub mod audio_viz;
 pub mod backups;
 pub mod db;
