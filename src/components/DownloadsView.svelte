@@ -63,7 +63,7 @@
     downloads: [],
   });
   let disks = $state<DiskLibraryInfo[]>([]);
-  let selectedDestDir = $state("");
+  let selectedInstallDir = $state("");
   let magnetOrUrl = $state("");
 
   // Speed limits
@@ -97,18 +97,28 @@
     sourceDir: string;
   } | null>(null);
 
-  const diskOptions = $derived([
-    {
-      value: settings.defaultDownloadDir,
-      label: `${settings.defaultDownloadDir} (default)`,
-    },
-    ...disks
-      .filter((d) => d.path !== settings.defaultDownloadDir)
-      .map((d) => ({
-        value: d.path,
-        label: `${d.path} (${formatBytes(d.freeBytes, lang)} free)`,
-      })),
-  ]);
+  const diskOptions = $derived.by(() => {
+    const defDir = settings.defaultInstallDir || disks[0]?.path || "";
+    const list: { value: string; label: string }[] = [];
+    if (defDir) {
+      const match = disks.find((d) => d.path === defDir);
+      list.push({
+        value: defDir,
+        label: match
+          ? `${defDir} (${formatBytes(match.freeBytes, lang)} ${lang === "ru" ? "свободно" : "free"})`
+          : `${defDir} (default)`,
+      });
+    }
+    for (const d of disks) {
+      if (d.path !== defDir) {
+        list.push({
+          value: d.path,
+          label: `${d.path} (${formatBytes(d.freeBytes, lang)} ${lang === "ru" ? "свободно" : "free"})`,
+        });
+      }
+    }
+    return list;
+  });
 
   const sortOptions = $derived([
     { value: "relevance", label: lang === "ru" ? "По релевантности" : "Relevance" },
@@ -133,7 +143,7 @@
     const uri = magnetOrUrl.trim();
     if (!uri) return;
     try {
-      await api.addDownloadUri(uri, selectedDestDir || settings.defaultDownloadDir);
+      await api.addDownloadUri(uri, settings.defaultDownloadDir);
       magnetOrUrl = "";
       uiAudio.playSuccess();
       onNotify(
@@ -258,11 +268,7 @@
       return;
     }
     try {
-      await api.addDownloadUri(
-        directUri,
-        selectedDestDir || settings.defaultDownloadDir,
-        entry.title
-      );
+      await api.addDownloadUri(directUri, settings.defaultDownloadDir, entry.title);
       uiAudio.playSuccess();
       onNotify(`${lang === "ru" ? "Скачивание начато:" : "Started:"} ${entry.title}`);
       await pollStatus();
@@ -304,30 +310,42 @@
         scan = await api.scanDownloadDir(dir);
       }
 
-      // Step 2: Portable game executable found -> add directly + auto-dress art & metadata
+      // Step 2: Portable game executable found -> move cleanly into Games folder + auto-dress art & metadata
       if (scan.executables.length > 0) {
-        busyAddStage = lang === "ru" ? "Добавление..." : "Adding...";
-        const exe = scan.executables[0];
-        const lower = exe.toLowerCase();
+        const rawExe = scan.executables[0];
+        const lower = rawExe.toLowerCase();
         const isWindows = lower.endsWith(".exe");
-        const installDir = exe.split("/").slice(0, -1).join("/") || dir;
+
+        busyAddStage = lang === "ru" ? "Перенос в папку игр..." : "Installing to games dir...";
+        const finalized = await api.finalizeDownloadedGame(
+          dir,
+          rawExe,
+          cleanTitle,
+          selectedInstallDir || settings.defaultInstallDir
+        );
+
+        busyAddStage = lang === "ru" ? "Добавление..." : "Adding...";
         const gameId = await api.addLocalGame({
           title: cleanTitle,
           runnerType: isWindows ? "umu" : "native",
-          exePath: exe,
-          installDir,
+          exePath: finalized.exePath,
+          installDir: finalized.installDir,
           useGamemode: true,
           label: isWindows ? "Proton" : "Native",
         });
 
+        // Clean finished staging entry from aria2 queue
+        await api.removeDownload(gid).catch(() => {});
+
         busyAddStage = lang === "ru" ? "Подбор артов..." : "Fetching art...";
         await api.autoFetchGameArt(gameId).catch(() => false);
         await onRefresh();
+        await pollStatus();
         uiAudio.playSuccess();
         onNotify(
           lang === "ru"
-            ? `«${cleanTitle}» добавлена и оформлена в библиотеке!`
-            : `"${cleanTitle}" added and dressed in library!`
+            ? `«${cleanTitle}» установлена в ${finalized.installDir} и оформлена!`
+            : `"${cleanTitle}" installed to ${finalized.installDir}!`
         );
         onOpenGame(gameId);
         return;
@@ -354,7 +372,7 @@
   }
 
   onMount(() => {
-    selectedDestDir = settings.defaultDownloadDir;
+    selectedInstallDir = settings.defaultInstallDir || settings.libraryDisks?.[0] || "";
     maxDownKbps = settings.downloadMaxDownKbps;
     maxUpKbps = settings.downloadMaxUpKbps;
 
@@ -401,8 +419,10 @@
       </button>
 
       <div class="flex items-center gap-2">
-        <span class="text-[var(--text-secondary)]">{lang === "ru" ? "Папка:" : "Dest:"}</span>
-        <GlassSelect bind:value={selectedDestDir} options={diskOptions} compact />
+        <span class="text-[var(--text-secondary)]">
+          {lang === "ru" ? "Папка для игр:" : "Install to:"}
+        </span>
+        <GlassSelect bind:value={selectedInstallDir} options={diskOptions} compact />
       </div>
     </div>
   </header>
@@ -621,7 +641,7 @@
                       onclick={() => {
                         uiAudio.playClick();
                         api
-                          .openLocalPath(dl.dir || selectedDestDir || settings.defaultDownloadDir)
+                          .openLocalPath(dl.dir || settings.defaultDownloadDir)
                           .catch((e) => onNotify(String(e)));
                       }}
                     >
@@ -856,7 +876,7 @@
     magnetUri={filePickerModal.magnetUri ?? null}
     existingGid={filePickerModal.existingGid ?? null}
     subdirName={filePickerModal.subdirName ?? null}
-    destDir={selectedDestDir || settings.defaultDownloadDir}
+    destDir={settings.defaultDownloadDir}
     {lang}
     onClose={() => (filePickerModal = null)}
     onApplied={pollStatus}
@@ -869,6 +889,7 @@
     initialTitle={installerWizard.title}
     initialInstallerExe={installerWizard.installerExe}
     installerSourceDir={installerWizard.sourceDir}
+    initialInstallDestDir={selectedInstallDir || settings.defaultInstallDir}
     {lang}
     onClose={() => (installerWizard = null)}
     onAdded={onRefresh}

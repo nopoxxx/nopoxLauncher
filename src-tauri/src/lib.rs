@@ -191,6 +191,7 @@ pub fn run() {
             commands::cancel_setup_installer,
             commands::scan_installed_game_exes,
             commands::cleanup_installer_dir,
+            commands::finalize_downloaded_game,
             commands::extract_download_archive,
             commands::scan_download_executables,
             commands::list_library_disks,

@@ -209,7 +209,25 @@ impl Database {
             .optional()
             .map_err(|e| e.to_string())?;
         match raw {
-            Some(s) => serde_json::from_str(&s).or_else(|_| Ok(AppSettings::default())),
+            Some(s) => {
+                let mut parsed: AppSettings =
+                    serde_json::from_str(&s).unwrap_or_else(|_| AppSettings::default());
+                // Migrate legacy ~/Games/Downloads default to internal staging dir
+                if let Some(home) = dirs::home_dir() {
+                    let legacy = home.join("Games/Downloads").to_string_lossy().to_string();
+                    if parsed.default_download_dir.trim() == legacy {
+                        parsed.default_download_dir = AppSettings::default().default_download_dir;
+                    }
+                    if parsed.default_install_dir.trim().is_empty() {
+                        parsed.default_install_dir = parsed
+                            .library_disks
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| home.join("Games").to_string_lossy().to_string());
+                    }
+                }
+                Ok(parsed)
+            }
             None => Ok(AppSettings::default()),
         }
     }

@@ -99,6 +99,7 @@
     downloadMaxDownKbps: 0,
     downloadMaxUpKbps: 0,
     defaultDownloadDir: "",
+    defaultInstallDir: "",
     libraryDisks: [],
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,

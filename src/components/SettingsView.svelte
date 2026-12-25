@@ -79,6 +79,7 @@
     downloadMaxDownKbps: 0,
     downloadMaxUpKbps: 0,
     defaultDownloadDir: "",
+    defaultInstallDir: "",
     libraryDisks: [],
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,
@@ -706,7 +707,35 @@
 
       <div class="flex flex-col gap-1.5">
         <span class="text-[var(--text-secondary)]">
-          {draft.language === "ru" ? "Папка загрузок по умолчанию" : "Default download folder"}
+          {draft.language === "ru"
+            ? "Папка для готовых игр по умолчанию"
+            : "Default installed games folder"}
+        </span>
+        <div class="flex gap-2">
+          <input
+            type="text"
+            bind:value={draft.defaultInstallDir}
+            placeholder="~/Games"
+            class="flex-1 px-3 py-2 rounded-xl bg-black/30 border border-white/10 font-mono text-[11px] focus:outline-none focus:border-[var(--accent)]"
+          />
+          <button
+            type="button"
+            class="glass-pill px-3 rounded-xl cursor-pointer"
+            onclick={async () => {
+              const p = await api.pickDirectory("Default Games Install Dir");
+              if (typeof p === "string") draft.defaultInstallDir = p;
+            }}
+          >
+            <FolderOpen class="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      <div class="flex flex-col gap-1.5">
+        <span class="text-[var(--text-secondary)]">
+          {draft.language === "ru"
+            ? "Служебная папка временных загрузок (кэш aria2c)"
+            : "Internal download staging folder (aria2c cache)"}
         </span>
         <div class="flex gap-2">
           <input
@@ -718,7 +747,7 @@
             type="button"
             class="glass-pill px-3 rounded-xl cursor-pointer"
             onclick={async () => {
-              const p = await api.pickDirectory("Default Download Dir");
+              const p = await api.pickDirectory("Internal Download Staging Dir");
               if (typeof p === "string") draft.defaultDownloadDir = p;
             }}
           >

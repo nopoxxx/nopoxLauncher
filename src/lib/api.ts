@@ -16,6 +16,7 @@ import type {
   DownloadScanResult,
   DownloadSource,
   ExternalLauncherGame,
+  FinalizedGameInstall,
   Game,
   GameConfigExport,
   GameLogLine,
@@ -246,6 +247,18 @@ export const api = {
     }),
   cleanupInstallerDir: (path: string) =>
     invoke<number>("cleanup_installer_dir", { path }),
+  finalizeDownloadedGame: (
+    stagingDir: string,
+    exePath: string,
+    cleanTitle: string,
+    destGamesRoot?: string | null
+  ) =>
+    invoke<FinalizedGameInstall>("finalize_downloaded_game", {
+      stagingDir,
+      exePath,
+      cleanTitle,
+      destGamesRoot: destGamesRoot ?? null,
+    }),
   extractDownloadArchive: (dir: string) => invoke<number>("extract_download_archive", { dir }),
   scanDownloadExecutables: (dir: string) => invoke<string[]>("scan_download_executables", { dir }),
 

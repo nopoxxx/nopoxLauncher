@@ -29,6 +29,7 @@
     initialTitle = "",
     initialInstallerExe = "",
     installerSourceDir = "",
+    initialInstallDestDir = "",
     lang,
     onClose,
     onAdded,
@@ -37,6 +38,7 @@
     initialTitle?: string;
     initialInstallerExe?: string;
     installerSourceDir?: string;
+    initialInstallDestDir?: string;
     lang: Lang;
     onClose: () => void;
     onAdded: () => Promise<void>;
@@ -224,6 +226,7 @@
   onMount(async () => {
     gameTitle = initialTitle;
     installerExe = initialInstallerExe;
+    installDestDir = initialInstallDestDir;
 
     const [p, d] = await Promise.all([api.listInstalledProtons(), api.listLibraryDisks()]);
     protons = p;

@@ -164,6 +164,7 @@ export interface AppSettings {
   downloadMaxDownKbps: number;
   downloadMaxUpKbps: number;
   defaultDownloadDir: string;
+  defaultInstallDir: string;
   libraryDisks: string[];
   gitSyncRepoUrl: string;
   gitSyncIncludeSecrets: boolean;
@@ -498,6 +499,11 @@ export interface TorrentFilesResult {
 export interface DownloadScanResult {
   installers: string[];
   executables: string[];
+}
+
+export interface FinalizedGameInstall {
+  installDir: string;
+  exePath: string;
 }
 
 export interface InstalledExeCandidate {

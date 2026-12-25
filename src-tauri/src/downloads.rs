@@ -1,7 +1,8 @@
 use crate::db::Database;
 use crate::models::{
-    Aria2Status, DownloadScanResult, DownloadSource, DownloadTask, HydraDownloadEntry,
-    InstalledExeCandidate, InstallerStateEvent, TorrentFileItem, TorrentFilesResult,
+    Aria2Status, DownloadScanResult, DownloadSource, DownloadTask, FinalizedGameInstall,
+    HydraDownloadEntry, InstalledExeCandidate, InstallerStateEvent, TorrentFileItem,
+    TorrentFilesResult,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -1386,6 +1387,153 @@ pub fn scan_installed_game_exes(
 
     found.sort_by(|a, b| b.0.cmp(&a.0));
     found.into_iter().take(20).map(|(_, c)| c).collect()
+}
+
+fn copy_dir_filtered(src: &Path, dst: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(dst).map_err(|e| format!("Не удалось создать папку {}: {e}", dst.display()))?;
+    for entry in std::fs::read_dir(src).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        let name = entry.file_name();
+        let lower = name.to_string_lossy().to_ascii_lowercase();
+        // Skip aria2 control files and raw downloaded archives when moving clean game files
+        if lower.ends_with(".aria2")
+            || lower.ends_with(".zip")
+            || lower.ends_with(".rar")
+            || lower.ends_with(".7z")
+            || lower.ends_with(".7z.001")
+            || lower.ends_with(".zip.001")
+            || lower.ends_with(".tar.gz")
+            || lower.ends_with(".tar.xz")
+            || lower.ends_with(".tar.zst")
+        {
+            continue;
+        }
+        let target = dst.join(&name);
+        let ft = entry.file_type().map_err(|e| e.to_string())?;
+        if ft.is_dir() {
+            copy_dir_filtered(&path, &target)?;
+        } else if ft.is_symlink() {
+            #[cfg(unix)]
+            if let Ok(link_target) = std::fs::read_link(&path) {
+                let _ = std::os::unix::fs::symlink(link_target, &target);
+            }
+        } else {
+            std::fs::copy(&path, &target)
+                .map_err(|e| format!("Ошибка копирования {}: {e}", path.display()))?;
+            #[cfg(unix)]
+            if let Ok(meta) = std::fs::metadata(&path) {
+                let _ = std::fs::set_permissions(&target, meta.permissions());
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Moves an extracted portable game from the internal download staging directory into
+/// `<dest_games_root>/<clean_title>`, skipping leftover `.aria2` / archive files, and cleans up
+/// the temporary staging directory.
+pub fn finalize_downloaded_game(
+    staging_dir: &str,
+    exe_path: &str,
+    clean_title: &str,
+    dest_games_root: &str,
+    protected_roots: &[String],
+) -> Result<FinalizedGameInstall, String> {
+    let staging = Path::new(staging_dir);
+    let exe = Path::new(exe_path);
+    if !staging.is_dir() || !exe.is_file() {
+        return Err("Исходная папка или .exe не найдены".to_string());
+    }
+
+    let safe_name: String = clean_title
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let folder_name = safe_name.trim().trim_matches('.');
+    let folder_name = if folder_name.is_empty() { "Game" } else { folder_name };
+
+    // Determine the real root folder of the game inside `staging`:
+    // If staging contains a single game subdirectory holding the exe, copy that directory directly
+    // so we don't nest `~/Games/Balatro/Balatro (2024)/Balatro.exe`.
+    let mut source_root = staging.to_path_buf();
+    if let Ok(rel) = exe.strip_prefix(staging) {
+        let mut comps = rel.components();
+        if let Some(first) = comps.next() {
+            if comps.next().is_some() {
+                let sub = staging.join(first.as_os_str());
+                if sub.is_dir() {
+                    source_root = sub;
+                }
+            }
+        }
+    }
+
+    let dest_root = Path::new(dest_games_root.trim());
+    std::fs::create_dir_all(dest_root)
+        .map_err(|e| format!("Не удалось создать папку игр {}: {e}", dest_root.display()))?;
+
+    let mut target_dir = dest_root.join(folder_name);
+    if target_dir.exists() && target_dir != source_root {
+        // Avoid clobbering an unrelated existing folder unless empty
+        let is_empty = std::fs::read_dir(&target_dir)
+            .map(|mut it| it.next().is_none())
+            .unwrap_or(false);
+        if !is_empty {
+            let suffix = chrono::Utc::now().timestamp() % 10000;
+            target_dir = dest_root.join(format!("{folder_name}-{suffix}"));
+        }
+    }
+
+    let rel_exe = exe
+        .strip_prefix(&source_root)
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|_| PathBuf::from(exe.file_name().unwrap_or_default()));
+
+    // Check whether source_root has any leftover archives or .aria2 files; if none and same FS,
+    // try instant rename first, else filtered copy.
+    let has_junk = walkdir::WalkDir::new(&source_root)
+        .max_depth(3)
+        .into_iter()
+        .flatten()
+        .any(|e| {
+            if !e.file_type().is_file() {
+                return false;
+            }
+            let n = e.file_name().to_string_lossy().to_ascii_lowercase();
+            n.ends_with(".aria2")
+                || n.ends_with(".zip")
+                || n.ends_with(".rar")
+                || n.ends_with(".7z")
+                || n.ends_with(".tar.gz")
+        });
+
+    let moved_via_rename = !has_junk && std::fs::rename(&source_root, &target_dir).is_ok();
+    if !moved_via_rename {
+        copy_dir_filtered(&source_root, &target_dir)?;
+    }
+
+    let final_exe = target_dir.join(&rel_exe);
+    if !final_exe.is_file() {
+        return Err(format!(
+            "После переноса не найден исполняемый файл {}",
+            final_exe.display()
+        ));
+    }
+
+    // Safely clean up the temporary staging folder (never deletes protected roots)
+    let _ = cleanup_installer_dir(staging_dir, protected_roots);
+
+    Ok(FinalizedGameInstall {
+        install_dir: target_dir.to_string_lossy().to_string(),
+        exe_path: final_exe.to_string_lossy().to_string(),
+    })
 }
 
 /// Safely removes temporary installer files (refuses to delete root, `$HOME`, or top-level disk roots).

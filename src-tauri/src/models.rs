@@ -257,6 +257,8 @@ pub struct AppSettings {
     pub download_max_up_kbps: u64,
     #[serde(default = "default_download_dir")]
     pub default_download_dir: String,
+    #[serde(default = "default_install_dir")]
+    pub default_install_dir: String,
     #[serde(default)]
     pub library_disks: Vec<String>,
     #[serde(default)]
@@ -300,10 +302,22 @@ fn default_backup_keep() -> usize {
 }
 
 fn default_download_dir() -> String {
+    let data = dirs::data_local_dir().unwrap_or_else(|| {
+        dirs::home_dir()
+            .unwrap_or_default()
+            .join(".local/share")
+    });
+    data.join("nopox-launcher")
+        .join("downloads")
+        .to_string_lossy()
+        .to_string()
+}
+
+fn default_install_dir() -> String {
     let home = dirs::home_dir()
         .map(|p| p.to_string_lossy().to_string())
         .unwrap_or_default();
-    format!("{home}/Games/Downloads")
+    format!("{home}/Games")
 }
 
 impl Default for AppSettings {
@@ -335,7 +349,8 @@ impl Default for AppSettings {
             auto_pause_downloads_in_game: true,
             download_max_down_kbps: 0,
             download_max_up_kbps: 0,
-            default_download_dir: format!("{home}/Games/Downloads"),
+            default_download_dir: default_download_dir(),
+            default_install_dir: default_install_dir(),
             library_disks: vec![format!("{home}/Games")],
             git_sync_repo_url: String::new(),
             git_sync_include_secrets: true,
@@ -769,6 +784,13 @@ pub struct TorrentFilesResult {
 pub struct DownloadScanResult {
     pub installers: Vec<String>,
     pub executables: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FinalizedGameInstall {
+    pub install_dir: String,
+    pub exe_path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

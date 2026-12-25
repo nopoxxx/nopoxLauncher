@@ -824,7 +824,27 @@ pub fn cleanup_installer_dir(
     let settings = state.db.get_settings()?;
     let mut protected = settings.library_disks;
     protected.push(settings.default_download_dir);
+    protected.push(settings.default_install_dir);
     downloads::cleanup_installer_dir(&path, &protected)
+}
+
+#[tauri::command]
+pub fn finalize_downloaded_game(
+    state: State<'_, AppState>,
+    staging_dir: String,
+    exe_path: String,
+    clean_title: String,
+    dest_games_root: Option<String>,
+) -> Result<crate::models::FinalizedGameInstall, String> {
+    let settings = state.db.get_settings()?;
+    let dest = dest_games_root
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| settings.default_install_dir.clone());
+    let mut protected = settings.library_disks;
+    protected.push(settings.default_download_dir);
+    protected.push(settings.default_install_dir);
+    downloads::finalize_downloaded_game(&staging_dir, &exe_path, &clean_title, &dest, &protected)
 }
 
 #[tauri::command]
