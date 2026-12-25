@@ -113,12 +113,18 @@ pub fn launch_game(
 }
 
 #[tauri::command]
-pub fn panic_kill_game(
+pub async fn panic_kill_game(
     app: AppHandle,
     state: State<'_, AppState>,
     game_id: String,
 ) -> Result<usize, String> {
-    runners::panic_kill_game(&app, &state.db, &state.tracker, &game_id)
+    let db = state.db.clone();
+    let tracker = state.tracker.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        runners::panic_kill_game(&app, &db, &tracker, &game_id)
+    })
+    .await
+    .map_err(|e| format!("Panic Kill failed: {e}"))?
 }
 
 #[tauri::command]

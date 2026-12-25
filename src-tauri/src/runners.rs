@@ -495,6 +495,9 @@ pub fn launch_game_target(
                 .spawn()
                 .map_err(|e| format!("Не удалось запустить Steam: {e}"))?;
             let pid = child.id();
+            if let Ok(mut map) = tracker.active_pids.lock() {
+                map.insert(game_id.clone(), pid);
+            }
 
             let _ = app.emit(
                 "game:state",
@@ -508,6 +511,7 @@ pub fn launch_game_target(
             );
 
             let install_dir = target.install_dir.clone();
+            let app_id_owned = app_id.to_string();
             let app_c = app.clone();
             let db_c = db.clone();
             let tracker_c = tracker.clone();
@@ -517,32 +521,40 @@ pub fn launch_game_target(
             let settings_c = settings.clone();
             std::thread::spawn(move || {
                 let started = chrono::Utc::now().timestamp();
-                if let Some(dir) = install_dir {
-                    track_steam_process_loop(&dir);
-                    let ended = chrono::Utc::now().timestamp();
-                    if ended - started >= 3 {
-                        let _ = db_c.record_play_session(
-                            &game_id,
-                            Some(&target_id),
-                            started,
-                            ended,
-                            Some(0),
-                        );
-                        if settings_c.auto_backup_saves {
-                            let _ = backups::backup_game_saves(&game_c, settings_c.save_backup_keep_count);
-                        }
-                    }
-                    if let Ok(mut map) = tracker_c.last_runs.lock() {
-                        if let Some(m) = map.get_mut(&game_id) {
-                            m.ended_at = Some(ended);
-                            m.exit_code = Some(0);
+                track_steam_process_loop(install_dir.as_deref(), Some(&app_id_owned));
+                let ended = chrono::Utc::now().timestamp();
+                if ended - started >= 3 {
+                    let _ = db_c.record_play_session(
+                        &game_id,
+                        Some(&target_id),
+                        started,
+                        ended,
+                        Some(0),
+                    );
+                    if settings_c.auto_backup_saves {
+                        let _ = backups::backup_game_saves(&game_c, settings_c.save_backup_keep_count);
+                        if settings_c.git_sync_auto_push_saves {
+                            crate::git_sync::maybe_auto_push_saves_async(db_c.clone());
                         }
                     }
                 }
-                discord_c.clear();
-                if tracker_c.active_pids.lock().map(|m| m.is_empty()).unwrap_or(true) {
+                if let Ok(mut map) = tracker_c.last_runs.lock() {
+                    if let Some(m) = map.get_mut(&game_id) {
+                        m.ended_at = Some(ended);
+                        m.exit_code = Some(0);
+                    }
+                }
+                let no_more_running = if let Ok(mut map) = tracker_c.active_pids.lock() {
+                    map.remove(&game_id);
+                    map.is_empty()
+                } else {
+                    true
+                };
+                if no_more_running {
+                    discord_c.clear();
                     downloads_c.resume_all_after_game_blocking();
                 }
+                close_launch_splash_window(&app_c);
                 let _ = app_c.emit(
                     "game:state",
                     GameStateEvent {
@@ -855,77 +867,280 @@ pub fn launch_game_target(
     }
 }
 
-/// Panic Kill: aggressively terminates the game process tree, matching install_dir processes,
-/// and invokes `wineserver -k` for the game's Wine prefix.
+fn norm_path_lower(s: &str) -> String {
+    s.replace('\\', "/").to_ascii_lowercase()
+}
+
+fn proc_is_protected(pid_u32: u32, pname_lower: &str) -> bool {
+    pid_u32 == std::process::id()
+        || pname_lower == "steam"
+        || pname_lower == "steamwebhelper"
+        || pname_lower.contains("nopox")
+        || pname_lower == "systemd"
+        || pname_lower == "init"
+}
+
+fn read_proc_environ_kv(pid_u32: u32) -> Vec<(String, String)> {
+    let Ok(bytes) = std::fs::read(format!("/proc/{pid_u32}/environ")) else {
+        return Vec::new();
+    };
+    bytes
+        .split(|&b| b == 0)
+        .filter_map(|chunk| {
+            let s = std::str::from_utf8(chunk).ok()?;
+            let (k, v) = s.split_once('=')?;
+            Some((k.to_string(), v.to_string()))
+        })
+        .collect()
+}
+
+fn collect_game_pids(
+    sys: &sysinfo::System,
+    game: &Game,
+    tracked_root_pid: Option<u32>,
+) -> (Vec<sysinfo::Pid>, Vec<String>) {
+    use sysinfo::Pid;
+
+    let mut seeds: Vec<Pid> = Vec::new();
+    let mut discovered_prefixes: Vec<String> = Vec::new();
+
+    if let Some(rpid) = tracked_root_pid {
+        let p = Pid::from_u32(rpid);
+        if let Some(proc) = sys.process(p) {
+            let pname = proc.name().to_string_lossy().to_ascii_lowercase();
+            if !proc_is_protected(rpid, &pname) {
+                seeds.push(p);
+            }
+        }
+    }
+
+    let steam_app_id = game
+        .steam_app_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let compat_needle = steam_app_id.map(|aid| format!("/compatdata/{aid}"));
+    let umu_gameid = steam_app_id.map(|aid| format!("umu-{aid}"));
+    let steam_reaper_needle = steam_app_id.map(|aid| format!("appid={aid}"));
+
+    let dir_needles: Vec<String> = game
+        .targets
+        .iter()
+        .filter_map(|t| t.install_dir.as_deref())
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .map(norm_path_lower)
+        .collect();
+
+    let exe_needles: Vec<(String, String)> = game
+        .targets
+        .iter()
+        .filter_map(|t| t.exe_path.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter_map(|ep| {
+            let fname = Path::new(ep)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if fname.len() < 4 {
+                return None;
+            }
+            Some((norm_path_lower(ep), fname))
+        })
+        .collect();
+
+    let prefix_needles: Vec<String> = game
+        .targets
+        .iter()
+        .filter_map(|t| t.wine_prefix.as_deref())
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .map(norm_path_lower)
+        .collect();
+
+    for (pid, proc) in sys.processes() {
+        let pid_u32 = pid.as_u32();
+        let pname = proc.name().to_string_lossy().to_ascii_lowercase();
+        if proc_is_protected(pid_u32, &pname) {
+            continue;
+        }
+
+        let mut matched = false;
+        let exe_norm = proc
+            .exe()
+            .map(|p| norm_path_lower(&p.to_string_lossy()))
+            .unwrap_or_default();
+        let cmd_norm = proc
+            .cmd()
+            .iter()
+            .map(|a| norm_path_lower(&a.to_string_lossy()))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let cwd_norm = std::fs::read_link(format!("/proc/{pid_u32}/cwd"))
+            .ok()
+            .map(|p| norm_path_lower(&p.to_string_lossy()))
+            .unwrap_or_default();
+
+        // 1. Check install_dir / exe_path (handles both Linux '/' and Wine 'Z:\...' paths + /proc/cwd)
+        for dn in &dir_needles {
+            if exe_norm.contains(dn) || cmd_norm.contains(dn) || cwd_norm.starts_with(dn) {
+                matched = true;
+                break;
+            }
+        }
+        if !matched {
+            for (ep_norm, fname) in &exe_needles {
+                if exe_norm == *ep_norm || cmd_norm.contains(ep_norm) || pname == *fname {
+                    matched = true;
+                    break;
+                }
+            }
+        }
+
+        // 2. Check Steam reaper cmdline (e.g. `reaper SteamLaunch AppId=1422450`)
+        if !matched {
+            if let Some(ref reaper_tag) = steam_reaper_needle {
+                if cmd_norm.contains(reaper_tag) {
+                    matched = true;
+                }
+            }
+        }
+
+        // 3. Check PrismLauncher / Minecraft Java process
+        if !matched && game.id == "prism-minecraft" {
+            if (pname == "java" || pname == "javaw")
+                && (cmd_norm.contains("minecraft")
+                    || cmd_norm.contains("prism")
+                    || cmd_norm.contains("lwjgl")
+                    || cwd_norm.contains("prism"))
+            {
+                matched = true;
+            }
+        }
+
+        // 4. Check /proc/<pid>/environ for SteamAppId / STEAM_COMPAT_APP_ID / WINEPREFIX / GAMEID
+        let env_kv = read_proc_environ_kv(pid_u32);
+        if !env_kv.is_empty() {
+            for (k, v) in &env_kv {
+                if let Some(aid) = steam_app_id {
+                    if (k == "SteamAppId" || k == "STEAM_COMPAT_APP_ID") && v.trim() == aid {
+                        matched = true;
+                    }
+                    if let Some(ref umu_id) = umu_gameid {
+                        if k == "GAMEID" && v.trim().eq_ignore_ascii_case(umu_id) {
+                            matched = true;
+                        }
+                    }
+                    if let Some(ref cn) = compat_needle {
+                        let vn = norm_path_lower(v);
+                        if (k == "WINEPREFIX" || k == "STEAM_COMPAT_DATA_PATH") && vn.contains(cn) {
+                            matched = true;
+                            if k == "WINEPREFIX" && !discovered_prefixes.contains(v) {
+                                discovered_prefixes.push(v.clone());
+                            }
+                        }
+                    }
+                }
+                if k == "WINEPREFIX" && !prefix_needles.is_empty() {
+                    let vn = norm_path_lower(v);
+                    if prefix_needles.iter().any(|pn| vn == *pn || vn.starts_with(pn)) {
+                        matched = true;
+                        if !discovered_prefixes.contains(v) {
+                            discovered_prefixes.push(v.clone());
+                        }
+                    }
+                }
+            }
+        }
+
+        if matched && !seeds.contains(pid) {
+            seeds.push(*pid);
+        }
+    }
+
+    // Recursively expand all descendants (children, grandchildren, pressure-vessel/bwrap/wine trees)
+    let mut all = seeds;
+    let mut idx = 0;
+    while idx < all.len() {
+        let parent = all[idx];
+        for (pid, proc) in sys.processes() {
+            let pid_u32 = pid.as_u32();
+            let pname = proc.name().to_string_lossy().to_ascii_lowercase();
+            if proc.parent() == Some(parent)
+                && !all.contains(pid)
+                && !proc_is_protected(pid_u32, &pname)
+            {
+                all.push(*pid);
+            }
+        }
+        idx += 1;
+    }
+
+    (all, discovered_prefixes)
+}
+
+/// Panic Kill: aggressively terminates the game process tree (Steam/Proton/umu/Native/Prism),
+/// matching SteamAppId/STEAM_COMPAT_APP_ID, install_dir (including Wine Z:\ paths), /proc/cwd,
+/// and invokes `wineserver -k` for all game Wine prefixes.
 pub fn panic_kill_game(
     app: &AppHandle,
     db: &Database,
     tracker: &RunningTracker,
     game_id: &str,
 ) -> Result<usize, String> {
-    use sysinfo::{Pid, ProcessesToUpdate, Signal, System};
+    use sysinfo::{ProcessesToUpdate, Signal, System};
 
     let game = db
         .get_game(game_id)?
         .ok_or_else(|| "Игра не найдена".to_string())?;
 
-    let mut sys = System::new();
-    sys.refresh_processes(ProcessesToUpdate::All, true);
-    let mut killed = 0usize;
-
-    // 1. Kill tracked root PID and all descendants
-    if let Some(root_pid) = tracker
+    let tracked_root_pid = tracker
         .active_pids
         .lock()
         .ok()
-        .and_then(|mut m| m.remove(game_id))
-    {
-        let mut to_kill = vec![Pid::from_u32(root_pid)];
-        let mut idx = 0;
-        while idx < to_kill.len() {
-            let parent = to_kill[idx];
-            for (pid, proc) in sys.processes() {
-                if proc.parent() == Some(parent) && !to_kill.contains(pid) {
-                    to_kill.push(*pid);
-                }
-            }
-            idx += 1;
-        }
-        for pid in to_kill.into_iter().rev() {
-            if let Some(proc) = sys.process(pid) {
-                if proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill() {
-                    killed += 1;
-                }
+        .and_then(|mut m| m.remove(game_id));
+
+    let mut sys = System::new();
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let mut killed_pids: std::collections::HashSet<u32> = std::collections::HashSet::new();
+
+    // Pass 1: kill all matched game processes + full descendant trees (children first)
+    let (to_kill, mut prefixes_to_kill) = collect_game_pids(&sys, &game, tracked_root_pid);
+    for pid in to_kill.into_iter().rev() {
+        if let Some(proc) = sys.process(pid) {
+            if proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill() {
+                killed_pids.insert(pid.as_u32());
             }
         }
     }
 
-    // 2. Kill any lingering processes from install_dir or referencing wine_prefix
+    // Kill wineserver for configured + discovered prefixes (including Steam compatdata/<id>/pfx)
     for target in &game.targets {
-        if let Some(ref dir) = target.install_dir {
-            let needle = dir.to_lowercase();
-            for proc in sys.processes().values() {
-                let hit_exe = proc
-                    .exe()
-                    .map(|p| p.to_string_lossy().to_lowercase().contains(&needle))
-                    .unwrap_or(false);
-                let hit_cmd = proc
-                    .cmd()
-                    .iter()
-                    .any(|a| a.to_string_lossy().to_lowercase().contains(&needle));
-                if (hit_exe || hit_cmd)
-                    && (proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill())
-                {
-                    killed += 1;
-                }
-            }
-        }
-
-        // 3. Kill wineserver for prefix
         if let Some(ref prefix) = target.wine_prefix {
             let _ = crate::prefix_tools::kill_wineserver(prefix, target.proton_version.as_deref());
+            prefixes_to_kill.retain(|p| p != prefix);
         }
     }
+    for prefix in &prefixes_to_kill {
+        let _ = crate::prefix_tools::kill_wineserver(prefix, None);
+    }
+
+    // Pass 2: brief pause & straggler sweep (catches processes mid-fork inside reaper/pressure-vessel/wine)
+    std::thread::sleep(std::time::Duration::from_millis(140));
+    sys.refresh_processes(ProcessesToUpdate::All, true);
+    let (stragglers, _) = collect_game_pids(&sys, &game, None);
+    for pid in stragglers.into_iter().rev() {
+        if let Some(proc) = sys.process(pid) {
+            if proc.kill_with(Signal::Kill).unwrap_or(false) || proc.kill() {
+                killed_pids.insert(pid.as_u32());
+            }
+        }
+    }
+
+    let killed = killed_pids.len();
+    close_launch_splash_window(app);
 
     tracker.push_log(
         app,
@@ -1613,16 +1828,19 @@ fn has_binary(name: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn track_steam_process_loop(install_dir: &str) {
+fn track_steam_process_loop(install_dir: Option<&str>, app_id: Option<&str>) {
     use sysinfo::{ProcessesToUpdate, System};
-    let needle = install_dir.to_lowercase();
+    let needle = install_dir
+        .map(str::trim)
+        .filter(|s| s.len() >= 4)
+        .map(norm_path_lower);
     let mut sys = System::new();
     let mut detected = false;
 
-    for _ in 0..30 {
+    for _ in 0..40 {
         std::thread::sleep(std::time::Duration::from_millis(1500));
         sys.refresh_processes(ProcessesToUpdate::All, true);
-        if is_dir_running(&sys, &needle) {
+        if is_steam_game_running(&sys, needle.as_deref(), app_id) {
             detected = true;
             break;
         }
@@ -1633,22 +1851,54 @@ fn track_steam_process_loop(install_dir: &str) {
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3));
         sys.refresh_processes(ProcessesToUpdate::All, true);
-        if !is_dir_running(&sys, &needle) {
+        if !is_steam_game_running(&sys, needle.as_deref(), app_id) {
             break;
         }
     }
 }
 
-fn is_dir_running(sys: &sysinfo::System, needle_lower: &str) -> bool {
-    for proc in sys.processes().values() {
-        if let Some(exe) = proc.exe() {
-            if exe.to_string_lossy().to_lowercase().contains(needle_lower) {
-                return true;
+fn is_steam_game_running(
+    sys: &sysinfo::System,
+    needle_norm: Option<&str>,
+    app_id: Option<&str>,
+) -> bool {
+    for (pid, proc) in sys.processes() {
+        let pid_u32 = pid.as_u32();
+        let pname = proc.name().to_string_lossy().to_ascii_lowercase();
+        if proc_is_protected(pid_u32, &pname) {
+            continue;
+        }
+        if let Some(needle) = needle_norm {
+            if let Some(exe) = proc.exe() {
+                if norm_path_lower(&exe.to_string_lossy()).contains(needle) {
+                    return true;
+                }
+            }
+            for arg in proc.cmd() {
+                if norm_path_lower(&arg.to_string_lossy()).contains(needle) {
+                    return true;
+                }
+            }
+            if let Ok(cwd) = std::fs::read_link(format!("/proc/{pid_u32}/cwd")) {
+                if norm_path_lower(&cwd.to_string_lossy()).starts_with(needle) {
+                    return true;
+                }
             }
         }
-        for arg in proc.cmd() {
-            if arg.to_string_lossy().to_lowercase().contains(needle_lower) {
-                return true;
+        if let Some(aid) = app_id {
+            if let Ok(bytes) = std::fs::read(format!("/proc/{pid_u32}/environ")) {
+                for chunk in bytes.split(|&b| b == 0) {
+                    if let Ok(kv) = std::str::from_utf8(chunk) {
+                        if let Some(val) = kv
+                            .strip_prefix("SteamAppId=")
+                            .or_else(|| kv.strip_prefix("STEAM_COMPAT_APP_ID="))
+                        {
+                            if val.trim() == aid {
+                                return true;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

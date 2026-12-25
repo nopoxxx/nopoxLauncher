@@ -338,13 +338,13 @@
           </button>
         {/if}
 
-        {#if status !== "error" && !isPrism}
+        {#if status !== "error"}
           <button
             type="button"
             class="px-2 py-1 rounded-lg bg-red-500/12 hover:bg-red-500/25 border border-red-400/25 text-red-200/90 hover:text-red-100 flex items-center gap-1 text-[11px] font-medium transition-colors cursor-pointer"
-            onclick={() => {
+            onclick={async () => {
               uiAudio.playClick();
-              api.panicKillGame(gameId).catch(() => {});
+              await api.panicKillGame(gameId).catch(() => {});
               closeWindow();
             }}
           >
