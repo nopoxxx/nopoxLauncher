@@ -113,11 +113,13 @@ struct YoruApp {
     // Batch 1 Modals, Filters & Sort Dropdown
     installed_protons: Vec<InstalledProton>,
     active_modal: Option<ActiveModal>,
+    closing_modal: Option<(ActiveModal, Instant)>,
     modal_opened_at: Option<Instant>,
     show_smart_filters: bool,
     filters_anim_t: f32,
     show_sort_menu: bool,
     sort_anim_t: f32,
+    gamescope_anim_t: f32,
     smart_filter: SmartFilter,
 
     // Downloads Screen Data (aria2c + SQLite FTS5)
@@ -283,11 +285,13 @@ impl YoruApp {
             ctx_menu: None,
             installed_protons: list_installed_protons(),
             active_modal: None,
+            closing_modal: None,
             modal_opened_at: None,
             show_smart_filters: false,
             filters_anim_t: 0.0,
             show_sort_menu: false,
             sort_anim_t: 0.0,
+            gamescope_anim_t: 0.0,
             smart_filter: SmartFilter::default(),
             aria2_status: None,
             dl_sources,
@@ -390,6 +394,22 @@ impl YoruApp {
         self.sort_anim_t += (s_target - self.sort_anim_t) * ui_alpha;
         if (self.sort_anim_t - s_target).abs() < 0.002 {
             self.sort_anim_t = s_target;
+        }
+        let gs_on = matches!(
+            self.active_modal
+                .as_ref()
+                .or_else(|| self.closing_modal.as_ref().map(|(m, _)| m)),
+            Some(ActiveModal::GameConfig(f)) if f.gamescope_enabled
+        );
+        let gs_target = if gs_on { 1.0 } else { 0.0 };
+        self.gamescope_anim_t += (gs_target - self.gamescope_anim_t) * ui_alpha;
+        if (self.gamescope_anim_t - gs_target).abs() < 0.002 {
+            self.gamescope_anim_t = gs_target;
+        }
+        if let Some((_, closed_at)) = self.closing_modal {
+            if now.duration_since(closed_at).as_secs_f32() >= 0.22 {
+                self.closing_modal = None;
+            }
         }
 
         // 6. Mathematical cat continuous morphing (pet_t, panic_t)
@@ -505,10 +525,20 @@ impl YoruApp {
     }
 
     fn open_modal(&mut self, modal: ActiveModal) {
+        if let ActiveModal::GameConfig(ref f) = modal {
+            self.gamescope_anim_t = if f.gamescope_enabled { 1.0 } else { 0.0 };
+        }
+        self.closing_modal = None;
         self.active_modal = Some(modal);
         self.modal_opened_at = Some(Instant::now());
         self.show_sort_menu = false;
         self.ctx_menu = None;
+    }
+
+    fn close_modal(&mut self) {
+        if let Some(m) = self.active_modal.take() {
+            self.closing_modal = Some((m, Instant::now()));
+        }
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
@@ -516,7 +546,7 @@ impl YoruApp {
         // Modal keyboard handling takes priority
         if let Some(ref mut modal) = self.active_modal {
             if key == "escape" {
-                self.active_modal = None;
+                self.close_modal();
                 cx.notify();
                 return;
             }
@@ -613,7 +643,7 @@ impl YoruApp {
                     if key == "enter" {
                         let cid = id.clone();
                         let cname = name.clone();
-                        self.active_modal = None;
+                        self.close_modal();
                         let _ = self.db.delete_collection(&cid);
                         if self.selected_collection_id.as_deref() == Some(cid.as_str()) {
                             self.selected_collection_id = None;
@@ -701,7 +731,7 @@ impl YoruApp {
             .create_collection(trimmed, None, filter_json.as_deref())
         {
             Ok(col) => {
-                self.active_modal = None;
+                self.close_modal();
                 self.refresh_data();
                 self.selected_collection_id = Some(col.id);
                 self.section = NavSection::Library;
@@ -724,7 +754,7 @@ impl YoruApp {
         let input = form.to_input();
         match self.db.add_local_game(&input) {
             Ok(new_id) => {
-                self.active_modal = None;
+                self.close_modal();
                 self.refresh_data();
                 if let Some(g) = self.games.iter().find(|x| x.id == new_id).cloned() {
                     art_cache::prefetch_missing_covers(
@@ -748,7 +778,7 @@ impl YoruApp {
         let input = form.to_input();
         match self.db.update_launch_target(&input) {
             Ok(_) => {
-                self.active_modal = None;
+                self.close_modal();
                 self.refresh_data();
                 self.toast("Настройки запуска сохранены");
             }
@@ -4904,7 +4934,19 @@ impl YoruApp {
     }
 
     fn render_active_modal(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
-        let modal = self.active_modal.clone()?;
+        let (modal, is_closing, m_elapsed) = if let Some(ref m) = self.active_modal {
+            (
+                m.clone(),
+                false,
+                self.modal_opened_at
+                    .map(|t0| t0.elapsed().as_secs_f32())
+                    .unwrap_or(1.0),
+            )
+        } else if let Some((ref m, closed_at)) = self.closing_modal {
+            (m.clone(), true, closed_at.elapsed().as_secs_f32())
+        } else {
+            return None;
+        };
         let t = &self.theme;
 
         let card = match modal {
@@ -4968,7 +5010,7 @@ impl YoruApp {
                                 .text_xs()
                                 .text_color(t.text_secondary)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_modal = None;
+                                    this.close_modal();
                                     cx.notify();
                                 }))
                                 .child("Отмена"),
@@ -5032,7 +5074,7 @@ impl YoruApp {
                                 .text_xs()
                                 .text_color(t.text_primary)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.active_modal = None;
+                                    this.close_modal();
                                     cx.notify();
                                 }))
                                 .child("Отмена"),
@@ -5049,7 +5091,7 @@ impl YoruApp {
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .text_color(rgb(0x1a090d))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.active_modal = None;
+                                    this.close_modal();
                                     let _ = this.db.delete_collection(&id);
                                     if this.selected_collection_id.as_deref() == Some(id.as_str()) {
                                         this.selected_collection_id = None;
@@ -5328,7 +5370,7 @@ impl YoruApp {
                                     .text_xs()
                                     .text_color(t.text_secondary)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = None;
+                                        this.close_modal();
                                         cx.notify();
                                     }))
                                     .child("Отмена"),
@@ -5526,7 +5568,8 @@ impl YoruApp {
                                     }),
                             ),
                     )
-                    .when(form.gamescope_enabled, |el| {
+                    .when(self.gamescope_anim_t > 0.01, |el| {
+                        let gs_t = self.gamescope_anim_t;
                         let res_presets: [(u32, u32, &str); 5] = [
                             (1280, 720, "720p"),
                             (1920, 1080, "1080p"),
@@ -5544,14 +5587,21 @@ impl YoruApp {
                         ];
                         el.child(
                             div()
-                                .p_3p5()
-                                .rounded_xl()
-                                .bg(rgba(0x00000038))
-                                .border_1()
-                                .border_color(t.primary_alpha(0.35))
-                                .flex()
-                                .flex_col()
-                                .gap_2p5()
+                                .overflow_hidden()
+                                .max_h(px(gs_t * 175.0))
+                                .opacity(gs_t)
+                                .child(
+                                    div()
+                                        .relative()
+                                        .top(px((1.0 - gs_t) * -8.0))
+                                        .p_3p5()
+                                        .rounded_xl()
+                                        .bg(rgba(0x00000038))
+                                        .border_1()
+                                        .border_color(t.primary_alpha(0.35))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_2p5()
                                 .child(
                                     div()
                                         .flex()
@@ -5707,6 +5757,7 @@ impl YoruApp {
                                                 .child(if form.gamescope_hdr { "✓ HDR" } else { "HDR" }),
                                         ),
                                 ),
+                                ),
                         )
                     })
                     .when(form.runner_type != "steam", |el| {
@@ -5798,7 +5849,7 @@ impl YoruApp {
                                     .text_xs()
                                     .text_color(t.text_secondary)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = None;
+                                        this.close_modal();
                                         cx.notify();
                                     }))
                                     .child("Отмена"),
@@ -5933,7 +5984,7 @@ impl YoruApp {
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.on_primary)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        this.active_modal = None;
+                                        this.close_modal();
                                         cx.notify();
                                     }))
                                     .child("Готово"),
@@ -6130,7 +6181,7 @@ impl YoruApp {
                                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                                     .text_color(t.text_primary)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.active_modal = None;
+                                                        this.close_modal();
                                                         this.open_game(&w_open, cx);
                                                     }))
                                                     .child("Открыть карточку"),
@@ -6147,7 +6198,7 @@ impl YoruApp {
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .text_color(t.on_primary)
                                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                                        this.active_modal = None;
+                                                        this.close_modal();
                                                         this.launch_game(&w_play, cx);
                                                     }))
                                                     .child("▶ Играть сейчас"),
@@ -6165,7 +6216,7 @@ impl YoruApp {
                                             .text_xs()
                                             .text_color(t.text_secondary)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                this.active_modal = None;
+                                                this.close_modal();
                                                 cx.notify();
                                             }))
                                             .child("Закрыть"),
@@ -6175,13 +6226,16 @@ impl YoruApp {
             }
         };
 
-        let m_elapsed = self
-            .modal_opened_at
-            .map(|t0| t0.elapsed().as_secs_f32())
-            .unwrap_or(1.0);
-        let m_prog = (m_elapsed / 0.24).clamp(0.0, 1.0);
-        let m_ease = 1.0 - (1.0 - m_prog).powi(3);
-        let m_slide_y = (1.0 - m_ease) * 18.0;
+        let (m_ease, m_slide_y) = if is_closing {
+            let p = (m_elapsed / 0.20).clamp(0.0, 1.0);
+            let inv = 1.0 - p;
+            let ease = inv * inv;
+            (ease, p * 14.0)
+        } else {
+            let p = (m_elapsed / 0.24).clamp(0.0, 1.0);
+            let ease = 1.0 - (1.0 - p).powi(3);
+            (ease, (1.0 - ease) * 18.0)
+        };
 
         Some(
             div()
@@ -6196,7 +6250,7 @@ impl YoruApp {
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
-                        this.active_modal = None;
+                        this.close_modal();
                         cx.notify();
                     }),
                 )
