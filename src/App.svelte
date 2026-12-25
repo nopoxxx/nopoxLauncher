@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { Trash2 } from "lucide-svelte";
   import { onMount } from "svelte";
   import AddGameModal from "./components/AddGameModal.svelte";
   import ArtModal from "./components/ArtModal.svelte";
@@ -13,6 +14,7 @@
   import ToolsView from "./components/ToolsView.svelte";
   import { api, resolveMediaSrc } from "./lib/api";
   import { uiAudio } from "./lib/audio";
+  import { t } from "./lib/i18n";
   import type { SmartFilterConfig } from "./lib/smartFilters";
   import { applyInirPalette, applyMotionPreset, setDynamicAmbientColor } from "./lib/theme";
   import type {
@@ -48,6 +50,7 @@
   let addPrefillTitle = $state("");
   let addPrefillExe = $state("");
   let artModalGame = $state<Game | null>(null);
+  let pendingDeleteCol = $state<Collection | null>(null);
   let toast = $state<string | null>(null);
 
   let palette = $state<InirPalette>({
@@ -357,6 +360,12 @@
   oncontextmenu={(e) => {
     e.preventDefault();
   }}
+  onkeydown={(e) => {
+    if (e.key === "Escape" && pendingDeleteCol) {
+      uiAudio.playBack();
+      pendingDeleteCol = null;
+    }
+  }}
 />
 
 {#if isLogWindow}
@@ -388,10 +397,8 @@
         await api.createCollection(name);
         await refreshAll();
       }}
-      onDeleteCollection={async (cid) => {
-        await api.deleteCollection(cid);
-        if (selectedCollectionId === cid) selectedCollectionId = null;
-        await refreshAll();
+      onRequestDeleteCollection={(col) => {
+        pendingDeleteCol = col;
       }}
       onSyncSteam={handleSyncSteam}
     />
@@ -557,5 +564,65 @@
       onClose={() => (artModalGame = null)}
       onUpdated={refreshAll}
     />
+  {/if}
+
+  {#if pendingDeleteCol}
+    <div
+      class="modal-backdrop-enter fixed inset-0 z-[90] bg-black/65 backdrop-blur-sm flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      tabindex="-1"
+      onclick={(e) => {
+        if (e.target === e.currentTarget) {
+          uiAudio.playBack();
+          pendingDeleteCol = null;
+        }
+      }}
+      onkeydown={(e) => {
+        if (e.key === "Escape") {
+          uiAudio.playBack();
+          pendingDeleteCol = null;
+        }
+      }}
+    >
+      <div class="modal-card-enter glass-panel-strong w-full max-w-sm rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
+        <div class="flex items-center gap-2.5 text-sm font-bold text-red-300">
+          <Trash2 class="w-4 h-4 shrink-0" />
+          <span>{settings.language === "ru" ? "Удалить коллекцию?" : "Delete collection?"}</span>
+        </div>
+        <p class="text-xs text-[var(--text-secondary)] leading-relaxed">
+          {settings.language === "ru"
+            ? `Коллекция «${pendingDeleteCol.name}» будет удалена. Сами игры останутся в библиотеке.`
+            : `Collection "${pendingDeleteCol.name}" will be removed. Your games will remain in the library.`}
+        </p>
+        <div class="flex justify-end gap-2.5 pt-2 border-t border-white/10 text-xs">
+          <button
+            type="button"
+            class="glass-pill px-4 py-2 rounded-xl cursor-pointer"
+            onclick={() => {
+              uiAudio.playBack();
+              pendingDeleteCol = null;
+            }}
+          >
+            {t(settings.language, "cancel")}
+          </button>
+          <button
+            type="button"
+            class="px-4 py-2 rounded-xl font-semibold bg-red-500/85 hover:bg-red-500 text-white transition-colors cursor-pointer"
+            onclick={async () => {
+              if (!pendingDeleteCol) return;
+              const cid = pendingDeleteCol.id;
+              pendingDeleteCol = null;
+              uiAudio.playClick();
+              await api.deleteCollection(cid);
+              if (selectedCollectionId === cid) selectedCollectionId = null;
+              await refreshAll();
+            }}
+          >
+            {settings.language === "ru" ? "Удалить" : "Delete"}
+          </button>
+        </div>
+      </div>
+    </div>
   {/if}
 {/if}

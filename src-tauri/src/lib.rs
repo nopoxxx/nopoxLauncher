@@ -94,13 +94,18 @@ pub fn run() {
                         );
                         settings.set_enable_smooth_scrolling(true);
                         // Unlock full native monitor refresh rate (120/144/165/240Hz+)
-                        // instead of WebKitGTK's default 60 FPS cap on rAF & rendering updates.
+                        // and ensure WebKitGTK's native C++ threaded smooth scrolling runs on GPU.
                         unsafe {
                             set_webkit_feature(
                                 &settings,
                                 "PreferPageRenderingUpdatesNear60FPS",
                                 false,
                             );
+                            set_webkit_feature(&settings, "ThreadedScrolling", true);
+                            set_webkit_feature(&settings, "AsyncFrameScrolling", true);
+                            set_webkit_feature(&settings, "AsyncOverflowScrolling", true);
+                            set_webkit_feature(&settings, "ScrollAnimator", true);
+                            set_webkit_feature(&settings, "MomentumScrollingAnimator", true);
                         }
                     }
                 });

@@ -206,13 +206,25 @@
     setDynamicAmbientColor(null);
   });
 
-  // Windowed Row Virtualization for large libraries (70–1000+ games)
+  // Row-quantized Windowed Virtualization for large libraries (70–1000+ games).
+  // Updates Svelte reactivity ONLY when crossing a whole ~300px row boundary (not per scroll pixel!),
+  // keeping WebKitGTK's native 165Hz C++ threaded smooth scroll completely undisturbed.
   let scrollerEl: HTMLDivElement | undefined = $state();
   let gridSectionEl: HTMLElement | undefined = $state();
   let gridWidth = $state(1200);
   let viewportHeight = $state(900);
-  let vScrollTop = $state(0);
-  let vTargetTop = $state(0);
+  let currentTopRow = $state(0);
+
+  const gridMetrics = $derived.by(() => {
+    const gap = 20;
+    const minW = libraryState.cardSize === "S" ? 150 : libraryState.cardSize === "L" ? 220 : 180;
+    const maxW = libraryState.cardSize === "S" ? 165 : libraryState.cardSize === "L" ? 245 : 200;
+    const w = Math.max(320, gridWidth);
+    const cols = Math.max(2, Math.floor((w + gap) / (minW + gap)));
+    const cardW = Math.min(maxW, Math.floor((w - gap * (cols - 1)) / cols));
+    const rowH = Math.round(cardW * 1.5) + gap;
+    return { cols, cardW, rowH, gridStyle: `grid-template-columns: repeat(${cols}, ${cardW}px);` };
+  });
 
   $effect(() => {
     const sc = scrollerEl;
@@ -230,47 +242,25 @@
     if (gs) ro.observe(gs);
 
     const onScroll = () => {
-      vScrollTop = sc.scrollTop;
-      vTargetTop = sc.scrollTop;
-    };
-    const onSmoothTarget = (e: Event) => {
-      const det = (e as CustomEvent<{ currentY: number; targetY: number }>).detail;
-      if (det) {
-        vScrollTop = det.currentY;
-        vTargetTop = det.targetY;
-      }
-    };
-    const onSmoothSettle = (e: Event) => {
-      const det = (e as CustomEvent<{ y: number }>).detail;
-      if (det) {
-        vScrollTop = det.y;
-        vTargetTop = det.y;
+      const offsetTop = gs?.offsetTop ?? 0;
+      const relY = Math.max(0, sc.scrollTop - offsetTop);
+      const nextRow = Math.floor(relY / Math.max(120, gridMetrics.rowH));
+      if (nextRow !== currentTopRow) {
+        currentTopRow = nextRow;
       }
     };
 
     sc.addEventListener("scroll", onScroll, { passive: true });
-    sc.addEventListener("smoothscrolltarget", onSmoothTarget);
-    sc.addEventListener("smoothscrollsettle", onSmoothSettle);
-
     return () => {
       ro.disconnect();
       sc.removeEventListener("scroll", onScroll);
-      sc.removeEventListener("smoothscrolltarget", onSmoothTarget);
-      sc.removeEventListener("smoothscrollsettle", onSmoothSettle);
     };
   });
 
   const virtualGrid = $derived.by(() => {
-    const gap = 20;
-    const minW = libraryState.cardSize === "S" ? 150 : libraryState.cardSize === "L" ? 220 : 180;
-    const maxW = libraryState.cardSize === "S" ? 165 : libraryState.cardSize === "L" ? 245 : 200;
-    const w = Math.max(320, gridWidth);
-    const cols = Math.max(2, Math.floor((w + gap) / (minW + gap)));
-    const cardW = Math.min(maxW, Math.floor((w - gap * (cols - 1)) / cols));
-    const rowH = Math.round(cardW * 1.5) + gap;
-    const gridStyle = `grid-template-columns: repeat(${cols}, ${cardW}px);`;
+    const { cols, rowH, gridStyle } = gridMetrics;
 
-    if (filteredGames.length <= 36) {
+    if (filteredGames.length <= 42) {
       return {
         items: filteredGames,
         baseIdx: 0,
@@ -280,12 +270,10 @@
       };
     }
 
-    const offsetTop = gridSectionEl?.offsetTop ?? 0;
-    const minY = Math.max(0, Math.min(vScrollTop, vTargetTop) - offsetTop);
-    const maxY = Math.max(0, Math.max(vScrollTop, vTargetTop) + viewportHeight - offsetTop);
     const totalRows = Math.ceil(filteredGames.length / cols);
-    const startRow = Math.max(0, Math.floor(minY / rowH) - 3);
-    const endRow = Math.min(totalRows - 1, Math.ceil(maxY / rowH) + 3);
+    const visibleRowCount = Math.max(3, Math.ceil(viewportHeight / rowH));
+    const startRow = Math.max(0, currentTopRow - 3);
+    const endRow = Math.min(totalRows - 1, currentTopRow + visibleRowCount + 3);
 
     const startIdx = startRow * cols;
     const endIdx = Math.min(filteredGames.length, (endRow + 1) * cols);

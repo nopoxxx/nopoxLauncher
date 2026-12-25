@@ -112,15 +112,15 @@ body,
     );
 }
 
-.app-shell > *:not(.ambient-layer) {
+.app-shell > aside,
+.app-shell > main {
   position: relative;
   z-index: 1;
 }
 
 .scroll-gpu {
-  transform: translateZ(0);
-  will-change: scroll-position;
-  contain: layout style paint;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 
 .paint-contain {

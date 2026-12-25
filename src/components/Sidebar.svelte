@@ -29,7 +29,7 @@
     onSelectSection,
     onSelectCollection,
     onCreateCollection,
-    onDeleteCollection,
+    onRequestDeleteCollection,
     onSyncSteam,
   }: {
     activeSection: NavSection;
@@ -43,7 +43,7 @@
     onSelectSection: (s: NavSection) => void;
     onSelectCollection: (id: string | null) => void;
     onCreateCollection: (name: string) => void;
-    onDeleteCollection: (id: string) => void;
+    onRequestDeleteCollection: (col: Collection) => void;
     onSyncSteam: () => void;
   } = $props();
 
@@ -58,7 +58,6 @@
 
   let addingCollection = $state(false);
   let newCollectionName = $state("");
-  let pendingDeleteCol = $state<Collection | null>(null);
 
   function submitCollection() {
     const trimmed = newCollectionName.trim();
@@ -203,7 +202,7 @@
               title={lang === "ru" ? "Удалить коллекцию" : "Delete collection"}
               onclick={() => {
                 uiAudio.playClick();
-                pendingDeleteCol = col;
+                onRequestDeleteCollection(col);
               }}
             >
               <Trash2 class="w-3 h-3" />
@@ -231,48 +230,3 @@
     </button>
   </div>
 </aside>
-
-<!-- Confirm Collection Delete Modal -->
-{#if pendingDeleteCol}
-  <div
-    class="modal-backdrop-enter fixed inset-0 z-[70] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
-    role="dialog"
-    aria-modal="true"
-  >
-    <div class="modal-card-enter glass-panel-strong w-full max-w-sm rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
-      <div class="flex items-center gap-2.5 text-sm font-bold text-red-300">
-        <Trash2 class="w-4 h-4 shrink-0" />
-        <span>{lang === "ru" ? "Удалить коллекцию?" : "Delete collection?"}</span>
-      </div>
-      <p class="text-xs text-[var(--text-secondary)] leading-relaxed">
-        {lang === "ru"
-          ? `Коллекция «${pendingDeleteCol.name}» будет удалена. Сами игры останутся в библиотеке.`
-          : `Collection "${pendingDeleteCol.name}" will be removed. Your games will remain in the library.`}
-      </p>
-      <div class="flex justify-end gap-2.5 pt-2 border-t border-white/10 text-xs">
-        <button
-          type="button"
-          class="glass-pill px-4 py-2 rounded-xl cursor-pointer"
-          onclick={() => {
-            uiAudio.playBack();
-            pendingDeleteCol = null;
-          }}
-        >
-          {t(lang, "cancel")}
-        </button>
-        <button
-          type="button"
-          class="px-4 py-2 rounded-xl font-semibold bg-red-500/85 hover:bg-red-500 text-white transition-colors cursor-pointer"
-          onclick={() => {
-            if (!pendingDeleteCol) return;
-            uiAudio.playClick();
-            onDeleteCollection(pendingDeleteCol.id);
-            pendingDeleteCol = null;
-          }}
-        >
-          {lang === "ru" ? "Удалить" : "Delete"}
-        </button>
-      </div>
-    </div>
-  </div>
-{/if}
