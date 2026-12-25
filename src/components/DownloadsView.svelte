@@ -4,6 +4,7 @@
     Archive,
     ArrowUpDown,
     Download,
+    ExternalLink,
     FileUp,
     FolderOpen,
     FolderTree,
@@ -179,21 +180,81 @@
     }
   }
 
+  function isDirectAria2Uri(uri: string): boolean {
+    const lower = uri.trim().toLowerCase();
+    if (lower.startsWith("magnet:")) return true;
+    const cleanPath = lower.split("?")[0].split("#")[0];
+    const directExts = [
+      ".torrent",
+      ".zip",
+      ".rar",
+      ".7z",
+      ".tar.gz",
+      ".tar.xz",
+      ".tar.zst",
+      ".iso",
+      ".exe",
+      ".msi",
+      ".bin",
+      ".appimage",
+    ];
+    return directExts.some((ext) => cleanPath.endsWith(ext));
+  }
+
+  function uriHostLabel(uri: string): string {
+    try {
+      return new URL(uri).hostname.replace(/^www\./, "");
+    } catch {
+      return "Link";
+    }
+  }
+
+  function getEntryDownloadKind(entry: HydraDownloadEntry): {
+    directUri: string | null;
+    isMagnet: boolean;
+    hosterUris: string[];
+  } {
+    const magnet = entry.uris.find((u) => u.trim().toLowerCase().startsWith("magnet:")) ?? null;
+    if (magnet) {
+      return {
+        directUri: magnet,
+        isMagnet: true,
+        hosterUris: entry.uris.filter((u) => !isDirectAria2Uri(u)),
+      };
+    }
+    const direct = entry.uris.find((u) => isDirectAria2Uri(u)) ?? null;
+    return {
+      directUri: direct,
+      isMagnet: false,
+      hosterUris: entry.uris.filter((u) => !isDirectAria2Uri(u)),
+    };
+  }
+
   async function startCatalogEntry(entry: HydraDownloadEntry, selectFilesFirst = false) {
-    const uri = entry.uris[0];
-    if (!uri) {
-      onNotify(
-        lang === "ru" ? "У этой записи нет ссылки для скачивания" : "No download URI available"
-      );
+    const { directUri, isMagnet, hosterUris } = getEntryDownloadKind(entry);
+    if (!directUri) {
+      if (hosterUris.length > 0) {
+        uiAudio.playClick();
+        await api.openExternalUrl(hosterUris[0]);
+        onNotify(
+          lang === "ru"
+            ? `Открыта страница файлообменника (${uriHostLabel(hosterUris[0])}) в браузере`
+            : `Opened file hoster (${uriHostLabel(hosterUris[0])}) in browser`
+        );
+      } else {
+        onNotify(
+          lang === "ru" ? "У этой записи нет ссылки для скачивания" : "No download URI available"
+        );
+      }
       return;
     }
-    if (selectFilesFirst && uri.toLowerCase().startsWith("magnet:")) {
+    if (selectFilesFirst && isMagnet) {
       uiAudio.playClick();
-      filePickerModal = { mode: "magnet", magnetUri: uri };
+      filePickerModal = { mode: "magnet", magnetUri: directUri };
       return;
     }
     try {
-      await api.addDownloadUri(uri, selectedDestDir || settings.defaultDownloadDir);
+      await api.addDownloadUri(directUri, selectedDestDir || settings.defaultDownloadDir);
       uiAudio.playSuccess();
       onNotify(`${lang === "ru" ? "Скачивание начато:" : "Started:"} ${entry.title}`);
       await pollStatus();
@@ -667,10 +728,10 @@
           {#if sourceResults.length > 0}
             <div class="flex flex-col gap-2 max-h-96 overflow-y-auto pr-1">
               {#each sourceResults as entry, idx (`${entry.sourceId}-${idx}-${entry.title}`)}
-                <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex items-center justify-between gap-3">
-                  <div class="min-w-0">
+                <div class="p-3 rounded-xl bg-black/25 border border-white/10 flex flex-wrap items-center justify-between gap-3">
+                  <div class="min-w-0 flex-1">
                     <div class="text-xs font-bold truncate">{entry.title}</div>
-                    <div class="text-[10px] text-[var(--text-secondary)] flex flex-wrap gap-2.5 mt-0.5">
+                    <div class="text-[10px] text-[var(--text-secondary)] flex flex-wrap items-center gap-2 mt-0.5">
                       <span>{entry.sourceName}</span>
                       {#if entry.fileSize}
                         <span>• {entry.fileSize}</span>
@@ -678,30 +739,56 @@
                       {#if entry.uploadDate}
                         <span>• {entry.uploadDate.slice(0, 10)}</span>
                       {/if}
+                      {#if getEntryDownloadKind(entry).directUri}
+                        <span class="px-1.5 py-0.5 rounded bg-emerald-400/15 text-emerald-300 font-semibold">
+                          {getEntryDownloadKind(entry).isMagnet ? "Magnet / Torrent" : "Direct"}
+                        </span>
+                      {:else if getEntryDownloadKind(entry).hosterUris.length > 0}
+                        <span class="px-1.5 py-0.5 rounded bg-amber-400/15 text-amber-200 font-semibold">
+                          {lang === "ru" ? "Файлообменник" : "Web Hoster"}
+                        </span>
+                      {/if}
                     </div>
                   </div>
-                  <div class="flex items-center gap-1.5 shrink-0">
-                    {#if entry.uris[0]?.toLowerCase().startsWith("magnet:")}
+                  <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {#if getEntryDownloadKind(entry).directUri}
+                      {#if getEntryDownloadKind(entry).isMagnet}
+                        <button
+                          type="button"
+                          disabled={!status.installed}
+                          class="glass-pill px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                          title={lang === "ru" ? "Выбрать файлы перед скачиванием" : "Select files before downloading"}
+                          onclick={() => startCatalogEntry(entry, true)}
+                        >
+                          <FolderTree class="w-3.5 h-3.5 text-[var(--accent)]" />
+                          <span>{lang === "ru" ? "Файлы" : "Files"}</span>
+                        </button>
+                      {/if}
                       <button
                         type="button"
                         disabled={!status.installed}
-                        class="glass-pill px-2.5 py-1.5 rounded-xl text-xs flex items-center gap-1 cursor-pointer disabled:opacity-45"
-                        title={lang === "ru" ? "Выбрать файлы перед скачиванием" : "Select files before downloading"}
-                        onclick={() => startCatalogEntry(entry, true)}
+                        class="btn-primary px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+                        onclick={() => startCatalogEntry(entry, false)}
                       >
-                        <FolderTree class="w-3.5 h-3.5 text-[var(--accent)]" />
-                        <span>{lang === "ru" ? "Файлы" : "Files"}</span>
+                        <Download class="w-3.5 h-3.5" />
+                        <span>{lang === "ru" ? "Скачать" : "Get"}</span>
                       </button>
+                    {:else}
+                      {#each getEntryDownloadKind(entry).hosterUris.slice(0, 3) as hUri (hUri)}
+                        <button
+                          type="button"
+                          class="glass-pill px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer"
+                          title={hUri}
+                          onclick={() => {
+                            uiAudio.playClick();
+                            api.openExternalUrl(hUri);
+                          }}
+                        >
+                          <ExternalLink class="w-3 h-3 text-[var(--accent)]" />
+                          <span>{uriHostLabel(hUri)}</span>
+                        </button>
+                      {/each}
                     {/if}
-                    <button
-                      type="button"
-                      disabled={!status.installed}
-                      class="btn-primary px-3.5 py-1.5 rounded-xl text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
-                      onclick={() => startCatalogEntry(entry, false)}
-                    >
-                      <Download class="w-3.5 h-3.5" />
-                      <span>{lang === "ru" ? "Скачать" : "Get"}</span>
-                    </button>
                   </div>
                 </div>
               {/each}
