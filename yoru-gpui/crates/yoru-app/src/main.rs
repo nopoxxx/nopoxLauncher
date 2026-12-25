@@ -19,11 +19,12 @@ use yoru_core::audio_viz::AudioVizManager;
 use yoru_core::db::Database;
 use yoru_core::discord_rpc::DiscordRpc;
 use yoru_core::disks;
+use yoru_core::downloads::DownloadManager;
 use yoru_core::events::{EventBus, YoruEvent};
 use yoru_core::importers::{external, prism, steam};
 use yoru_core::models::{
-    AppSettings, Collection, DiskLibraryInfo, ExternalLauncherGame, Game, InirPalette,
-    PrismInstance, ShaderCacheEntry,
+    AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource, ExternalLauncherGame,
+    Game, HydraDownloadEntry, InirPalette, PrismInstance, ShaderCacheEntry,
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{launch_game_target, panic_kill_game, RunningTracker};
@@ -67,6 +68,7 @@ struct YoruApp {
     db: Arc<Database>,
     tracker: Arc<RunningTracker>,
     discord: Arc<DiscordRpc>,
+    downloads: Arc<DownloadManager>,
     audio_viz: Arc<AudioVizManager>,
     events: EventBus,
     sprites: EmbeddedSprites,
@@ -103,13 +105,21 @@ struct YoruApp {
     hovered_card_key: Option<String>,
     card_hover_t: HashMap<String, f32>,
 
-    // 240Hz Dynamic Ambient Background
+    // 240Hz Dynamic Ambient Background (full-window, slow & debounced!)
     ambient_cache: HashMap<String, (f32, f32, f32)>,
-    ambient_target: (f32, f32, f32, f32),  // r, g, b (0..1), alpha
-    ambient_current: (f32, f32, f32, f32), // smoothly lerped at 240Hz
+    ambient_target: (f32, f32, f32, f32),
+    ambient_current: (f32, f32, f32, f32),
+    ambient_pending: Option<(Option<Game>, Instant)>,
 
     // Card Right-Click Context Menu
     ctx_menu: Option<(String, f32, f32)>, // (game_id, x, y)
+
+    // Downloads Screen Data (aria2c + SQLite FTS5)
+    aria2_status: Option<Aria2Status>,
+    dl_sources: Vec<DownloadSource>,
+    dl_query: String,
+    dl_search_focused: bool,
+    dl_results: Vec<HydraDownloadEntry>,
 
     // Tools Screen Data
     disks_info: Vec<DiskLibraryInfo>,
@@ -160,6 +170,8 @@ impl YoruApp {
         );
         let disks_info = disks::list_library_disks(&settings.library_disks);
         let shader_caches = prefix_tools::list_shader_caches(&db, &settings).unwrap_or_default();
+        let dl_sources = db.list_download_sources().unwrap_or_default();
+        let downloads = Arc::new(DownloadManager::default());
 
         if settings.audio_wave_enabled {
             audio_viz.set_enabled(events.clone(), true);
@@ -215,6 +227,7 @@ impl YoruApp {
             db,
             tracker,
             discord,
+            downloads,
             audio_viz,
             events,
             sprites: EmbeddedSprites::load(),
@@ -246,7 +259,13 @@ impl YoruApp {
             ambient_cache: HashMap::new(),
             ambient_target: (0.7, 0.59, 1.0, 0.0),
             ambient_current: (0.7, 0.59, 1.0, 0.0),
+            ambient_pending: None,
             ctx_menu: None,
+            aria2_status: None,
+            dl_sources,
+            dl_query: String::new(),
+            dl_search_focused: false,
+            dl_results: Vec::new(),
             disks_info,
             shader_caches,
             external_games: Vec::new(),
@@ -316,8 +335,14 @@ impl YoruApp {
             target > 0.5 || *v > 0.01
         });
 
-        // 4. 240Hz Dynamic Ambient RGB+Alpha smooth crossfade
-        let amb_alpha = 1.0 - (-dt * 4.2).exp();
+        // 4. 240Hz Dynamic Ambient RGB+Alpha slow silky crossfade (with 260ms hover debounce)
+        if let Some((pending_game, due)) = self.ambient_pending.clone() {
+            if now >= due {
+                self.ambient_pending = None;
+                self.apply_ambient_for_game(pending_game.as_ref());
+            }
+        }
+        let amb_alpha = 1.0 - (-dt * 1.75).exp();
         self.ambient_current.0 += (self.ambient_target.0 - self.ambient_current.0) * amb_alpha;
         self.ambient_current.1 += (self.ambient_target.1 - self.ambient_current.1) * amb_alpha;
         self.ambient_current.2 += (self.ambient_target.2 - self.ambient_current.2) * amb_alpha;
@@ -360,6 +385,11 @@ impl YoruApp {
     }
 
     fn update_ambient_for_game(&mut self, game: Option<&Game>) {
+        // 260ms debounce so fast cursor sweeps across cards never flash the background
+        self.ambient_pending = Some((game.cloned(), Instant::now() + Duration::from_millis(260)));
+    }
+
+    fn apply_ambient_for_game(&mut self, game: Option<&Game>) {
         if !self.settings.dynamic_ambient_enabled {
             self.ambient_target.3 = 0.0;
             return;
@@ -369,7 +399,7 @@ impl YoruApp {
             return;
         };
         if let Some(&(r, gr, b)) = self.ambient_cache.get(&g.id) {
-            self.ambient_target = (r, gr, b, 0.24);
+            self.ambient_target = (r, gr, b, 0.17);
             return;
         }
         let rgb_opt = art_cache::resolve_local_cover(g)
@@ -377,13 +407,12 @@ impl YoruApp {
         let (r, gr, b) = if let Some((r8, g8, b8)) = rgb_opt {
             (r8 as f32 / 255.0, g8 as f32 / 255.0, b8 as f32 / 255.0)
         } else {
-            // Deterministic tasteful hue fallback from title
             let h: u32 = g.title.bytes().fold(0u32, |acc, x| acc.wrapping_mul(31).wrapping_add(x as u32));
-            let c: gpui::Rgba = gpui::hsla(((h % 360) as f32) / 360.0, 0.65, 0.55, 1.0).into();
+            let c: gpui::Rgba = gpui::hsla(((h % 360) as f32) / 360.0, 0.6, 0.52, 1.0).into();
             (c.r, c.g, c.b)
         };
         self.ambient_cache.insert(g.id.clone(), (r, gr, b));
-        self.ambient_target = (r, gr, b, 0.24);
+        self.ambient_target = (r, gr, b, 0.17);
     }
 
     fn refresh_data(&mut self) {
@@ -400,6 +429,11 @@ impl YoruApp {
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
+            if self.dl_search_focused {
+                self.dl_search_focused = false;
+                cx.notify();
+                return;
+            }
             if self.search_focused || !self.search_query.is_empty() {
                 self.search_query.clear();
                 self.search_focused = false;
@@ -408,6 +442,20 @@ impl YoruApp {
                 self.selected_game_id = None;
                 self.trigger_page_transition();
                 cx.notify();
+            }
+            return;
+        }
+        if self.section == NavSection::Downloads && self.dl_search_focused {
+            if key == "backspace" {
+                self.dl_query.pop();
+                self.run_fts5_search();
+                cx.notify();
+            } else if let Some(ref ch) = event.keystroke.key_char {
+                if !event.keystroke.modifiers.control && !event.keystroke.modifiers.alt {
+                    self.dl_query.push_str(ch);
+                    self.run_fts5_search();
+                    cx.notify();
+                }
             }
             return;
         }
@@ -425,14 +473,47 @@ impl YoruApp {
         }
     }
 
+    fn run_fts5_search(&mut self) {
+        let q = self.dl_query.trim();
+        if q.len() < 2 {
+            self.dl_results.clear();
+            return;
+        }
+        self.dl_results = self
+            .db
+            .search_download_source_items(q, "relevance", None, 30)
+            .map(|r| r.items)
+            .unwrap_or_default();
+    }
+
+    fn refresh_aria2(&mut self, cx: &mut Context<Self>) {
+        let dl = self.downloads.clone();
+        let down = self.settings.download_max_down_kbps;
+        let up = self.settings.download_max_up_kbps;
+        cx.spawn(async move |view, cx| {
+            let status = tokio::task::spawn_blocking(move || {
+                let rt = tokio::runtime::Runtime::new().ok()?;
+                Some(rt.block_on(dl.get_status(down, up)))
+            })
+            .await
+            .ok()
+            .flatten();
+            let _ = view.update(cx, |app, cx| {
+                if let Some(st) = status {
+                    app.aria2_status = Some(st);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn open_game(&mut self, game: &Game, cx: &mut Context<Self>) {
         self.selected_game_id = Some(game.id.clone());
         self.section = NavSection::Library;
         self.search_focused = false;
         self.trigger_page_transition();
-        if let Some(ref aid) = game.steam_app_id {
-            art_cache::prefetch_steam_detail_art(aid.clone(), self.events.clone());
-        }
+        art_cache::prefetch_detail_art(game.clone(), self.events.clone());
         cx.notify();
     }
 
@@ -894,6 +975,9 @@ impl YoruApp {
                     this.selected_collection_id = None;
                     this.selected_game_id = None;
                     this.trigger_page_transition();
+                    if sec == NavSection::Downloads {
+                        this.refresh_aria2(cx);
+                    }
                     cx.notify();
                 }))
                 .child(
@@ -2288,35 +2372,337 @@ impl YoruApp {
         page
     }
 
-    fn render_downloads(&self) -> impl IntoElement {
+    fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        div()
+        let total_indexed: usize = self.dl_sources.iter().map(|s| s.item_count).sum();
+        let mut page = div()
             .id("downloads-scroll")
             .flex_1()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
             .p_8()
             .flex()
             .flex_col()
-            .gap_4()
+            .gap_5()
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.text_primary)
-                    .child("Загрузки (aria2c + FTS5)"),
-            )
-            .child(
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .text_color(t.text_primary)
+                            .child("Загрузки (aria2c + SQLite FTS5)"),
+                    )
+                    .child(
+                        div()
+                            .id("dl-refresh")
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .text_color(t.text_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.refresh_aria2(cx);
+                                this.toast("Очередь aria2c обновлена");
+                                cx.notify();
+                            }))
+                            .child("Обновить очередь"),
+                    ),
+            );
+
+        // Active / Completed aria2c Queue
+        let mut q_box = div()
+            .p_5()
+            .rounded_2xl()
+            .bg(t.surface_container)
+            .border_1()
+            .border_color(t.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_3();
+
+        if let Some(ref st) = self.aria2_status {
+            let down_spd: u64 = st.downloads.iter().map(|d| d.download_speed).sum();
+            let up_spd: u64 = st.downloads.iter().map(|d| d.upload_speed).sum();
+            q_box = q_box.child(
                 div()
-                    .p_5()
-                    .rounded_2xl()
-                    .bg(t.surface_container)
-                    .border_1()
-                    .border_color(t.border_subtle)
-                    .text_sm()
+                    .flex()
+                    .justify_between()
+                    .text_xs()
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child(format!("Очередь aria2c ({})", st.downloads.len())),
+                    )
+                    .child(
+                        div()
+                            .text_color(t.text_secondary)
+                            .child(format!(
+                                "↓ {}/s • ↑ {}/s",
+                                format_bytes(down_spd as i64),
+                                format_bytes(up_spd as i64)
+                            )),
+                    ),
+            );
+            if st.downloads.is_empty() {
+                q_box = q_box.child(
+                    div()
+                        .text_xs()
+                        .text_color(t.text_secondary)
+                        .child("Активных загрузок нет — воспользуйся поиском ниже"),
+                );
+            } else {
+                for task in &st.downloads {
+                    let pct = if task.total_length > 0 {
+                        (task.completed_length as f32 / task.total_length as f32).clamp(0.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                    let gid_rm = task.gid.clone();
+                    q_box = q_box.child(
+                        div()
+                            .p_3()
+                            .rounded_xl()
+                            .bg(t.surface_high)
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_primary)
+                                            .child(format!(
+                                                "{} ({})",
+                                                task.name,
+                                                task.status.to_uppercase()
+                                            )),
+                                    )
+                                    .child(
+                                        div()
+                                            .id(SharedString::from(format!("rm-dl-{}", task.gid)))
+                                            .px_2()
+                                            .py(px(2.0))
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .text_xs()
+                                            .bg(t.error_alpha(0.2))
+                                            .text_color(t.error)
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                let dl = this.downloads.clone();
+                                                let g = gid_rm.clone();
+                                                cx.spawn(async move |view, cx| {
+                                                    let _ = tokio::task::spawn_blocking(move || {
+                                                        if let Ok(rt) = tokio::runtime::Runtime::new() {
+                                                            let _ = rt.block_on(dl.remove(&g));
+                                                        }
+                                                    })
+                                                    .await;
+                                                    let _ = view.update(cx, |app, cx| {
+                                                        app.refresh_aria2(cx);
+                                                    });
+                                                })
+                                                .detach();
+                                            }))
+                                            .child("Удалить"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(5.0))
+                                    .rounded_full()
+                                    .bg(t.surface_dim)
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(pct))
+                                            .rounded_full()
+                                            .bg(if task.status == "complete" {
+                                                t.emerald
+                                            } else {
+                                                t.primary
+                                            }),
+                                    ),
+                            ),
+                    );
+                }
+            }
+        } else {
+            q_box = q_box.child(
+                div()
+                    .text_xs()
                     .text_color(t.text_secondary)
-                    .child("Движок aria2c + SQLite FTS5 переносится следующим шагом."),
+                    .child("Подключение к aria2c..."),
+            );
+        }
+        page = page.child(q_box);
+
+        // SQLite FTS5 Instant Search Box
+        let mut fts_box = div()
+            .p_5()
+            .rounded_2xl()
+            .bg(t.surface_container)
+            .border_1()
+            .border_color(t.border_subtle)
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(t.text_primary)
+                    .child(format!(
+                        "Поиск по подключённым каталогам ({} источников • {} записей FTS5)",
+                        self.dl_sources.len(),
+                        total_indexed
+                    )),
             )
+            .child(
+                div()
+                    .id("dl-fts-input")
+                    .px_3()
+                    .py_2()
+                    .rounded_xl()
+                    .cursor_text()
+                    .bg(rgba(0x00000045))
+                    .border_1()
+                    .border_color(if self.dl_search_focused {
+                        t.primary
+                    } else {
+                        t.border_subtle
+                    })
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.dl_search_focused = true;
+                        window.focus(&this.focus_handle, cx);
+                        cx.notify();
+                    }))
+                    .child(
+                        svg()
+                            .path("icons/search.svg")
+                            .size(px(14.0))
+                            .text_color(t.text_secondary),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(if self.dl_query.is_empty() {
+                                t.text_secondary
+                            } else {
+                                t.text_primary
+                            })
+                            .child(if self.dl_query.is_empty() {
+                                if self.dl_search_focused {
+                                    "Введи название игры (мгновенный FTS5 поиск)...|".to_string()
+                                } else {
+                                    "Введи название игры (мгновенный FTS5 поиск)...".to_string()
+                                }
+                            } else if self.dl_search_focused {
+                                format!("{}|", self.dl_query)
+                            } else {
+                                self.dl_query.clone()
+                            }),
+                    ),
+            );
+
+        for (idx, item) in self.dl_results.iter().enumerate() {
+            let first_uri = item.uris.first().cloned().unwrap_or_default();
+            let title_dl = item.title.clone();
+            let is_direct = first_uri.starts_with("magnet:") || first_uri.ends_with(".torrent");
+            fts_box = fts_box.child(
+                div()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(t.surface_high)
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .flex_1()
+                            .overflow_hidden()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .truncate()
+                                    .child(item.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(format!(
+                                        "{} • {}",
+                                        item.source_name,
+                                        item.file_size.as_deref().unwrap_or("—")
+                                    )),
+                            ),
+                    )
+                    .when(is_direct, |el| {
+                        el.child(
+                            div()
+                                .id(SharedString::from(format!("fts-dl-{idx}")))
+                                .px_3()
+                                .py_1()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .bg(t.primary)
+                                .text_color(t.on_primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    let dl = this.downloads.clone();
+                                    let dest = this.settings.default_download_dir.clone();
+                                    let down = this.settings.download_max_down_kbps;
+                                    let up = this.settings.download_max_up_kbps;
+                                    let u = first_uri.clone();
+                                    let tt = title_dl.clone();
+                                    this.toast(format!("Добавлено в aria2c: {tt}"));
+                                    cx.notify();
+                                    cx.spawn(async move |view, cx| {
+                                        let _ = tokio::task::spawn_blocking(move || {
+                                            if let Ok(rt) = tokio::runtime::Runtime::new() {
+                                                let _ = rt.block_on(dl.add_uri(&u, &dest, down, up));
+                                            }
+                                        })
+                                        .await;
+                                        let _ = view.update(cx, |app, cx| {
+                                            app.refresh_aria2(cx);
+                                        });
+                                    })
+                                    .detach();
+                                }))
+                                .child("Скачать"),
+                        )
+                    }),
+            );
+        }
+
+        page.child(fts_box)
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2476,7 +2862,7 @@ impl Render for YoruApp {
                 }
             }
             NavSection::Stats => self.render_stats(cx).into_any_element(),
-            NavSection::Downloads => self.render_downloads().into_any_element(),
+            NavSection::Downloads => self.render_downloads(cx).into_any_element(),
             NavSection::Tools => self.render_tools(cx).into_any_element(),
             NavSection::Settings => self.render_settings(cx).into_any_element(),
         };
@@ -2512,6 +2898,16 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
+            // Full-window smooth slow Dynamic Ambient layer (covers entire app evenly, not just side!)
+            .when(aa > 0.004, |el| {
+                el.child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        160.0,
+                        linear_color_stop(ambient_hsla, 0.0),
+                        linear_color_stop(rgba(0x00000000), 0.95),
+                    )),
+                )
+            })
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -2521,15 +2917,6 @@ impl Render for YoruApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
-                    .when(aa > 0.005, |el| {
-                        el.child(
-                            div().absolute().inset_0().bg(linear_gradient(
-                                135.0,
-                                linear_color_stop(ambient_hsla, 0.0),
-                                linear_color_stop(rgba(0x00000000), 0.72),
-                            )),
-                        )
-                    })
                     .child(
                         div()
                             .flex_1()

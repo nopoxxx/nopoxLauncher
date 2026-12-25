@@ -4,6 +4,7 @@ pub mod backups;
 pub mod db;
 pub mod discord_rpc;
 pub mod disks;
+pub mod downloads;
 pub mod events;
 pub mod git_sync;
 pub mod importers;
