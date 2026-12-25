@@ -114,10 +114,50 @@ fn build_tray_menu(app: &AppHandle, db: &Database) -> Result<Menu<tauri::Wry>, S
     Ok(menu)
 }
 
-fn show_main_window(app: &AppHandle) {
+pub fn show_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.show();
         let _ = win.unminimize();
         let _ = win.set_focus();
     }
+
+    // On Wayland / niri, explicitly ask niri to focus our window (even if it lives on another workspace)
+    std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        let Ok(out) = std::process::Command::new("niri")
+            .args(["msg", "-j", "windows"])
+            .output()
+        else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout) else {
+            return;
+        };
+        let Some(arr) = val.as_array() else {
+            return;
+        };
+        for w in arr {
+            let app_id = w
+                .get("app_id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let title = w
+                .get("title")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if app_id.contains("nopox") || title == "nopoxlauncher" {
+                if let Some(id) = w.get("id").and_then(|v| v.as_u64()) {
+                    let _ = std::process::Command::new("niri")
+                        .args(["msg", "action", "focus-window", "--id", &id.to_string()])
+                        .status();
+                    break;
+                }
+            }
+        }
+    });
 }

@@ -59,8 +59,40 @@ unsafe fn set_webkit_feature(settings: &webkit2gtk::Settings, identifier: &str, 
     webkit_feature_list_unref(list);
 }
 
+#[cfg(target_os = "linux")]
+fn single_instance_socket_path() -> std::path::PathBuf {
+    let base = std::env::var("XDG_RUNTIME_DIR")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|_| std::env::temp_dir());
+    base.join("nopox-launcher.sock")
+}
+
+#[cfg(target_os = "linux")]
+fn acquire_single_instance() -> Option<std::os::unix::net::UnixListener> {
+    use std::io::Write;
+    use std::os::unix::net::{UnixListener, UnixStream};
+
+    let sock_path = single_instance_socket_path();
+    if let Ok(mut stream) = UnixStream::connect(&sock_path) {
+        let _ = stream.write_all(b"SHOW\n");
+        let _ = stream.flush();
+        return None;
+    }
+
+    let _ = std::fs::remove_file(&sock_path);
+    UnixListener::bind(&sock_path).ok()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    let instance_listener = {
+        let Some(listener) = acquire_single_instance() else {
+            return;
+        };
+        Some(listener)
+    };
+
     let db = Arc::new(Database::open().expect("Failed to initialize SQLite database"));
     let tracker = Arc::new(RunningTracker::default());
     let discord = Arc::new(DiscordRpc::default());
@@ -119,6 +151,16 @@ pub fn run() {
                 });
             }
             theme_sync::spawn_inir_watcher(handle.clone(), Some(inir_path));
+            #[cfg(target_os = "linux")]
+            if let Some(listener) = instance_listener {
+                let focus_handle = handle.clone();
+                std::thread::spawn(move || {
+                    for conn in listener.incoming().flatten() {
+                        drop(conn);
+                        tray::show_main_window(&focus_handle);
+                    }
+                });
+            }
             runners::spawn_external_game_watcher(
                 handle.clone(),
                 db_setup.clone(),
