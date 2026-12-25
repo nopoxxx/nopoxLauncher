@@ -93,7 +93,7 @@
       {#each navItems as item (item.id)}
         <button
           type="button"
-          class="group flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all cursor-pointer"
+          class="group flex items-center justify-between px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-300 ease-out hover:translate-x-1 cursor-pointer"
           style={activeSection === item.id && (item.id !== "library" || !selectedCollectionId)
             ? "background: rgba(var(--rgb-primary), 0.18); color: var(--text-primary); border: 1px solid rgba(var(--rgb-primary), 0.35);"
             : "border: 1px solid transparent; color: var(--text-secondary);"}
@@ -105,7 +105,7 @@
           }}
         >
           <span class="flex items-center gap-3">
-            <item.icon class="w-4 h-4 transition-transform group-hover:scale-110" />
+            <item.icon class="w-4 h-4 transition-transform duration-300 ease-out group-hover:scale-110" />
             <span>{item.label}</span>
           </span>
           {#if item.count !== null}
@@ -160,7 +160,7 @@
       <div class="flex flex-col gap-1">
         {#each collections as col (col.id)}
           <div
-            class="group flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all"
+            class="group flex items-center justify-between px-3 py-2 rounded-xl text-xs font-medium transition-all duration-300 ease-out hover:translate-x-1"
             style={activeSection === "library" && selectedCollectionId === col.id
               ? "background: rgba(var(--rgb-primary), 0.16); color: var(--text-primary);"
               : "color: var(--text-secondary);"}

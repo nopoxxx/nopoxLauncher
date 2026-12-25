@@ -424,11 +424,12 @@
             {t(lang, "pinnedAndRecent")}
           </h2>
           <div class="flex gap-5 overflow-x-auto pb-2 {gravityActive ? 'opacity-0 pointer-events-none' : ''}">
-            {#each pinnedAndRecent as game (game.id)}
+            {#each pinnedAndRecent as game, idx (game.id)}
               <PosterCard
                 {game}
                 {lang}
                 compact
+                staggerIndex={idx}
                 isRunning={runningGameIds.has(game.id)}
                 onOpen={onOpenGame}
                 onQuickPlay={onQuickPlay}
@@ -451,10 +452,11 @@
           class="grid gap-5 {gravityActive ? 'opacity-0 pointer-events-none' : ''}"
           style={cardWidthStyle}
         >
-          {#each filteredGames as game (game.id)}
+          {#each filteredGames as game, idx (game.id)}
             <PosterCard
               {game}
               {lang}
+              staggerIndex={idx}
               isRunning={runningGameIds.has(game.id)}
               onOpen={onOpenGame}
               onQuickPlay={onQuickPlay}

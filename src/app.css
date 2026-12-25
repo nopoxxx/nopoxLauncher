@@ -83,11 +83,16 @@ body,
   contain: content;
 }
 
-/* Pure-GPU Page, Game Detail & Modal Transitions */
+/* Pure-GPU PS4-Inspired Silky Transitions (fast start, long velvet glide) */
+:root {
+  --ease-ps4: cubic-bezier(0.14, 0.88, 0.22, 1);
+  --ease-ps4-soft: cubic-bezier(0.2, 0.85, 0.25, 1);
+}
+
 @keyframes pageEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.992);
+    transform: translate3d(0, 22px, 0) scale(0.986);
   }
   to {
     opacity: 1;
@@ -98,7 +103,7 @@ body,
 @keyframes gameOpenEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 10px, 0) scale(0.965);
+    transform: translate3d(0, 20px, 0) scale(0.942);
   }
   to {
     opacity: 1;
@@ -109,7 +114,7 @@ body,
 @keyframes detailHeroEnter {
   from {
     opacity: 0;
-    transform: scale(1.06) translateZ(0);
+    transform: scale(1.085) translateZ(0);
   }
   to {
     opacity: 1;
@@ -120,11 +125,22 @@ body,
 @keyframes detailBodyEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 24px, 0);
+    transform: translate3d(0, 30px, 0);
   }
   to {
     opacity: 1;
     transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes cardStaggerEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 18px, 0) scale(0.965);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
   }
 }
 
@@ -140,7 +156,18 @@ body,
 @keyframes modalCardEnter {
   from {
     opacity: 0;
-    transform: translate3d(0, 14px, 0) scale(0.955);
+    transform: translate3d(0, 22px, 0) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes dropdownEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, -10px, 0) scale(0.965);
   }
   to {
     opacity: 1;
@@ -149,27 +176,36 @@ body,
 }
 
 .page-enter {
-  animation: pageEnter 250ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+  animation: pageEnter 520ms var(--ease-ps4) backwards;
 }
 
 .game-open-enter {
-  animation: gameOpenEnter 280ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: gameOpenEnter 620ms var(--ease-ps4) backwards;
 }
 
 .detail-hero-enter {
-  animation: detailHeroEnter 420ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: detailHeroEnter 820ms var(--ease-ps4) backwards;
 }
 
 .detail-body-enter {
-  animation: detailBodyEnter 340ms cubic-bezier(0.16, 1, 0.3, 1) 60ms backwards;
+  animation: detailBodyEnter 660ms var(--ease-ps4) 110ms backwards;
+}
+
+.card-stagger {
+  animation: cardStaggerEnter 520ms var(--ease-ps4) calc(var(--card-idx, 0) * 35ms) backwards;
 }
 
 .modal-backdrop-enter {
-  animation: modalBackdropEnter 180ms ease-out backwards;
+  animation: modalBackdropEnter 340ms ease-out backwards;
 }
 
 .modal-card-enter {
-  animation: modalCardEnter 240ms cubic-bezier(0.16, 1, 0.3, 1) backwards;
+  animation: modalCardEnter 480ms var(--ease-ps4) backwards;
+}
+
+.dropdown-enter {
+  animation: dropdownEnter 320ms var(--ease-ps4) backwards;
+  transform-origin: top right;
 }
 
 .glass-sidebar {
@@ -180,7 +216,7 @@ body,
 .glass-panel {
   background: rgba(var(--rgb-surface-container), 0.72);
   border: 1px solid var(--border-subtle);
-  transition: border-color 180ms ease, background 180ms ease;
+  transition: border-color 360ms var(--ease-ps4-soft), background 360ms var(--ease-ps4-soft);
 }
 
 .glass-panel-strong {
@@ -192,12 +228,20 @@ body,
 .glass-pill {
   background: rgba(var(--rgb-surface-highest), 0.62);
   border: 1px solid var(--border-subtle);
-  transition: background 150ms ease, border-color 150ms ease;
+  transition: background 320ms var(--ease-ps4),
+    border-color 320ms var(--ease-ps4),
+    transform 320ms var(--ease-ps4),
+    color 280ms ease;
 }
 
 .glass-pill:hover {
   background: rgba(var(--rgb-primary), 0.18);
   border-color: rgba(var(--rgb-primary), 0.45);
+}
+
+.glass-pill:active {
+  transform: scale(0.975);
+  transition-duration: 140ms;
 }
 
 .btn-primary {
@@ -209,34 +253,37 @@ body,
   color: var(--accent-fg);
   font-weight: 600;
   box-shadow: 0 8px 24px -6px rgba(var(--rgb-primary), 0.45);
-  transition: transform 160ms ease, box-shadow 160ms ease, filter 160ms ease;
+  transition: transform 360ms var(--ease-ps4),
+    box-shadow 380ms var(--ease-ps4),
+    filter 320ms ease;
 }
 
 .btn-primary:hover {
   filter: brightness(1.07);
-  transform: translateY(-1px);
-  box-shadow: 0 12px 28px -6px rgba(var(--rgb-primary), 0.6);
+  transform: translateY(-2px) scale(1.015);
+  box-shadow: 0 14px 32px -6px rgba(var(--rgb-primary), 0.62);
 }
 
 .btn-primary:active {
-  transform: translateY(0px) scale(0.985);
+  transform: translateY(0px) scale(0.975);
+  transition-duration: 140ms;
 }
 
 .poster-card {
-  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color 220ms ease;
+  transition: transform 460ms var(--ease-ps4),
+    box-shadow 460ms var(--ease-ps4),
+    border-color 380ms ease;
 }
 
 .poster-card:hover {
-  transform: translateY(-6px) scale(1.018);
-  box-shadow: 0 22px 42px -14px rgba(0, 0, 0, 0.72),
-    0 0 0 1px rgba(var(--rgb-primary), 0.55);
+  transform: translateY(-7px) scale(1.022);
+  box-shadow: 0 24px 46px -14px rgba(0, 0, 0, 0.74),
+    0 0 0 1.5px rgba(var(--rgb-primary), 0.58);
 }
 
 .poster-card:active {
-  transform: translateY(-2px) scale(0.975);
-  transition-duration: 90ms;
+  transform: translateY(-2px) scale(0.97);
+  transition-duration: 180ms;
 }
 
 /* 3D Holographic Foil Card for 100% Platinum Games */

@@ -28,10 +28,11 @@ export function smoothScroll(node: HTMLElement): () => void {
     const dt = lastTime ? Math.min(0.05, (now - lastTime) / 1000) : 0.016;
     lastTime = now;
 
-    const factor = 1 - Math.exp(-15 * dt);
+    // Silky PS4-style weighted deceleration glide (60–240Hz invariant)
+    const factor = 1 - Math.exp(-7.5 * dt);
     const diff = targetY - currentY;
 
-    if (Math.abs(diff) < 0.45) {
+    if (Math.abs(diff) < 0.25) {
       currentY = targetY;
       node.scrollTop = targetY;
       rafId = null;
@@ -63,7 +64,7 @@ export function smoothScroll(node: HTMLElement): () => void {
     }
 
     const maxScroll = Math.max(0, node.scrollHeight - node.clientHeight);
-    targetY = Math.max(0, Math.min(maxScroll, targetY + dy * 1.12));
+    targetY = Math.max(0, Math.min(maxScroll, targetY + dy * 1.22));
 
     if (rafId === null) {
       lastTime = 0;

@@ -67,7 +67,7 @@
   >
     <span class="truncate">{selectedLabel}</span>
     <ChevronDown
-      class="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] transition-transform duration-200 {open
+      class="w-3.5 h-3.5 shrink-0 text-[var(--text-secondary)] transition-transform duration-300 ease-out {open
         ? 'rotate-180'
         : ''}"
     />
@@ -75,13 +75,13 @@
 
   {#if open}
     <div
-      class="absolute right-0 mt-1.5 min-w-full w-max max-w-[260px] z-50 rounded-2xl p-1.5 shadow-2xl border flex flex-col gap-0.5"
-      style="background: rgba(var(--rgb-surface-container), 0.96); border-color: rgba(var(--rgb-outline), 0.45); backdrop-filter: blur(24px);"
+      class="dropdown-enter absolute right-0 mt-1.5 min-w-full w-max max-w-[260px] z-50 rounded-2xl p-1.5 shadow-2xl border flex flex-col gap-0.5"
+      style="background: rgba(var(--rgb-surface-container), 0.96); border-color: rgba(var(--rgb-outline), 0.45); backdrop-filter: blur(14px);"
     >
       {#each options as opt (opt.value)}
         <button
           type="button"
-          class="w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-3 transition-colors cursor-pointer"
+          class="w-full text-left px-3 py-2 rounded-xl text-xs font-medium flex items-center justify-between gap-3 transition-colors duration-250 cursor-pointer"
           style={opt.value === value
             ? "background: rgba(var(--rgb-primary), 0.22); color: var(--text-primary);"
             : "color: var(--text-secondary);"}

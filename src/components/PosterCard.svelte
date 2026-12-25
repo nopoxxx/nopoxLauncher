@@ -11,6 +11,7 @@
     lang,
     isRunning = false,
     compact = false,
+    staggerIndex = 0,
     onOpen,
     onQuickPlay,
   }: {
@@ -18,6 +19,7 @@
     lang: Lang;
     isRunning?: boolean;
     compact?: boolean;
+    staggerIndex?: number;
     onOpen: (g: Game) => void;
     onQuickPlay: (g: Game) => void;
   } = $props();
@@ -73,11 +75,11 @@
   role="button"
   tabindex="0"
   data-poster-game-id={game.id}
-  class="group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/30 {isPlatinum
+  class="card-stagger group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/30 {isPlatinum
     ? 'holo-card'
     : 'poster-card'} {compact ? 'w-40 shrink-0' : 'w-full'}"
-  style="aspect-ratio: 2 / 3;{isPlatinum
-    ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '60ms' : '320ms'} ease;`
+  style="aspect-ratio: 2 / 3; --card-idx: {Math.min(staggerIndex, 10)};{isPlatinum
+    ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '90ms' : '520ms'} cubic-bezier(0.14, 0.88, 0.22, 1);`
     : ''}"
   onmouseenter={() => {
     hovering = true;
@@ -103,7 +105,7 @@
       alt={game.title}
       loading="lazy"
       onerror={() => (imgFailed = true)}
-      class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-105 {!isInstalled ? 'opacity-55 grayscale-[40%]' : ''}"
+      class="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-106 {!isInstalled ? 'opacity-55 grayscale-[40%]' : ''}"
     />
   {:else}
     <div
@@ -170,7 +172,7 @@
       {#if isInstalled}
         <button
           type="button"
-          class="opacity-0 group-hover:opacity-100 translate-y-1 group-hover:translate-y-0 transition-all duration-200 btn-primary w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
+          class="opacity-0 group-hover:opacity-100 translate-y-2 group-hover:translate-y-0 transition-all duration-400 ease-out btn-primary w-8 h-8 rounded-full flex items-center justify-center cursor-pointer"
           onclick={(e) => {
             e.stopPropagation();
             uiAudio.playLaunch();
