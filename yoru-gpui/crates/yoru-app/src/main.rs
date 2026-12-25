@@ -4949,6 +4949,7 @@ impl YoruApp {
         };
         let t = &self.theme;
 
+        let top_anchored = matches!(modal, ActiveModal::GameConfig(_) | ActiveModal::AddGame(_));
         let card = match modal {
             ActiveModal::CreateCollection {
                 name,
@@ -6237,23 +6238,28 @@ impl YoruApp {
             (ease, (1.0 - ease) * 18.0)
         };
 
+        let mut backdrop = div()
+            .id("modal-backdrop")
+            .absolute()
+            .inset_0()
+            .bg(rgba(0x06070cb8))
+            .opacity(m_ease)
+            .flex()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_modal();
+                    cx.notify();
+                }),
+            );
+        if top_anchored {
+            backdrop = backdrop.items_start().pt(px(110.0));
+        } else {
+            backdrop = backdrop.items_center();
+        }
         Some(
-            div()
-                .id("modal-backdrop")
-                .absolute()
-                .inset_0()
-                .bg(rgba(0x06070cb8))
-                .opacity(m_ease)
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
-                        this.close_modal();
-                        cx.notify();
-                    }),
-                )
+            backdrop
                 .child(
                     div()
                         .relative()
