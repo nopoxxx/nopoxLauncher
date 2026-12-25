@@ -258,6 +258,38 @@ body,
   }
 }
 
+@keyframes newsItemEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 14px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes badgePopEnter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 6px, 0) scale(0.92);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes skeletonShimmer {
+  0%,
+  100% {
+    opacity: 0.42;
+  }
+  50% {
+    opacity: 0.78;
+  }
+}
+
 .page-enter {
   animation: pageEnter calc(520ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
 }
@@ -291,6 +323,19 @@ body,
 .dropdown-enter {
   animation: dropdownEnter calc(320ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
   transform-origin: top right;
+}
+
+.news-item-enter {
+  animation: newsItemEnter calc(480ms * var(--motion-scale, 1)) var(--ease-silky)
+    calc(var(--news-idx, 0) * 55ms * var(--motion-scale, 1)) backwards;
+}
+
+.badge-pop-enter {
+  animation: badgePopEnter calc(420ms * var(--motion-scale, 1)) var(--ease-silky) backwards;
+}
+
+.news-skeleton {
+  animation: skeletonShimmer 1.5s ease-in-out infinite;
 }
 
 .glass-sidebar {

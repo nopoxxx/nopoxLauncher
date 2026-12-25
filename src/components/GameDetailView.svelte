@@ -35,6 +35,8 @@
     Wrench,
     X,
   } from "lucide-svelte";
+  import { cubicOut } from "svelte/easing";
+  import { fade, slide } from "svelte/transition";
   import { api, resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { formatBytes, formatHltb, formatPlaytime, formatRelativeDate } from "../lib/format";
@@ -95,6 +97,8 @@
   let selectedTargetId = $state("");
   let selectedPrismId = $state("");
   let news = $state<SteamNewsItem[]>([]);
+  let newsLoading = $state(false);
+  let newsReqSeq = 0;
   let activeNewsModal = $state<SteamNewsItem | null>(null);
   let showConfigModal = $state(false);
   let protonDb = $state<ProtonDbSummary | null>(null);
@@ -227,6 +231,8 @@
     heroIdx = 0;
     logoIdx = 0;
     news = [];
+    newsLoading = Boolean(game.steamAppId);
+    const reqId = ++newsReqSeq;
     protonDb = null;
     antiCheat = null;
 
@@ -235,17 +241,30 @@
     api.listSaveBackups(game.id).then((b) => (saveBackups = b)).catch(() => {});
 
     if (game.steamAppId) {
-      api.fetchSteamNews(game.steamAppId).then((items) => (news = items)).catch(() => {});
+      api
+        .fetchSteamNews(game.steamAppId)
+        .then((items) => {
+          if (reqId !== newsReqSeq) return;
+          news = items;
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (reqId === newsReqSeq) newsLoading = false;
+        });
       api
         .fetchProtonDb(game.id, game.steamAppId)
-        .then((p) => (protonDb = p))
+        .then((p) => {
+          if (reqId === newsReqSeq) protonDb = p;
+        })
         .catch(() => {});
     }
 
     if (game.id !== "prism-minecraft") {
       api
         .fetchAntiCheatInfo(game.title, game.steamAppId)
-        .then((ac) => (antiCheat = ac))
+        .then((ac) => {
+          if (reqId === newsReqSeq) antiCheat = ac;
+        })
         .catch(() => {});
     }
   });
@@ -770,7 +789,7 @@
     <div class="glass-panel rounded-2xl p-4 flex flex-wrap items-center justify-between gap-4">
       <div class="flex flex-wrap items-center gap-2">
         {#if tier && tier !== "unknown"}
-          <span class="px-3 py-1.5 rounded-xl text-xs font-bold uppercase tracking-wide border flex items-center gap-1.5 {tierStyle}">
+          <span class="badge-pop-enter px-3 py-1.5 rounded-xl text-xs font-bold uppercase tracking-wide border flex items-center gap-1.5 {tierStyle}">
             <ShieldCheck class="w-3.5 h-3.5" />
             ProtonDB: {tier}
           </span>
@@ -779,7 +798,7 @@
         {#if antiCheat}
           <button
             type="button"
-            class="px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition-all {acStyle}"
+            class="badge-pop-enter px-3 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1.5 cursor-pointer hover:brightness-110 transition-all {acStyle}"
             title={`AreWeAntiCheatYet: ${antiCheat.anticheats.join(", ") || "Anti-Cheat"} (${antiCheat.status})`}
             onclick={() =>
               api.openExternalUrl(antiCheat?.reference || "https://areweanticheatyet.com/")}
@@ -1047,12 +1066,25 @@
               <span>{t(lang, "steamNews")}</span>
             </div>
 
-            {#if news.length === 0}
-              <div class="text-xs text-[var(--text-secondary)] py-2">{t(lang, "noNews")}</div>
+            {#if newsLoading}
+              <div class="news-skeleton flex items-center gap-2.5 text-xs text-[var(--text-secondary)] py-2">
+                <span class="w-2 h-2 rounded-full bg-[var(--accent)]"></span>
+                <span>{lang === "ru" ? "Загрузка новостей..." : "Loading news..."}</span>
+              </div>
+            {:else if news.length === 0}
+              <div class="text-xs text-[var(--text-secondary)] py-2" in:fade={{ duration: 280 }}>
+                {t(lang, "noNews")}
+              </div>
             {:else}
-              <div class="flex flex-col gap-3">
-                {#each news as item (item.gid)}
-                  <div class="p-3.5 rounded-xl bg-black/20 hover:bg-black/35 border border-white/5 hover:border-white/15 transition-all flex flex-col gap-1.5">
+              <div
+                class="flex flex-col gap-3"
+                in:slide={{ duration: 480, easing: cubicOut }}
+              >
+                {#each news as item, idx (item.gid)}
+                  <div
+                    class="news-item-enter p-3.5 rounded-xl bg-black/20 hover:bg-black/35 border border-white/5 hover:border-white/15 transition-all flex flex-col gap-1.5"
+                    style="--news-idx: {idx};"
+                  >
                     <div class="flex items-center justify-between gap-2">
                       <button
                         type="button"
