@@ -26,6 +26,7 @@
     Game,
     InirPalette,
     NavSection,
+    PinnedPatchInfo,
     PrismInstance,
   } from "./lib/types";
 
@@ -44,6 +45,7 @@
   let collections = $state<Collection[]>([]);
   let prismInstances = $state<PrismInstance[]>([]);
   let runningGameIds = $state<Set<string>>(new Set());
+  let pinnedPatches = $state<Record<string, PinnedPatchInfo>>({});
   let syncing = $state(false);
   let bulkArtBusy = $state(false);
   let bulkArtProgress = $state<BulkArtProgress | null>(null);
@@ -106,6 +108,7 @@
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,
     gitSyncIncludeSaves: true,
+    gitSyncAutoPushSaves: false,
     animationPreset: "ps4",
     showFpsOverlay: false,
     dynamicAmbientEnabled: true,
@@ -303,6 +306,15 @@
         if (games.length === 0) {
           await handleSyncSteam();
         }
+        // Background check for new patches on pinned Steam games
+        api
+          .checkPinnedGamePatches()
+          .then((list) => {
+            const map: Record<string, PinnedPatchInfo> = {};
+            for (const p of list) map[p.gameId] = p;
+            pinnedPatches = map;
+          })
+          .catch(() => {});
         if (
           games.length > 0 &&
           typeof localStorage !== "undefined" &&
@@ -453,9 +465,19 @@
                 {collections}
                 {selectedCollectionId}
                 {runningGameIds}
+                {pinnedPatches}
                 lang={settings.language}
                 dynamicAmbientEnabled={settings.dynamicAmbientEnabled}
-                onOpenGame={(g) => (selectedGameId = g.id)}
+                onOpenGame={(g) => {
+                  selectedGameId = g.id;
+                  const patch = pinnedPatches[g.id];
+                  if (patch) {
+                    api.markPatchSeen(g.id, patch.newsGid).catch(() => {});
+                    const next = { ...pinnedPatches };
+                    delete next[g.id];
+                    pinnedPatches = next;
+                  }
+                }}
                 onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
                 onOpenAddModal={() => (showAddModal = true)}
                 onSyncSteam={handleSyncSteam}

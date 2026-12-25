@@ -7,6 +7,7 @@ import type {
   AddLocalGameInput,
   AntiCheatInfo,
   AppSettings,
+  AppUpdateInfo,
   Aria2Status,
   BulkArtProgress,
   BulkArtResult,
@@ -30,6 +31,7 @@ import type {
   InstallerStateEvent,
   LaunchPreset,
   MangoHudConfig,
+  PinnedPatchInfo,
   PlaySession,
   PrefixSnapshot,
   PrefixStatus,
@@ -39,6 +41,7 @@ import type {
   ProtonRelease,
   SaveBackupEntry,
   SavePresetInput,
+  ScreenshotItem,
   ShaderCacheEntry,
   SourceSearchResult,
   SteamGridAsset,
@@ -269,6 +272,15 @@ export const api = {
   getGitSyncStatus: () => invoke<GitSyncStatus>("get_git_sync_status"),
   gitSyncInit: (repoUrl: string) => invoke<GitSyncStatus>("git_sync_init", { repoUrl }),
   gitSyncNow: () => invoke<GitSyncStatus>("git_sync_now"),
+  gitSyncPullSaves: () => invoke<number>("git_sync_pull_saves"),
+  listGameScreenshots: (gameId: string) =>
+    invoke<ScreenshotItem[]>("list_game_screenshots", { gameId }),
+  copyImageToClipboard: (path: string) =>
+    invoke<void>("copy_image_to_clipboard", { path }),
+  checkPinnedGamePatches: () => invoke<PinnedPatchInfo[]>("check_pinned_game_patches"),
+  markPatchSeen: (gameId: string, newsGid: string) =>
+    invoke<void>("mark_patch_seen", { gameId, newsGid }),
+  checkAppUpdate: () => invoke<AppUpdateInfo>("check_app_update"),
 
   fetchSteamNews: (appId: string) => invoke<SteamNewsItem[]>("fetch_steam_news", { appId }),
   fetchProtonDb: (gameId: string, appId: string) =>

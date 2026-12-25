@@ -10,6 +10,7 @@
     game,
     lang,
     isRunning = false,
+    newPatchTitle = null,
     compact = false,
     staggerIndex = 0,
     onOpen,
@@ -21,6 +22,7 @@
     game: Game;
     lang: Lang;
     isRunning?: boolean;
+    newPatchTitle?: string | null;
     compact?: boolean;
     staggerIndex?: number;
     onOpen: (g: Game) => void;
@@ -215,6 +217,14 @@
       {#if isRunning}
         <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/90 text-black animate-pulse">
           LIVE
+        </span>
+      {/if}
+      {#if newPatchTitle}
+        <span
+          class="text-[10px] font-bold px-2 py-0.5 rounded-md bg-amber-400/90 text-black shadow-md"
+          title={newPatchTitle}
+        >
+          {lang === "ru" ? "ПАТЧ" : "PATCH"}
         </span>
       {/if}
     </div>

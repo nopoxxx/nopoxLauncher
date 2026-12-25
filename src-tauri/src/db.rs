@@ -161,6 +161,12 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_dsi_source ON download_source_items(source_id);
             CREATE INDEX IF NOT EXISTS idx_dsi_size ON download_source_items(size_bytes DESC);
             CREATE INDEX IF NOT EXISTS idx_dsi_date ON download_source_items(upload_ts DESC);
+
+            CREATE TABLE IF NOT EXISTS seen_game_patches (
+                game_id TEXT PRIMARY KEY,
+                last_seen_gid TEXT NOT NULL,
+                last_seen_ts INTEGER NOT NULL DEFAULT 0
+            );
             ",
         )
         .map_err(|e| format!("DB migration failed: {e}"))?;
@@ -1848,5 +1854,32 @@ impl Database {
             })
             .map_err(|e| e.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|e| e.to_string())
+    }
+
+    pub fn get_seen_patch_gid(&self, game_id: &str) -> Option<String> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row(
+            "SELECT last_seen_gid FROM seen_game_patches WHERE game_id = ?1",
+            params![game_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .ok()
+        .flatten()
+    }
+
+    pub fn mark_patch_seen(&self, game_id: &str, gid: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO seen_game_patches (game_id, last_seen_gid, last_seen_ts)
+             VALUES (?1, ?2, ?3)
+             ON CONFLICT(game_id) DO UPDATE SET
+               last_seen_gid = excluded.last_seen_gid,
+               last_seen_ts = excluded.last_seen_ts",
+            params![game_id, gid, now],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 }

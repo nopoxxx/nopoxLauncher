@@ -7,6 +7,7 @@
     Camera,
     Check,
     Clock,
+    Copy,
     Database,
     ExternalLink,
     Eye,
@@ -53,6 +54,7 @@
     PrismInstance,
     ProtonDbSummary,
     SaveBackupEntry,
+    ScreenshotItem,
     SteamNewsItem,
   } from "../lib/types";
   import GameConfigModal from "./GameConfigModal.svelte";
@@ -108,7 +110,8 @@
   let syncingAch = $state(false);
   let fetchingMeta = $state(false);
   let revealedHidden = $state<Set<string>>(new Set());
-  let shotLightbox = $state<{ title: string; src: string } | null>(null);
+  let shotLightbox = $state<{ title: string; src: string; rawPath?: string } | null>(null);
+  let screenshots = $state<ScreenshotItem[]>([]);
   let saveBackups = $state<SaveBackupEntry[]>([]);
   let backupBusy = $state(false);
   let showMoveDiskModal = $state(false);
@@ -239,6 +242,9 @@
     api.listPlaySessions(game.id).then((s) => (sessions = s)).catch(() => {});
     api.listGameAchievements(game.id).then((a) => (achievements = a)).catch(() => {});
     api.listSaveBackups(game.id).then((b) => (saveBackups = b)).catch(() => {});
+    api.listGameScreenshots(game.id).then((sc) => (screenshots = sc)).catch(() => {
+      screenshots = [];
+    });
 
     if (game.steamAppId) {
       api
@@ -456,6 +462,20 @@
       onNotify(String(e));
     } finally {
       snapBusy = false;
+    }
+  }
+
+  async function handleCopyScreenshot(path: string) {
+    try {
+      await api.copyImageToClipboard(path);
+      uiAudio.playSuccess();
+      onNotify(
+        lang === "ru"
+          ? "Скриншот скопирован в буфер обмена (wl-copy)!"
+          : "Screenshot copied to clipboard!"
+      );
+    } catch (e) {
+      onNotify(String(e));
     }
   }
 
@@ -1256,7 +1276,12 @@
                             class="text-[10px] text-[var(--accent)] hover:underline flex items-center gap-1 cursor-pointer"
                             onclick={() => {
                               const src = resolveMediaSrc(ach.screenshotPath);
-                              if (src) shotLightbox = { title: ach.displayName, src };
+                              if (src)
+                                shotLightbox = {
+                                  title: ach.displayName,
+                                  src,
+                                  rawPath: ach.screenshotPath ?? undefined,
+                                };
                             }}
                           >
                             <Camera class="w-3 h-3" />
@@ -1275,6 +1300,81 @@
                   : "Click 'Sync Achievements' to fetch schema & rarity from Steam API and scan local emulator achievement files in the prefix."}
               </div>
             {/if}
+          </section>
+        {/if}
+
+        <!-- Unified Screenshots Hub (Steam + Achievement grim + Minecraft) -->
+        {#if screenshots.length > 0}
+          <section class="glass-panel rounded-2xl p-5 flex flex-col gap-4">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-sm font-semibold">
+                <Camera class="w-4 h-4 text-[var(--accent)]" />
+                <span>{lang === "ru" ? "Скриншоты" : "Screenshots"} ({screenshots.length})</span>
+              </div>
+              <button
+                type="button"
+                class="glass-pill px-2.5 py-1 rounded-xl text-[11px] flex items-center gap-1 cursor-pointer"
+                onclick={() => {
+                  const first = screenshots[0];
+                  if (first) api.openLocalPath(first.path).catch((e) => onNotify(String(e)));
+                }}
+              >
+                <FolderOpen class="w-3 h-3 text-[var(--accent)]" />
+                <span>{lang === "ru" ? "Папка" : "Folder"}</span>
+              </button>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-3 gap-3 max-h-[340px] overflow-y-auto pr-1">
+              {#each screenshots.slice(0, 24) as shot (shot.path)}
+                <div
+                  class="group relative aspect-video rounded-xl overflow-hidden bg-black/40 border border-white/10 hover:border-[var(--accent)]/60 transition-colors"
+                >
+                  <button
+                    type="button"
+                    class="w-full h-full cursor-pointer block"
+                    onclick={() => {
+                      const src = resolveMediaSrc(shot.path);
+                      if (src)
+                        shotLightbox = {
+                          title: shot.caption,
+                          src,
+                          rawPath: shot.path,
+                        };
+                    }}
+                  >
+                    <img
+                      src={resolveMediaSrc(shot.path)}
+                      alt={shot.caption}
+                      loading="lazy"
+                      decoding="async"
+                      class="w-full h-full object-cover"
+                    />
+                  </button>
+
+                  <span
+                    class="absolute top-1.5 left-1.5 text-[9px] font-bold uppercase px-1.5 py-0.5 rounded bg-black/75 text-white/85 pointer-events-none"
+                  >
+                    {shot.source === "achievement"
+                      ? lang === "ru"
+                        ? "Ачивка"
+                        : "Ach"
+                      : shot.source}
+                  </span>
+
+                  <button
+                    type="button"
+                    class="opacity-0 group-hover:opacity-100 transition-opacity absolute top-1.5 right-1.5 p-1.5 rounded-lg bg-black/80 hover:bg-[var(--accent)] hover:text-black text-white cursor-pointer"
+                    title={lang === "ru" ? "Копировать в буфер (wl-copy)" : "Copy to clipboard"}
+                    onclick={(e) => {
+                      e.stopPropagation();
+                      handleCopyScreenshot(shot.path);
+                    }}
+                  >
+                    <Copy class="w-3 h-3" />
+                  </button>
+                </div>
+              {/each}
+            </div>
           </section>
         {/if}
       </div>
@@ -1542,18 +1642,40 @@
     aria-modal="true"
   >
     <div class="modal-card-enter glass-panel-strong max-w-4xl w-full rounded-3xl p-5 flex flex-col gap-3 shadow-2xl">
-      <div class="flex items-center justify-between">
-        <div class="text-sm font-bold flex items-center gap-2">
-          <Trophy class="w-4 h-4 text-[var(--accent)]" />
-          <span>{shotLightbox.title}</span>
+      <div class="flex items-center justify-between gap-3">
+        <div class="text-sm font-bold flex items-center gap-2 min-w-0">
+          <Camera class="w-4 h-4 text-[var(--accent)] shrink-0" />
+          <span class="truncate">{shotLightbox.title}</span>
         </div>
-        <button
-          type="button"
-          class="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer"
-          onclick={() => (shotLightbox = null)}
-        >
-          <X class="w-4 h-4" />
-        </button>
+        <div class="flex items-center gap-2 shrink-0 text-xs">
+          {#if shotLightbox.rawPath}
+            <button
+              type="button"
+              class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              onclick={() => shotLightbox?.rawPath && handleCopyScreenshot(shotLightbox.rawPath)}
+            >
+              <Copy class="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>{lang === "ru" ? "Копировать" : "Copy"}</span>
+            </button>
+            <button
+              type="button"
+              class="glass-pill px-3 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              onclick={() =>
+                shotLightbox?.rawPath &&
+                api.openLocalPath(shotLightbox.rawPath).catch((e) => onNotify(String(e)))}
+            >
+              <FolderOpen class="w-3.5 h-3.5" />
+              <span>{lang === "ru" ? "Папка" : "Folder"}</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer"
+            onclick={() => (shotLightbox = null)}
+          >
+            <X class="w-4 h-4" />
+          </button>
+        </div>
       </div>
       <img
         src={shotLightbox.src}

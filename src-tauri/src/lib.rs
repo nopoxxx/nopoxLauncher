@@ -111,6 +111,13 @@ pub fn run() {
                 });
             }
             theme_sync::spawn_inir_watcher(handle.clone(), Some(inir_path));
+            runners::spawn_external_game_watcher(
+                handle.clone(),
+                db_setup.clone(),
+                tracker_setup.clone(),
+                discord_setup.clone(),
+                downloads_setup.clone(),
+            );
             let _ = tray::setup_tray(&handle, db_setup, tracker_setup, discord_setup, downloads_setup);
             Ok(())
         })
@@ -199,6 +206,12 @@ pub fn run() {
             commands::get_git_sync_status,
             commands::git_sync_init,
             commands::git_sync_now,
+            commands::git_sync_pull_saves,
+            commands::list_game_screenshots,
+            commands::copy_image_to_clipboard,
+            commands::check_pinned_game_patches,
+            commands::mark_patch_seen,
+            commands::check_app_update,
             commands::fetch_steam_news,
             commands::fetch_protondb,
             commands::search_steamgriddb,

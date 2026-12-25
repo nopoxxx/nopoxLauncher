@@ -267,6 +267,8 @@ pub struct AppSettings {
     pub git_sync_include_secrets: bool,
     #[serde(default = "default_true")]
     pub git_sync_include_saves: bool,
+    #[serde(default)]
+    pub git_sync_auto_push_saves: bool,
     #[serde(default = "default_animation_preset")]
     pub animation_preset: String, // "snappy" | "ps4" | "ultra"
     #[serde(default)]
@@ -355,6 +357,7 @@ impl Default for AppSettings {
             git_sync_repo_url: String::new(),
             git_sync_include_secrets: true,
             git_sync_include_saves: true,
+            git_sync_auto_push_saves: false,
             animation_preset: "ps4".to_string(),
             show_fps_overlay: false,
             dynamic_ambient_enabled: true,
@@ -851,4 +854,35 @@ pub struct GitSyncStatus {
     pub remote_url: String,
     pub last_commit: Option<String>,
     pub dirty: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScreenshotItem {
+    pub path: String,
+    pub source: String, // "steam" | "achievement" | "minecraft"
+    pub created_at: i64,
+    pub caption: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PinnedPatchInfo {
+    pub game_id: String,
+    pub title: String,
+    pub news_gid: String,
+    pub news_title: String,
+    pub news_date: i64,
+    pub news_url: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppUpdateInfo {
+    pub current_version: String,
+    pub latest_version: String,
+    pub has_update: bool,
+    pub release_url: String,
+    pub changelog: String,
+    pub published_at: String,
 }

@@ -897,6 +897,46 @@ pub fn git_sync_now(state: State<'_, AppState>) -> Result<GitSyncStatus, String>
 }
 
 #[tauri::command]
+pub fn git_sync_pull_saves(state: State<'_, AppState>) -> Result<usize, String> {
+    let settings = state.db.get_settings()?;
+    git_sync::git_sync_pull_saves(&state.db, &settings.git_sync_repo_url)
+}
+
+#[tauri::command]
+pub fn list_game_screenshots(
+    state: State<'_, AppState>,
+    game_id: String,
+) -> Result<Vec<crate::models::ScreenshotItem>, String> {
+    metadata::list_game_screenshots(&state.db, &game_id)
+}
+
+#[tauri::command]
+pub fn copy_image_to_clipboard(path: String) -> Result<(), String> {
+    metadata::copy_image_to_clipboard(&path)
+}
+
+#[tauri::command]
+pub async fn check_pinned_game_patches(
+    state: State<'_, AppState>,
+) -> Result<Vec<crate::models::PinnedPatchInfo>, String> {
+    metadata::check_pinned_game_patches(&state.db).await
+}
+
+#[tauri::command]
+pub fn mark_patch_seen(
+    state: State<'_, AppState>,
+    game_id: String,
+    news_gid: String,
+) -> Result<(), String> {
+    state.db.mark_patch_seen(&game_id, &news_gid)
+}
+
+#[tauri::command]
+pub async fn check_app_update() -> Result<crate::models::AppUpdateInfo, String> {
+    metadata::check_app_update().await
+}
+
+#[tauri::command]
 pub fn open_prism_settings(
     state: State<'_, AppState>,
     instance_id: String,

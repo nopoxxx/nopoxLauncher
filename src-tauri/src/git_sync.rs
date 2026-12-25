@@ -271,3 +271,61 @@ pub fn git_sync_now(db: &Database, repo_url: &str) -> Result<GitSyncStatus, Stri
     run_git(&dir, &["push", "-u", "origin", "HEAD"])?;
     Ok(git_sync_status(repo_url))
 }
+
+/// Pulls latest commits from the private Git sync repository and imports any newer save backups
+/// into `~/.local/share/nopox-launcher/save-backups/`, returning how many save archives were pulled.
+pub fn git_sync_pull_saves(db: &Database, repo_url: &str) -> Result<usize, String> {
+    let dir = sync_dir();
+    if !dir.join(".git").is_dir() {
+        git_sync_init(db, repo_url)?;
+    }
+
+    run_git(&dir, &["pull", "--rebase", "--autostash", "origin", "main"])
+        .or_else(|_| run_git(&dir, &["pull", "--rebase", "--autostash"]))?;
+
+    let mut pulled = 0usize;
+    let sync_saves_dir = dir.join("saves");
+    if sync_saves_dir.is_dir() {
+        if let Ok(game_dirs) = std::fs::read_dir(&sync_saves_dir) {
+            for gdir in game_dirs.flatten() {
+                let gpath = gdir.path();
+                if !gpath.is_dir() {
+                    continue;
+                }
+                let Some(gid) = gpath.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                let local_game_dir = local_saves_root().join(gid);
+                let _ = std::fs::create_dir_all(&local_game_dir);
+                if let Ok(entries) = std::fs::read_dir(&gpath) {
+                    for entry in entries.flatten() {
+                        let src = entry.path();
+                        if let Some(name) = src.file_name() {
+                            let dst = local_game_dir.join(name);
+                            if !dst.exists() {
+                                copy_entry(&src, &dst);
+                                pulled += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = import_snapshot(db);
+    Ok(pulled)
+}
+
+/// Non-blocking auto-push triggered after game exit when `git_sync_auto_push_saves` is enabled.
+pub fn maybe_auto_push_saves_async(db: std::sync::Arc<Database>) {
+    std::thread::spawn(move || {
+        let Ok(settings) = db.get_settings() else {
+            return;
+        };
+        if !settings.git_sync_auto_push_saves || settings.git_sync_repo_url.trim().is_empty() {
+            return;
+        }
+        let _ = git_sync_now(&db, &settings.git_sync_repo_url);
+    });
+}

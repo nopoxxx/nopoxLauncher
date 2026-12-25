@@ -34,7 +34,7 @@
   } from "../lib/smartFilters";
   import { smoothScroll } from "../lib/smoothScroll";
   import { resolveAmbientColorForGame, setDynamicAmbientColor } from "../lib/theme";
-  import type { Collection, Game } from "../lib/types";
+  import type { Collection, Game, PinnedPatchInfo } from "../lib/types";
   import GlassSelect from "./GlassSelect.svelte";
   import PosterCard from "./PosterCard.svelte";
 
@@ -43,6 +43,7 @@
     collections,
     selectedCollectionId,
     runningGameIds,
+    pinnedPatches = {},
     lang,
     dynamicAmbientEnabled = true,
     onOpenGame,
@@ -62,6 +63,7 @@
     collections: Collection[];
     selectedCollectionId: string | null;
     runningGameIds: Set<string>;
+    pinnedPatches?: Record<string, PinnedPatchInfo>;
     lang: Lang;
     dynamicAmbientEnabled?: boolean;
     onOpenGame: (g: Game) => void;
@@ -1016,6 +1018,7 @@
                 compact
                 staggerIndex={idx}
                 isRunning={runningGameIds.has(game.id)}
+                newPatchTitle={pinnedPatches[game.id]?.newsTitle ?? null}
                 onOpen={onOpenGame}
                 onQuickPlay={onQuickPlay}
                 onHoverGame={handlePosterHover}
@@ -1055,6 +1058,7 @@
               {lang}
               staggerIndex={virtualGrid.baseIdx + idx}
               isRunning={runningGameIds.has(game.id)}
+              newPatchTitle={pinnedPatches[game.id]?.newsTitle ?? null}
               onOpen={onOpenGame}
               onQuickPlay={onQuickPlay}
               onHoverGame={handlePosterHover}

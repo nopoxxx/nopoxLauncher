@@ -540,6 +540,9 @@ pub fn launch_game_target(
 
                 if !quick_crash && duration >= 10 && settings_c.auto_backup_saves {
                     let _ = backups::backup_game_saves(&game_c, settings_c.save_backup_keep_count);
+                    if settings_c.git_sync_auto_push_saves {
+                        crate::git_sync::maybe_auto_push_saves_async(db_c.clone());
+                    }
                 }
 
                 if quick_crash {
@@ -1083,6 +1086,244 @@ pub fn install_winetricks_verb(prefix_path: &str, verb: &str) -> Result<(), Stri
         return Err("Утилита winetricks не найдена в PATH (установи пакет winetricks)".to_string());
     }
     Ok(())
+}
+
+/// Background monitor that detects games launched OUTSIDE nopoxLauncher (e.g. directly from Steam
+/// or terminal) so Discord RPC, aria2c auto-pause, playtime session logging, and save backups still work.
+pub fn spawn_external_game_watcher(
+    app: AppHandle,
+    db: Arc<Database>,
+    tracker: Arc<RunningTracker>,
+    discord: Arc<DiscordRpc>,
+    downloads: Arc<DownloadManager>,
+) {
+    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+
+    std::thread::spawn(move || {
+        let mut sys = System::new();
+        // game_id -> (detected_pid, started_at, game_snapshot)
+        let mut external_active: HashMap<String, (u32, i64, Game)> = HashMap::new();
+
+        let ignored_exes = [
+            "wineserver",
+            "explorer.exe",
+            "services.exe",
+            "svchost.exe",
+            "plugplay.exe",
+            "rpcss.exe",
+            "conhost.exe",
+            "tabtip.exe",
+            "start.exe",
+            "rundll32.exe",
+            "wineboot.exe",
+            "steamwebhelper",
+            "steam",
+            "reaper",
+            "pressure-vessel",
+            "bwrap",
+            "umu-run",
+            "proton",
+            "gamemoderun",
+            "gamescope",
+            "bash",
+            "sh",
+            "python",
+            "python3",
+        ];
+
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+
+            let Ok(games) = db.list_games() else {
+                continue;
+            };
+            if games.is_empty() {
+                continue;
+            }
+
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing()
+                    .with_cmd(UpdateKind::OnlyIfNotSet)
+                    .with_exe(UpdateKind::OnlyIfNotSet),
+            );
+
+            // Build lookup maps for Steam AppIDs and local executable basenames
+            let mut steam_map: HashMap<String, &Game> = HashMap::new();
+            let mut exe_map: Vec<(String, String, &Game)> = Vec::new();
+            for g in &games {
+                if g.id == "prism-minecraft" {
+                    continue;
+                }
+                if let Some(ref sid) = g.steam_app_id {
+                    if !sid.trim().is_empty() {
+                        steam_map.insert(sid.trim().to_string(), g);
+                    }
+                }
+                for t in &g.targets {
+                    if t.runner_type == "steam" || !t.is_installed {
+                        continue;
+                    }
+                    if let Some(ref ep) = t.exe_path {
+                        if let Some(fname) = Path::new(ep).file_name().and_then(|n| n.to_str()) {
+                            let lower = fname.to_ascii_lowercase();
+                            if lower.len() >= 4 && !ignored_exes.contains(&lower.as_str()) {
+                                exe_map.push((lower, ep.to_ascii_lowercase(), g));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Detect currently running games across /proc
+            let mut seen_now: HashMap<String, (u32, Game)> = HashMap::new();
+
+            for (pid_obj, proc_info) in sys.processes() {
+                let pid = pid_obj.as_u32();
+                let pname = proc_info.name().to_string_lossy().to_ascii_lowercase();
+                if ignored_exes.iter().any(|bad| pname == *bad) {
+                    continue;
+                }
+
+                let cmd_joined = proc_info
+                    .cmd()
+                    .iter()
+                    .map(|s| s.to_string_lossy().to_ascii_lowercase())
+                    .collect::<Vec<_>>()
+                    .join(" ");
+
+                // 1. Check local/Proton game exe match
+                let mut matched_game: Option<&Game> = None;
+                for (fname_low, full_low, g) in &exe_map {
+                    if (!cmd_joined.is_empty() && (cmd_joined.contains(full_low) || cmd_joined.contains(fname_low)))
+                        || pname == *fname_low
+                    {
+                        matched_game = Some(*g);
+                        break;
+                    }
+                }
+
+                // 2. Check SteamAppId / STEAM_COMPAT_APP_ID in /proc/<pid>/environ for Steam games
+                if matched_game.is_none() && !steam_map.is_empty() {
+                    if let Ok(env_bytes) = std::fs::read(format!("/proc/{pid}/environ")) {
+                        for chunk in env_bytes.split(|&b| b == 0) {
+                            if let Ok(kv) = std::str::from_utf8(chunk) {
+                                let app_id_val = kv
+                                    .strip_prefix("SteamAppId=")
+                                    .or_else(|| kv.strip_prefix("STEAM_COMPAT_APP_ID="));
+                                if let Some(aid) = app_id_val {
+                                    if let Some(g) = steam_map.get(aid.trim()) {
+                                        // Avoid matching Steam's own launch helper wrapper alone if real game exists
+                                        if !pname.contains("steam") && !pname.contains("reaper") {
+                                            matched_game = Some(*g);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let Some(g) = matched_game {
+                    seen_now.entry(g.id.clone()).or_insert((pid, g.clone()));
+                }
+            }
+
+            let settings = db.get_settings().unwrap_or_default();
+
+            // Start tracking newly detected external games (skip those launched by nopoxLauncher itself)
+            for (gid, (pid, game)) in &seen_now {
+                if external_active.contains_key(gid) {
+                    continue;
+                }
+                let already_managed = tracker
+                    .active_pids
+                    .lock()
+                    .map(|m| m.contains_key(gid))
+                    .unwrap_or(false);
+                if already_managed {
+                    continue;
+                }
+
+                let now = chrono::Utc::now().timestamp();
+                external_active.insert(gid.clone(), (*pid, now, game.clone()));
+                if let Ok(mut map) = tracker.active_pids.lock() {
+                    map.insert(gid.clone(), *pid);
+                }
+                if settings.discord_rpc_enabled {
+                    discord.set_playing(&game.title, "Playing on Linux");
+                }
+                if settings.auto_pause_downloads_in_game {
+                    downloads.pause_all_for_game_blocking();
+                }
+                let _ = app.emit(
+                    "game:state",
+                    GameStateEvent {
+                        game_id: gid.clone(),
+                        target_id: game.default_target_id.clone(),
+                        state: "running".to_string(),
+                        pid: Some(*pid),
+                        exit_code: None,
+                    },
+                );
+            }
+
+            // Finish tracking external games that exited
+            let exited_ids: Vec<String> = external_active
+                .keys()
+                .filter(|gid| !seen_now.contains_key(*gid))
+                .cloned()
+                .collect();
+
+            for gid in exited_ids {
+                let Some((pid, started_at, game)) = external_active.remove(&gid) else {
+                    continue;
+                };
+                let ended_at = chrono::Utc::now().timestamp();
+                let duration = (ended_at - started_at).max(0);
+
+                let no_more_running = if let Ok(mut map) = tracker.active_pids.lock() {
+                    map.remove(&gid);
+                    map.is_empty()
+                } else {
+                    true
+                };
+                if no_more_running {
+                    discord.clear();
+                    downloads.resume_all_after_game_blocking();
+                }
+
+                if duration >= 10 {
+                    let _ = db.record_play_session(
+                        &gid,
+                        game.default_target_id.as_deref(),
+                        started_at,
+                        ended_at,
+                        Some(0),
+                    );
+                    if settings.auto_backup_saves {
+                        let _ = backups::backup_game_saves(&game, settings.save_backup_keep_count);
+                        if settings.git_sync_auto_push_saves {
+                            crate::git_sync::maybe_auto_push_saves_async(db.clone());
+                        }
+                    }
+                }
+
+                let _ = app.emit(
+                    "game:state",
+                    GameStateEvent {
+                        game_id: gid,
+                        target_id: game.default_target_id.clone(),
+                        state: "stopped".to_string(),
+                        pid: Some(pid),
+                        exit_code: Some(0),
+                    },
+                );
+            }
+        }
+    });
 }
 
 fn has_binary(name: &str) -> bool {

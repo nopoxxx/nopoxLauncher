@@ -169,6 +169,7 @@ export interface AppSettings {
   gitSyncRepoUrl: string;
   gitSyncIncludeSecrets: boolean;
   gitSyncIncludeSaves: boolean;
+  gitSyncAutoPushSaves: boolean;
   animationPreset: "snappy" | "ps4" | "ultra";
   showFpsOverlay: boolean;
   dynamicAmbientEnabled: boolean;
@@ -552,6 +553,31 @@ export interface GitSyncStatus {
   remoteUrl: string;
   lastCommit: string | null;
   dirty: boolean;
+}
+
+export interface ScreenshotItem {
+  path: string;
+  source: "steam" | "achievement" | "minecraft" | string;
+  createdAt: number;
+  caption: string;
+}
+
+export interface PinnedPatchInfo {
+  gameId: string;
+  title: string;
+  newsGid: string;
+  newsTitle: string;
+  newsDate: number;
+  newsUrl: string;
+}
+
+export interface AppUpdateInfo {
+  currentVersion: string;
+  latestVersion: string;
+  hasUpdate: boolean;
+  releaseUrl: string;
+  changelog: string;
+  publishedAt: string;
 }
 
 export type NavSection = "library" | "stats" | "downloads" | "tools" | "settings";

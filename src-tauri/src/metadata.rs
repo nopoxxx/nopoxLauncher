@@ -1039,3 +1039,369 @@ pub async fn auto_fetch_all_art(app: AppHandle, db: &Database) -> Result<BulkArt
         skipped,
     })
 }
+
+fn is_image_ext(path: &Path) -> bool {
+    let Some(ext) = path.extension().and_then(|e| e.to_str()) else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "png" | "jpg" | "jpeg" | "webp"
+    )
+}
+
+fn file_mtime_ts(path: &Path) -> i64 {
+    path.metadata()
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Unified Screenshots Hub: aggregates Steam screenshots, achievement auto-screenshots (`grim`),
+/// and Minecraft / PrismLauncher screenshots for a single game, newest first.
+pub fn list_game_screenshots(
+    db: &Database,
+    game_id: &str,
+) -> Result<Vec<crate::models::ScreenshotItem>, String> {
+    let settings = db.get_settings()?;
+    let Some(game) = db.get_game(game_id)? else {
+        return Ok(Vec::new());
+    };
+
+    let mut seen = std::collections::HashSet::new();
+    let mut items: Vec<crate::models::ScreenshotItem> = Vec::new();
+
+    let mut push_shot = |path: &Path, source: &str, caption: String| {
+        if !path.is_file() || !is_image_ext(path) {
+            return;
+        }
+        let canon = path
+            .canonicalize()
+            .unwrap_or_else(|_| path.to_path_buf())
+            .to_string_lossy()
+            .to_string();
+        if !seen.insert(canon.clone()) {
+            return;
+        }
+        items.push(crate::models::ScreenshotItem {
+            path: canon,
+            source: source.to_string(),
+            created_at: file_mtime_ts(path),
+            caption,
+        });
+    };
+
+    // 1. Achievement auto-screenshots recorded in DB + local screenshots dir
+    if let Ok(achs) = db.list_game_achievements(game_id) {
+        for a in achs {
+            if let Some(sp) = a.screenshot_path {
+                push_shot(Path::new(&sp), "achievement", a.display_name);
+            }
+        }
+    }
+    if let Some(data_dir) = dirs::data_local_dir() {
+        let ach_dir = data_dir
+            .join("nopox-launcher")
+            .join("screenshots")
+            .join(game_id);
+        if ach_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&ach_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    let cap = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Achievement")
+                        .to_string();
+                    push_shot(&p, "achievement", cap);
+                }
+            }
+        }
+    }
+
+    // 2. Steam screenshots (~/.local/share/Steam/userdata/*/760/remote/<appId>/screenshots/)
+    if let Some(ref app_id) = game.steam_app_id {
+        let aid = app_id.trim();
+        if !aid.is_empty() {
+            let mut steam_roots: Vec<PathBuf> = Vec::new();
+            if !settings.steam_path.trim().is_empty() {
+                steam_roots.push(PathBuf::from(settings.steam_path.trim()));
+            }
+            if let Some(home) = dirs::home_dir() {
+                steam_roots.push(home.join(".local/share/Steam"));
+                steam_roots.push(home.join(".steam/steam"));
+            }
+            for root in steam_roots {
+                let userdata = root.join("userdata");
+                if !userdata.is_dir() {
+                    continue;
+                }
+                if let Ok(users) = std::fs::read_dir(&userdata) {
+                    for u in users.flatten() {
+                        let shot_dir = u
+                            .path()
+                            .join("760")
+                            .join("remote")
+                            .join(aid)
+                            .join("screenshots");
+                        if !shot_dir.is_dir() {
+                            continue;
+                        }
+                        if let Ok(files) = std::fs::read_dir(&shot_dir) {
+                            for f in files.flatten() {
+                                let p = f.path();
+                                if p.is_file() {
+                                    let cap = p
+                                        .file_stem()
+                                        .and_then(|s| s.to_str())
+                                        .unwrap_or("Steam")
+                                        .to_string();
+                                    push_shot(&p, "steam", cap);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Minecraft / PrismLauncher screenshots
+    if game.id == "prism-minecraft" || game.targets.iter().any(|t| t.runner_type == "prism") {
+        let mut mc_roots: Vec<PathBuf> = Vec::new();
+        if !settings.prism_data_dir.trim().is_empty() {
+            mc_roots.push(PathBuf::from(settings.prism_data_dir.trim()).join("instances"));
+        }
+        if let Some(home) = dirs::home_dir() {
+            mc_roots.push(home.join(".local/share/PrismLauncher/instances"));
+            mc_roots.push(home.join(".var/app/org.prismlauncher.PrismLauncher/data/PrismLauncher/instances"));
+            let vanilla = home.join(".minecraft/screenshots");
+            if vanilla.is_dir() {
+                if let Ok(files) = std::fs::read_dir(&vanilla) {
+                    for f in files.flatten() {
+                        let p = f.path();
+                        push_shot(&p, "minecraft", "Vanilla".to_string());
+                    }
+                }
+            }
+        }
+        for inst_root in mc_roots {
+            if !inst_root.is_dir() {
+                continue;
+            }
+            if let Ok(instances) = std::fs::read_dir(&inst_root) {
+                for inst in instances.flatten() {
+                    let inst_path = inst.path();
+                    if !inst_path.is_dir() {
+                        continue;
+                    }
+                    let inst_name = inst_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("Minecraft")
+                        .to_string();
+                    for sub in ["minecraft/screenshots", ".minecraft/screenshots"] {
+                        let sdir = inst_path.join(sub);
+                        if !sdir.is_dir() {
+                            continue;
+                        }
+                        if let Ok(files) = std::fs::read_dir(&sdir) {
+                            for f in files.flatten() {
+                                push_shot(&f.path(), "minecraft", inst_name.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    items.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+    items.truncate(120);
+    Ok(items)
+}
+
+/// Copies an image file directly into the Wayland clipboard (`wl-copy`) or X11 fallback (`xclip`).
+pub fn copy_image_to_clipboard(path: &str) -> Result<(), String> {
+    let p = Path::new(path);
+    if !p.is_file() {
+        return Err("Файл скриншота не найден".to_string());
+    }
+    let ext = p
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("png")
+        .to_ascii_lowercase();
+    let mime = match ext.as_str() {
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "image/png",
+    };
+
+    let has_wl_copy = std::process::Command::new("which")
+        .arg("wl-copy")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    if has_wl_copy {
+        let file = std::fs::File::open(p).map_err(|e| e.to_string())?;
+        let status = std::process::Command::new("wl-copy")
+            .args(["--type", mime])
+            .stdin(std::process::Stdio::from(file))
+            .status()
+            .map_err(|e| format!("wl-copy failed: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    let has_xclip = std::process::Command::new("which")
+        .arg("xclip")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+    if has_xclip {
+        let status = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", mime, "-i", path])
+            .status()
+            .map_err(|e| format!("xclip failed: {e}"))?;
+        if status.success() {
+            return Ok(());
+        }
+    }
+
+    Err("Установи wl-clipboard (sudo pacman -S wl-clipboard) для копирования скриншотов".to_string())
+}
+
+/// Checks pinned Steam games for fresh patch / update announcements since the user last saw them.
+pub async fn check_pinned_game_patches(
+    db: &Database,
+) -> Result<Vec<crate::models::PinnedPatchInfo>, String> {
+    let games = db.list_games()?;
+    let pinned: Vec<_> = games
+        .into_iter()
+        .filter(|g| g.is_pinned && g.steam_app_id.as_deref().map(|s| !s.trim().is_empty()).unwrap_or(false))
+        .take(12)
+        .collect();
+
+    let now = chrono::Utc::now().timestamp();
+    let mut alerts = Vec::new();
+
+    for game in pinned {
+        let Some(app_id) = game.steam_app_id.as_deref() else {
+            continue;
+        };
+        let Ok(news) = fetch_steam_news(app_id, 4).await else {
+            continue;
+        };
+        let Some(best) = news
+            .iter()
+            .find(|n| {
+                let low = n.title.to_ascii_lowercase();
+                low.contains("patch")
+                    || low.contains("update")
+                    || low.contains("hotfix")
+                    || low.contains("changelog")
+                    || low.contains("release notes")
+                    || low.contains("патч")
+                    || low.contains("обновлен")
+            })
+            .or_else(|| news.first())
+        else {
+            continue;
+        };
+
+        // Only surface recent announcements (within 30 days)
+        if now - best.date > 30 * 86400 {
+            continue;
+        }
+
+        let seen = db.get_seen_patch_gid(&game.id);
+        let is_new = match seen {
+            Some(ref prev_gid) => prev_gid != &best.gid,
+            None => {
+                // First time checking: notify if patch is newer than last play or within 14 days
+                best.date > game.last_played_at.unwrap_or(0) || (now - best.date) <= 14 * 86400
+            }
+        };
+
+        if is_new {
+            alerts.push(crate::models::PinnedPatchInfo {
+                game_id: game.id.clone(),
+                title: game.title.clone(),
+                news_gid: best.gid.clone(),
+                news_title: best.title.clone(),
+                news_date: best.date,
+                news_url: best.url.clone(),
+            });
+        }
+    }
+
+    Ok(alerts)
+}
+
+fn parse_semver(raw: &str) -> (u32, u32, u32) {
+    let clean = raw.trim().trim_start_matches('v').split('-').next().unwrap_or("0.0.0");
+    let mut parts = clean.split('.').map(|p| p.parse::<u32>().unwrap_or(0));
+    (
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+        parts.next().unwrap_or(0),
+    )
+}
+
+/// Checks GitHub Releases (`nopoxxx/nopoxLauncher`) for a newer version.
+pub async fn check_app_update() -> Result<crate::models::AppUpdateInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let client = build_http_client()?;
+    let resp = client
+        .get("https://api.github.com/repos/nopoxxx/nopoxLauncher/releases/latest")
+        .header("Accept", "application/vnd.github+json")
+        .send()
+        .await
+        .map_err(|e| format!("Не удалось проверить обновления GitHub: {e}"))?;
+
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API вернул HTTP {}", resp.status()));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Не удалось разобрать ответ GitHub: {e}"))?;
+
+    let tag = val
+        .get("tag_name")
+        .and_then(|v| v.as_str())
+        .unwrap_or(&current)
+        .to_string();
+    let release_url = val
+        .get("html_url")
+        .and_then(|v| v.as_str())
+        .unwrap_or("https://github.com/nopoxxx/nopoxLauncher/releases")
+        .to_string();
+    let changelog = val
+        .get("body")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let published_at = val
+        .get("published_at")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+
+    let has_update = parse_semver(&tag) > parse_semver(&current);
+
+    Ok(crate::models::AppUpdateInfo {
+        current_version: format!("v{current}"),
+        latest_version: tag,
+        has_update,
+        release_url,
+        changelog,
+        published_at,
+    })
+}

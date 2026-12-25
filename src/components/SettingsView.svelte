@@ -2,7 +2,9 @@
   import {
     Bell,
     Check,
+    CloudDownload,
     Database,
+    Download,
     ExternalLink,
     FolderOpen,
     GitBranch,
@@ -28,6 +30,7 @@
   import { applyMotionPreset } from "../lib/theme";
   import type {
     AppSettings,
+    AppUpdateInfo,
     BulkArtProgress,
     DiskLibraryInfo,
     DownloadSource,
@@ -84,6 +87,7 @@
     gitSyncRepoUrl: "",
     gitSyncIncludeSecrets: true,
     gitSyncIncludeSaves: true,
+    gitSyncAutoPushSaves: false,
     animationPreset: "ps4",
     showFpsOverlay: false,
     dynamicAmbientEnabled: true,
@@ -100,6 +104,9 @@
   let gitStatus = $state<GitSyncStatus | null>(null);
   let gitBusy = $state(false);
   let gitMessage = $state<string | null>(null);
+  let updateInfo = $state<AppUpdateInfo | null>(null);
+  let checkingUpdate = $state(false);
+  let updateError = $state<string | null>(null);
 
   $effect(() => {
     draft = { ...settings, libraryDisks: [...(settings.libraryDisks ?? [])] };
@@ -209,6 +216,42 @@
       gitMessage = String(e);
     } finally {
       gitBusy = false;
+    }
+  }
+
+  async function handleGitPullSaves() {
+    gitBusy = true;
+    gitMessage = null;
+    try {
+      await onSave(draft);
+      const count = await api.gitSyncPullSaves();
+      gitStatus = await api.getGitSyncStatus().catch(() => gitStatus);
+      uiAudio.playSuccess();
+      gitMessage =
+        draft.language === "ru"
+          ? count > 0
+            ? `Загружено свежих бэкапов сейвов с Git: ${count}`
+            : "Репозиторий обновлён — новых бэкапов сейвов пока нет."
+          : count > 0
+            ? `Pulled ${count} fresh save backup(s) from Git!`
+            : "Repository up to date — no newer save backups.";
+    } catch (e) {
+      gitMessage = String(e);
+    } finally {
+      gitBusy = false;
+    }
+  }
+
+  async function handleCheckUpdate() {
+    checkingUpdate = true;
+    updateError = null;
+    try {
+      updateInfo = await api.checkAppUpdate();
+      uiAudio.playClick();
+    } catch (e) {
+      updateError = String(e);
+    } finally {
+      checkingUpdate = false;
     }
   }
 
@@ -917,6 +960,15 @@
               : "Sync latest save backups (up to 45 MB / game)"}
           </span>
         </label>
+
+        <label class="md:col-span-2 p-3 rounded-xl bg-black/25 border border-white/10 flex items-center gap-2.5 cursor-pointer">
+          <input type="checkbox" bind:checked={draft.gitSyncAutoPushSaves} class="accent-[var(--accent)]" />
+          <span>
+            {draft.language === "ru"
+              ? "Авто-облако сейвов: авто-бэкап и авто-push в Git сразу после выхода из игры"
+              : "Auto cloud saves: auto-backup and push to Git right after closing a game"}
+          </span>
+        </label>
       </div>
 
       <div class="flex flex-wrap gap-2">
@@ -937,6 +989,15 @@
         <button
           type="button"
           disabled={gitBusy || !draft.gitSyncRepoUrl.trim()}
+          class="glass-pill px-3.5 py-2 rounded-xl font-medium flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
+          onclick={handleGitPullSaves}
+        >
+          <CloudDownload class="w-3.5 h-3.5 text-[var(--accent)]" />
+          <span>{draft.language === "ru" ? "Скачать свежие сейвы с Git" : "Pull Saves from Git"}</span>
+        </button>
+        <button
+          type="button"
+          disabled={gitBusy || !draft.gitSyncRepoUrl.trim()}
           class="btn-primary px-4 py-2 rounded-xl flex items-center gap-1.5 cursor-pointer disabled:opacity-45"
           onclick={handleGitSyncNow}
         >
@@ -952,6 +1013,79 @@
       {/if}
       {#if gitMessage}
         <div class="text-[11px] text-[var(--accent)]">{gitMessage}</div>
+      {/if}
+    </section>
+
+    <!-- Built-in GitHub Release Update Checker -->
+    <section class="glass-panel rounded-2xl p-6 flex flex-col gap-4 text-xs">
+      <div class="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 class="text-sm font-bold flex items-center gap-2">
+            <Download class="w-4 h-4 text-[var(--accent)]" />
+            <span>
+              {draft.language === "ru" ? "Обновления nopoxLauncher" : "nopoxLauncher Updates"}
+            </span>
+          </h2>
+          <p class="text-[11px] text-[var(--text-secondary)] mt-0.5">
+            {draft.language === "ru"
+              ? "Проверка новых релизов и changelog напрямую с GitHub (nopoxxx/nopoxLauncher)."
+              : "Check latest releases and changelog directly from GitHub (nopoxxx/nopoxLauncher)."}
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={checkingUpdate}
+          class="glass-pill px-4 py-2 rounded-xl font-medium flex items-center gap-2 cursor-pointer disabled:opacity-50"
+          onclick={handleCheckUpdate}
+        >
+          <RefreshCw class="w-3.5 h-3.5 {checkingUpdate ? 'animate-spin' : ''}" />
+          <span>
+            {draft.language === "ru" ? "Проверить обновления" : "Check for Updates"}
+          </span>
+        </button>
+      </div>
+
+      {#if updateError}
+        <div class="text-[11px] text-red-300">{updateError}</div>
+      {/if}
+
+      {#if updateInfo}
+        <div
+          class="p-4 rounded-2xl border flex flex-col gap-3 {updateInfo.hasUpdate
+            ? 'bg-emerald-500/10 border-emerald-400/35'
+            : 'bg-black/25 border-white/10'}"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div class="font-bold text-sm">
+              {#if updateInfo.hasUpdate}
+                <span class="text-emerald-300">
+                  {draft.language === "ru"
+                    ? `Доступна новая версия: ${updateInfo.latestVersion}`
+                    : `New version available: ${updateInfo.latestVersion}`}
+                </span>
+              {:else}
+                <span>
+                  {draft.language === "ru"
+                    ? `Установлена актуальная версия (${updateInfo.currentVersion})`
+                    : `You are up to date (${updateInfo.currentVersion})`}
+                </span>
+              {/if}
+            </div>
+            <button
+              type="button"
+              class="btn-primary px-3.5 py-1.5 rounded-xl flex items-center gap-1.5 cursor-pointer"
+              onclick={() => updateInfo && api.openExternalUrl(updateInfo.releaseUrl)}
+            >
+              <ExternalLink class="w-3.5 h-3.5" />
+              <span>{draft.language === "ru" ? "Открыть релиз" : "Open Release"}</span>
+            </button>
+          </div>
+
+          {#if updateInfo.changelog}
+            <pre class="text-[11px] text-[var(--text-secondary)] whitespace-pre-wrap font-sans leading-relaxed max-h-48 overflow-y-auto pr-1">{updateInfo.changelog}</pre>
+          {/if}
+        </div>
       {/if}
     </section>
   </div>
