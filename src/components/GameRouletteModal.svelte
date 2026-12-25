@@ -53,15 +53,33 @@
   let translateX = $state(0);
   let activeCenterIdx = $state(-1);
   let viewportEl: HTMLDivElement | undefined = $state();
+  let coverFallbackStage = $state<Record<string, number>>({});
   let rafId = 0;
 
-  function coverFor(g: Game): string | null {
-    if (g.coverPath) return resolveMediaSrc(g.coverPath);
-    if (g.id === "prism-minecraft") return "/assets/minecraft-poster.jpg";
-    if (g.steamAppId) {
-      return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/library_600x900.jpg`;
+  function coverCandidates(g: Game): string[] {
+    const list: string[] = [];
+    if (g.coverPath) {
+      const local = resolveMediaSrc(g.coverPath);
+      if (local) list.push(local);
     }
-    return null;
+    if (g.id === "prism-minecraft") list.push("/assets/minecraft-poster.jpg");
+    if (g.steamAppId) {
+      list.push(
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/library_600x900.jpg`,
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/header.jpg`
+      );
+    }
+    return list;
+  }
+
+  function coverFor(g: Game): string | null {
+    const stage = coverFallbackStage[g.id] ?? 0;
+    return coverCandidates(g)[stage] ?? null;
+  }
+
+  function handleCoverError(g: Game) {
+    const cur = coverFallbackStage[g.id] ?? 0;
+    coverFallbackStage = { ...coverFallbackStage, [g.id]: cur + 1 };
   }
 
   function buildPreviewReel(source: Game[]): Game[] {
@@ -305,6 +323,7 @@
                     alt={item.title}
                     loading="eager"
                     decoding="async"
+                    onerror={() => handleCoverError(item)}
                     class="w-full h-full object-cover"
                   />
                 {:else}

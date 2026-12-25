@@ -31,9 +31,133 @@
     size: number;
     rot: number;
     vRot: number;
+    tilt: number;
+    vTilt: number;
     phase: number;
     alpha: number;
     tint: number;
+  }
+
+  /** Realistic sakura petal with delicate apical notch and soft pink-to-ivory gradient */
+  function drawSakuraPetal(ctx: CanvasRenderingContext2D, p: Particle) {
+    const s = p.size * 1.45;
+    const flutter = 0.42 + 0.58 * Math.abs(Math.cos(p.tilt));
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.scale(1, flutter);
+
+    const grad = ctx.createLinearGradient(0, -s, 0, s);
+    if (p.tint > 0.5) {
+      grad.addColorStop(0, `rgba(255, 224, 238, ${p.alpha * 1.15})`);
+      grad.addColorStop(0.55, `rgba(255, 174, 208, ${p.alpha * 1.05})`);
+      grad.addColorStop(1, `rgba(244, 134, 178, ${p.alpha * 0.9})`);
+    } else {
+      grad.addColorStop(0, `rgba(255, 240, 246, ${p.alpha * 1.1})`);
+      grad.addColorStop(0.6, `rgba(255, 196, 222, ${p.alpha})`);
+      grad.addColorStop(1, `rgba(248, 152, 192, ${p.alpha * 0.85})`);
+    }
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    // Base tip at bottom (0, s), wide soft shoulders, signature notch at top (0, -s * 0.65)
+    ctx.moveTo(0, s);
+    ctx.bezierCurveTo(s * 0.95, s * 0.55, s * 0.92, -s * 0.65, s * 0.28, -s * 0.95);
+    ctx.quadraticCurveTo(s * 0.08, -s * 0.72, 0, -s * 0.58);
+    ctx.quadraticCurveTo(-s * 0.08, -s * 0.72, -s * 0.28, -s * 0.95);
+    ctx.bezierCurveTo(-s * 0.92, -s * 0.65, -s * 0.95, s * 0.55, 0, s);
+    ctx.closePath();
+    ctx.fill();
+
+    // Subtle petal highlight vein
+    ctx.strokeStyle = `rgba(255, 245, 250, ${p.alpha * 0.35})`;
+    ctx.lineWidth = 0.7;
+    ctx.beginPath();
+    ctx.moveTo(0, s * 0.85);
+    ctx.lineTo(0, -s * 0.35);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /** Realistic 5-lobed autumn maple leaf with petiole stem and central veins */
+  function drawAutumnLeaf(ctx: CanvasRenderingContext2D, p: Particle) {
+    const s = p.size * 1.65;
+    const tumble = 0.45 + 0.55 * Math.abs(Math.cos(p.tilt));
+    ctx.save();
+    ctx.translate(p.x, p.y);
+    ctx.rotate(p.rot);
+    ctx.scale(1, tumble);
+
+    const [cTop, cBot] =
+      p.tint > 0.66
+        ? [`rgba(251, 191, 36, ${p.alpha * 1.15})`, `rgba(217, 119, 6, ${p.alpha * 0.95})`]
+        : p.tint > 0.33
+          ? [`rgba(249, 115, 22, ${p.alpha * 1.15})`, `rgba(180, 62, 16, ${p.alpha * 0.95})`]
+          : [`rgba(239, 68, 68, ${p.alpha * 1.1})`, `rgba(153, 27, 27, ${p.alpha * 0.9})`];
+
+    const grad = ctx.createLinearGradient(0, -s, 0, s);
+    grad.addColorStop(0, cTop);
+    grad.addColorStop(1, cBot);
+
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    // 5-lobed stylized maple silhouette
+    ctx.moveTo(0, s * 0.55);
+    ctx.lineTo(s * 0.42, s * 0.62);
+    ctx.lineTo(s * 0.36, s * 0.32);
+    ctx.lineTo(s * 0.98, s * 0.14);
+    ctx.lineTo(s * 0.62, -s * 0.12);
+    ctx.lineTo(s * 0.72, -s * 0.48);
+    ctx.lineTo(s * 0.28, -s * 0.36);
+    ctx.lineTo(0, -s * 1.02);
+    ctx.lineTo(-s * 0.28, -s * 0.36);
+    ctx.lineTo(-s * 0.72, -s * 0.48);
+    ctx.lineTo(-s * 0.62, -s * 0.12);
+    ctx.lineTo(-s * 0.98, s * 0.14);
+    ctx.lineTo(-s * 0.36, s * 0.32);
+    ctx.lineTo(-s * 0.42, s * 0.62);
+    ctx.closePath();
+    ctx.fill();
+
+    // Stem & primary veins
+    ctx.strokeStyle = `rgba(92, 34, 10, ${p.alpha * 0.65})`;
+    ctx.lineWidth = 0.9;
+    ctx.beginPath();
+    ctx.moveTo(0, s * 1.05);
+    ctx.lineTo(0, -s * 0.78);
+    ctx.moveTo(0, s * 0.25);
+    ctx.lineTo(s * 0.62, s * 0.08);
+    ctx.moveTo(0, s * 0.25);
+    ctx.lineTo(-s * 0.62, s * 0.08);
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  /** Soft snowflake (mix of bokeh snow dots and delicate 6-point crystals) */
+  function drawSnowflake(ctx: CanvasRenderingContext2D, p: Particle) {
+    if (p.tint > 0.68) {
+      const r = p.size * 1.05;
+      ctx.save();
+      ctx.translate(p.x, p.y);
+      ctx.rotate(p.rot);
+      ctx.strokeStyle = `rgba(235, 245, 255, ${p.alpha * 0.95})`;
+      ctx.lineWidth = 0.9;
+      for (let i = 0; i < 3; i++) {
+        ctx.rotate(Math.PI / 3);
+        ctx.beginPath();
+        ctx.moveTo(-r, 0);
+        ctx.lineTo(r, 0);
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      ctx.fillStyle = `rgba(235, 244, 255, ${p.alpha})`;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 
   onMount(() => {
@@ -42,14 +166,16 @@
 
     const makeParticle = (w: number, h: number, randomY: boolean): Particle => ({
       x: Math.random() * w,
-      y: randomY ? Math.random() * h : -16,
-      vx: (Math.random() - 0.5) * 18,
-      vy: 16 + Math.random() * 28,
-      size: 2.2 + Math.random() * 4.2,
+      y: randomY ? Math.random() * h : -22,
+      vx: (Math.random() - 0.35) * 20,
+      vy: 16 + Math.random() * 26,
+      size: 3.0 + Math.random() * 4.4,
       rot: Math.random() * Math.PI * 2,
-      vRot: (Math.random() - 0.5) * 1.4,
+      vRot: (Math.random() - 0.5) * 1.35,
+      tilt: Math.random() * Math.PI * 2,
+      vTilt: 1.2 + Math.random() * 1.6,
       phase: Math.random() * Math.PI * 2,
-      alpha: 0.22 + Math.random() * 0.42,
+      alpha: 0.26 + Math.random() * 0.44,
       tint: Math.random(),
     });
 
@@ -85,6 +211,7 @@
 
       for (const p of particles) {
         p.rot += p.vRot * dt;
+        p.tilt += p.vTilt * dt;
 
         if (season === "fireflies") {
           p.x += Math.sin(tSec * 0.8 + p.phase) * 16 * dt;
@@ -97,51 +224,25 @@
           const glow = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(tSec * 2.2 + p.phase));
           ctx.fillStyle = `rgba(255, 232, 150, ${glow * p.alpha})`;
           ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size * 0.85, 0, Math.PI * 2);
+          ctx.arc(p.x, p.y, p.size * 0.72, 0, Math.PI * 2);
           ctx.fill();
           continue;
         }
 
-        const drift = season === "snow" ? 12 : 26;
+        const drift = season === "snow" ? 12 : 28;
         p.x += (p.vx + Math.sin(tSec * 0.9 + p.phase) * drift) * dt;
         p.y += p.vy * dt;
 
-        if (p.y > h + 20 || p.x < -30 || p.x > w + 30) {
+        if (p.y > h + 26 || p.x < -36 || p.x > w + 36) {
           Object.assign(p, makeParticle(w, h, false));
         }
 
         if (season === "snow") {
-          ctx.fillStyle = `rgba(235, 244, 255, ${p.alpha})`;
-          ctx.beginPath();
-          ctx.arc(p.x, p.y, p.size * 0.55, 0, Math.PI * 2);
-          ctx.fill();
+          drawSnowflake(ctx, p);
         } else if (season === "sakura") {
-          ctx.save();
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.rot);
-          ctx.fillStyle =
-            p.tint > 0.5
-              ? `rgba(255, 188, 217, ${p.alpha})`
-              : `rgba(255, 218, 235, ${p.alpha})`;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, p.size * 1.15, p.size * 0.62, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          drawSakuraPetal(ctx, p);
         } else {
-          // Autumn leaves
-          ctx.save();
-          ctx.translate(p.x, p.y);
-          ctx.rotate(p.rot);
-          ctx.fillStyle =
-            p.tint > 0.66
-              ? `rgba(245, 158, 11, ${p.alpha})`
-              : p.tint > 0.33
-                ? `rgba(234, 88, 12, ${p.alpha})`
-                : `rgba(220, 38, 38, ${p.alpha * 0.85})`;
-          ctx.beginPath();
-          ctx.ellipse(0, 0, p.size * 1.35, p.size * 0.68, 0, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.restore();
+          drawAutumnLeaf(ctx, p);
         }
       }
     };

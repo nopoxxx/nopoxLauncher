@@ -30,6 +30,8 @@
 
   const pool = $derived(games.filter((g) => !g.isHidden));
   let currentGame = $state<Game | null>(null);
+  let coverFallbackStage = $state(0);
+  let brokenGameIds = new Set<string>();
   let x = $state(120);
   let y = $state(120);
   let colorIdx = $state(0);
@@ -55,19 +57,49 @@
       currentGame = null;
       return;
     }
-    const withCover = pool.filter((g) => g.coverPath || g.steamAppId || g.id === "prism-minecraft");
-    const src = withCover.length > 0 ? withCover : pool;
-    currentGame = src[Math.floor(Math.random() * src.length)];
+    const usable = pool.filter((g) => !brokenGameIds.has(g.id));
+    const localCovers = usable.filter((g) => g.coverPath || g.id === "prism-minecraft");
+    const steamCovers = usable.filter((g) => g.steamAppId);
+    const candidates =
+      localCovers.length > 0 ? localCovers : steamCovers.length > 0 ? steamCovers : pool;
+    const withoutSame =
+      candidates.length > 1 && currentGame
+        ? candidates.filter((g) => g.id !== currentGame!.id)
+        : candidates;
+    currentGame = withoutSame[Math.floor(Math.random() * withoutSame.length)];
+    coverFallbackStage = 0;
   }
 
-  function coverSrc(g: Game | null): string | null {
-    if (!g) return null;
-    if (g.coverPath) return resolveMediaSrc(g.coverPath);
-    if (g.id === "prism-minecraft") return "/assets/minecraft-poster.jpg";
-    if (g.steamAppId) {
-      return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/library_600x900.jpg`;
+  function coverCandidates(g: Game | null): string[] {
+    if (!g) return [];
+    const list: string[] = [];
+    if (g.coverPath) {
+      const local = resolveMediaSrc(g.coverPath);
+      if (local) list.push(local);
     }
-    return null;
+    if (g.id === "prism-minecraft") list.push("/assets/minecraft-poster.jpg");
+    if (g.steamAppId) {
+      list.push(
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/library_600x900.jpg`,
+        `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${g.steamAppId}/header.jpg`
+      );
+    }
+    return list;
+  }
+
+  function handlePosterError() {
+    const candidates = coverCandidates(currentGame);
+    if (coverFallbackStage + 1 < candidates.length) {
+      coverFallbackStage += 1;
+    } else if (currentGame) {
+      brokenGameIds.add(currentGame.id);
+      const hasOther = pool.some((g) => !brokenGameIds.has(g.id));
+      if (hasOther) {
+        pickRandomGame();
+      } else {
+        coverFallbackStage = candidates.length;
+      }
+    }
   }
 
   function spawnCornerFireworks(cx: number, cy: number) {
@@ -189,7 +221,7 @@
   });
 
   const rimColor = $derived(NEON_COLORS[colorIdx]);
-  const poster = $derived(coverSrc(currentGame));
+  const poster = $derived(coverCandidates(currentGame)[coverFallbackStage] ?? null);
 </script>
 
 <svelte:window
@@ -217,7 +249,12 @@
     style="width: {CARD_W}px; height: {CARD_H}px; transform: translate3d({x}px, {y}px, 0); border: 2px solid {rimColor}; box-shadow: 0 0 32px {rimColor}66;"
   >
     {#if poster}
-      <img src={poster} alt={currentGame?.title ?? "DVD"} class="w-full h-full object-cover" />
+      <img
+        src={poster}
+        alt={currentGame?.title ?? "DVD"}
+        onerror={handlePosterError}
+        class="w-full h-full object-cover"
+      />
     {:else}
       <div class="w-full h-full flex flex-col items-center justify-center p-4 text-center">
         <Gamepad2 class="w-10 h-10 mb-2" style="color: {rimColor};" />

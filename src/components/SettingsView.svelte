@@ -497,8 +497,8 @@
             <Activity class="w-4 h-4 text-[var(--accent)] shrink-0" />
             <span>
               {draft.language === "ru"
-                ? "Живая аудио-волна системного звука (PipeWire)"
-                : "Live system audio wave (PipeWire)"}
+                ? "Живая аудио-волна музыки (Spotify, YT Music, Яндекс…)"
+                : "Live music audio wave (Spotify, YT Music, Yandex…)"}
             </span>
           </label>
 
