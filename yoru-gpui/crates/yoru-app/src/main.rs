@@ -5,7 +5,7 @@ mod theme;
 use assets::{EmbeddedSprites, YoruAssets};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
-    svg, App, Bounds, Context, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton,
+    svg, App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, MouseButton,
     MouseDownEvent, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
@@ -107,10 +107,17 @@ struct YoruApp {
     hovered_card_key: Option<String>,
     card_hover_t: HashMap<String, f32>,
 
-    // 240Hz Dynamic Ambient Background (full-window, slow & debounced!)
+    // 240Hz Dynamic Ambient Background (hardware bilinear dithered radial textures, 1:1 with app.css)
     ambient_cache: HashMap<String, (f32, f32, f32)>,
-    ambient_target: (f32, f32, f32, f32),
-    ambient_current: (f32, f32, f32, f32),
+    ambient_base_img: Arc<gpui::RenderImage>,
+    ambient_img_a: Option<Arc<gpui::RenderImage>>,
+    ambient_img_b: Option<Arc<gpui::RenderImage>>,
+    ambient_op_a: f32,
+    ambient_op_b: f32,
+    ambient_target_a: f32,
+    ambient_target_b: f32,
+    ambient_active_slot: bool,
+    ambient_last_rgb: Option<(u8, u8, u8)>,
     ambient_pending: Option<(Option<Game>, Instant)>,
 
     // Card Right-Click Context Menu
@@ -164,6 +171,7 @@ impl YoruApp {
         let settings = db.get_settings().unwrap_or_default();
         let palette = theme_sync::load_inir_palette(Some(&settings.inir_colors_path));
         let theme = YoruTheme::from_inir(&palette, settings.glass_opacity);
+        let ambient_base_img = bake_base_theme_ambient(&theme);
         let prism_instances = prism::list_prism_instances(&settings);
         let games = db.list_games().unwrap_or_default();
         let collections = db.list_collections().unwrap_or_default();
@@ -193,6 +201,7 @@ impl YoruApp {
                                 theme_sync::load_inir_palette(Some(&app.settings.inir_colors_path));
                             app.theme =
                                 YoruTheme::from_inir(&app.palette, app.settings.glass_opacity);
+                            app.ambient_base_img = bake_base_theme_ambient(&app.theme);
                         }
                         YoruEvent::ArtReady => {}
                         YoruEvent::GameStateChanged { game_id, state } => {
@@ -263,8 +272,15 @@ impl YoruApp {
             hovered_card_key: None,
             card_hover_t: HashMap::new(),
             ambient_cache: HashMap::new(),
-            ambient_target: (0.7, 0.59, 1.0, 0.0),
-            ambient_current: (0.7, 0.59, 1.0, 0.0),
+            ambient_base_img,
+            ambient_img_a: None,
+            ambient_img_b: None,
+            ambient_op_a: 0.0,
+            ambient_op_b: 0.0,
+            ambient_target_a: 0.0,
+            ambient_target_b: 0.0,
+            ambient_active_slot: false,
+            ambient_last_rgb: None,
             ambient_pending: None,
             ctx_menu: None,
             aria2_status: None,
@@ -345,7 +361,7 @@ impl YoruApp {
             target > 0.5 || *v > 0.01
         });
 
-        // 4. 240Hz Dynamic Ambient RGB+Alpha smooth crossfade (90ms debounce)
+        // 4. 240Hz Dynamic Ambient dual-layer smooth crossfade (90ms debounce)
         if let Some((pending_game, due)) = self.ambient_pending.clone() {
             if now >= due {
                 self.ambient_pending = None;
@@ -353,10 +369,8 @@ impl YoruApp {
             }
         }
         let amb_alpha = 1.0 - (-dt * 2.4).exp();
-        self.ambient_current.0 += (self.ambient_target.0 - self.ambient_current.0) * amb_alpha;
-        self.ambient_current.1 += (self.ambient_target.1 - self.ambient_current.1) * amb_alpha;
-        self.ambient_current.2 += (self.ambient_target.2 - self.ambient_current.2) * amb_alpha;
-        self.ambient_current.3 += (self.ambient_target.3 - self.ambient_current.3) * amb_alpha;
+        self.ambient_op_a += (self.ambient_target_a - self.ambient_op_a) * amb_alpha;
+        self.ambient_op_b += (self.ambient_target_b - self.ambient_op_b) * amb_alpha;
 
         // 5. Mathematical cat continuous morphing (pet_t, panic_t)
         let want_pet = self
@@ -400,28 +414,63 @@ impl YoruApp {
 
     fn apply_ambient_for_game(&mut self, game: Option<&Game>) {
         if !self.settings.dynamic_ambient_enabled {
-            self.ambient_target.3 = 0.0;
+            self.ambient_target_a = 0.0;
+            self.ambient_target_b = 0.0;
+            self.ambient_last_rgb = None;
             return;
         }
         let Some(g) = game else {
-            self.ambient_target.3 = 0.0;
+            self.ambient_target_a = 0.0;
+            self.ambient_target_b = 0.0;
+            self.ambient_last_rgb = None;
             return;
         };
-        if let Some(&(r, gr, b)) = self.ambient_cache.get(&g.id) {
-            self.ambient_target = (r, gr, b, 0.28);
+        let (r, gr, b) = if let Some(&(r, gr, b)) = self.ambient_cache.get(&g.id) {
+            (r, gr, b)
+        } else {
+            let rgb_opt = art_cache::resolve_local_cover(g)
+                .and_then(|p| art_cache::extract_dominant_rgb(&p));
+            let val = if let Some((r8, g8, b8)) = rgb_opt {
+                (r8 as f32 / 255.0, g8 as f32 / 255.0, b8 as f32 / 255.0)
+            } else {
+                let h: u32 = g.title.bytes().fold(0u32, |acc, x| {
+                    acc.wrapping_mul(31).wrapping_add(x as u32)
+                });
+                let c: gpui::Rgba =
+                    gpui::hsla(((h % 360) as f32) / 360.0, 0.65, 0.54, 1.0).into();
+                (c.r, c.g, c.b)
+            };
+            self.ambient_cache.insert(g.id.clone(), val);
+            val
+        };
+
+        let key = (
+            (r * 255.0).round() as u8,
+            (gr * 255.0).round() as u8,
+            (b * 255.0).round() as u8,
+        );
+        if self.ambient_last_rgb == Some(key) {
+            if self.ambient_active_slot {
+                self.ambient_target_b = 1.0;
+                self.ambient_target_a = 0.0;
+            } else {
+                self.ambient_target_a = 1.0;
+                self.ambient_target_b = 0.0;
+            }
             return;
         }
-        let rgb_opt = art_cache::resolve_local_cover(g)
-            .and_then(|p| art_cache::extract_dominant_rgb(&p));
-        let (r, gr, b) = if let Some((r8, g8, b8)) = rgb_opt {
-            (r8 as f32 / 255.0, g8 as f32 / 255.0, b8 as f32 / 255.0)
+        self.ambient_last_rgb = Some(key);
+        let tex = bake_dynamic_ambient(r, gr, b);
+        self.ambient_active_slot = !self.ambient_active_slot;
+        if self.ambient_active_slot {
+            self.ambient_img_b = Some(tex);
+            self.ambient_target_b = 1.0;
+            self.ambient_target_a = 0.0;
         } else {
-            let h: u32 = g.title.bytes().fold(0u32, |acc, x| acc.wrapping_mul(31).wrapping_add(x as u32));
-            let c: gpui::Rgba = gpui::hsla(((h % 360) as f32) / 360.0, 0.65, 0.54, 1.0).into();
-            (c.r, c.g, c.b)
-        };
-        self.ambient_cache.insert(g.id.clone(), (r, gr, b));
-        self.ambient_target = (r, gr, b, 0.28);
+            self.ambient_img_a = Some(tex);
+            self.ambient_target_a = 1.0;
+            self.ambient_target_b = 0.0;
+        }
     }
 
     fn refresh_data(&mut self) {
@@ -4124,8 +4173,11 @@ impl Render for YoruApp {
         let ease = 1.0 - (1.0 - self.page_enter_t).powi(3);
         let slide_y = (1.0 - ease) * 14.0;
 
-        // 240Hz Dynamic Ambient background wash
-        let (ar, ag, ab, aa) = self.ambient_current;
+        let amb_op_a = self.ambient_op_a;
+        let amb_op_b = self.ambient_op_b;
+        let amb_base = self.ambient_base_img.clone();
+        let amb_a = self.ambient_img_a.clone();
+        let amb_b = self.ambient_img_b.clone();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -4144,79 +4196,32 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // True radial-gradient ambient bubbles on GPU (1:1 with v0.2.5 app.css):
-            // Base iNiR bubbles (top-left primary + bottom-right secondary)
-            // + Dynamic Ambient bubbles (top-center-right 58%,16% + bottom-left 15%,88%)
+            // Silky-smooth hardware-filtered & IGN-dithered radial ambient bubbles (1:1 with app.css)
             .child(
                 div().absolute().inset_0().child(
-                    gpui::canvas(
-                        |_, _, _| {},
-                        {
-                            let base_primary = t.primary;
-                            let base_secondary = t.secondary;
-                            move |bounds, _, window, _| {
-                                let w: f32 = bounds.size.width.into();
-                                let h: f32 = bounds.size.height.into();
-                                if w <= 1.0 || h <= 1.0 {
-                                    return;
-                                }
-                                let ox: f32 = bounds.origin.x.into();
-                                let oy: f32 = bounds.origin.y.into();
-
-                                // Base subtle iNiR theme bubbles (always present)
-                                paint_radial_bubble(
-                                    window,
-                                    ox + w * 0.10,
-                                    oy + h * 0.0,
-                                    w * 0.66,
-                                    h * 0.50,
-                                    base_primary,
-                                    0.14,
-                                );
-                                paint_radial_bubble(
-                                    window,
-                                    ox + w * 0.95,
-                                    oy + h * 1.0,
-                                    w * 0.50,
-                                    h * 0.44,
-                                    base_secondary,
-                                    0.10,
-                                );
-
-                                // Dynamic game cover ambient bubbles (top + bottom-left)
-                                if aa > 0.004 {
-                                    let amb_base: Hsla = gpui::Rgba {
-                                        r: ar,
-                                        g: ag,
-                                        b: ab,
-                                        a: 1.0,
-                                    }
-                                    .into();
-                                    paint_radial_bubble(
-                                        window,
-                                        ox + w * 0.58,
-                                        oy + h * 0.16,
-                                        w * 0.59,
-                                        h * 0.50,
-                                        amb_base,
-                                        aa,
-                                    );
-                                    paint_radial_bubble(
-                                        window,
-                                        ox + w * 0.15,
-                                        oy + h * 0.88,
-                                        w * 0.44,
-                                        h * 0.41,
-                                        amb_base,
-                                        aa * 0.58,
-                                    );
-                                }
-                            }
-                        },
-                    )
-                    .size_full(),
+                    img(amb_base)
+                        .size_full()
+                        .object_fit(gpui::ObjectFit::Fill),
                 ),
             )
+            .when_some(amb_a.filter(|_| amb_op_a > 0.004), |el, tex| {
+                el.child(
+                    div().absolute().inset_0().opacity(amb_op_a).child(
+                        img(tex)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    ),
+                )
+            })
+            .when_some(amb_b.filter(|_| amb_op_b > 0.004), |el, tex| {
+                el.child(
+                    div().absolute().inset_0().opacity(amb_op_b).child(
+                        img(tex)
+                            .size_full()
+                            .object_fit(gpui::ObjectFit::Fill),
+                    ),
+                )
+            })
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -4365,65 +4370,80 @@ impl Render for YoruApp {
     }
 }
 
-fn paint_radial_bubble(
-    window: &mut Window,
-    cx: f32,
-    cy: f32,
-    rx: f32,
-    ry: f32,
-    color: Hsla,
-    peak_alpha: f32,
-) {
-    let peak = peak_alpha.clamp(0.0, 0.95);
-    if peak <= 0.002 || rx <= 1.0 || ry <= 1.0 {
-        return;
-    }
-    const RINGS: usize = 22;
-    const K: f32 = 0.55228475;
-    let falloff = |u: f32| -> f32 {
-        let t = (1.0 - u).clamp(0.0, 1.0);
-        peak * t * t
-    };
-    for i in (1..=RINGS).rev() {
-        let u_out = i as f32 / RINGS as f32;
-        let u_in = (i - 1) as f32 / RINGS as f32;
-        let f_out = falloff(u_out);
-        let f_in = falloff(u_in);
-        let step_a = ((f_in - f_out) / (1.0 - f_out).max(0.001)).clamp(0.0, 1.0);
-        if step_a <= 0.0005 {
-            continue;
-        }
-        let ex = rx * u_out;
-        let ey = ry * u_out;
-        let kx = ex * K;
-        let ky = ey * K;
-        let mut pb = gpui::PathBuilder::fill();
-        pb.move_to(gpui::point(px(cx), px(cy - ey)));
-        pb.cubic_bezier_to(
-            gpui::point(px(cx + ex), px(cy)),
-            gpui::point(px(cx + kx), px(cy - ey)),
-            gpui::point(px(cx + ex), px(cy - ky)),
-        );
-        pb.cubic_bezier_to(
-            gpui::point(px(cx), px(cy + ey)),
-            gpui::point(px(cx + ex), px(cy + ky)),
-            gpui::point(px(cx + kx), px(cy + ey)),
-        );
-        pb.cubic_bezier_to(
-            gpui::point(px(cx - ex), px(cy)),
-            gpui::point(px(cx - kx), px(cy + ey)),
-            gpui::point(px(cx - ex), px(cy + ky)),
-        );
-        pb.cubic_bezier_to(
-            gpui::point(px(cx), px(cy - ey)),
-            gpui::point(px(cx - ex), px(cy - ky)),
-            gpui::point(px(cx - kx), px(cy - ey)),
-        );
-        pb.close();
-        if let Ok(path) = pb.build() {
-            window.paint_path(path, Hsla { a: step_a, ..color });
+fn bake_radial_bubbles_image(
+    bubbles: &[(f32, f32, f32, f32, f32, f32, f32, f32)],
+) -> Arc<gpui::RenderImage> {
+    const W: u32 = 256;
+    const H: u32 = 144;
+    let mut buf = image::RgbaImage::new(W, H);
+    for py in 0..H {
+        let v = (py as f32 + 0.5) / H as f32;
+        for px_i in 0..W {
+            let u = (px_i as f32 + 0.5) / W as f32;
+            let mut out_r = 0.0_f32;
+            let mut out_g = 0.0_f32;
+            let mut out_b = 0.0_f32;
+            let mut out_a = 0.0_f32;
+
+            for &(cx, cy, rx, ry, r, g, b, peak_a) in bubbles {
+                let dx = (u - cx) / rx;
+                let dy = (v - cy) / ry;
+                let d2 = dx * dx + dy * dy;
+                if d2 >= 1.0 {
+                    continue;
+                }
+                let t = 1.0 - d2.sqrt();
+                // Smooth organic radial falloff (matches CSS radial-gradient with softer edge)
+                let a = peak_a * t * t * (3.0 - 2.0 * t);
+                if a <= 0.0001 {
+                    continue;
+                }
+                // Premultiplied source-over accumulation
+                let inv = 1.0 - a;
+                out_r = r * a + out_r * inv;
+                out_g = g * a + out_g * inv;
+                out_b = b * a + out_b * inv;
+                out_a = a + out_a * inv;
+            }
+
+            // Interleaved Gradient Noise (IGN) dithering to eliminate 8-bit dark banding
+            let ign = (52.9829189_f32
+                * ((px_i as f32 * 0.06711056_f32 + py as f32 * 0.00583715_f32).fract()))
+            .fract()
+                - 0.5;
+            let dither = ign / 255.0;
+
+            let (sr, sg, sb) = if out_a > 0.0001 {
+                (out_r / out_a, out_g / out_a, out_b / out_a)
+            } else {
+                (0.0, 0.0, 0.0)
+            };
+
+            let r8 = ((sr + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let g8 = ((sg + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let b8 = ((sb + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            let a8 = ((out_a + dither).clamp(0.0, 1.0) * 255.0).round() as u8;
+            // gpui RenderImage uses straight BGRA byte order!
+            buf.put_pixel(px_i, py, image::Rgba([b8, g8, r8, a8]));
         }
     }
+    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)]))
+}
+
+fn bake_base_theme_ambient(t: &YoruTheme) -> Arc<gpui::RenderImage> {
+    let p: gpui::Rgba = t.primary.into();
+    let s: gpui::Rgba = t.secondary.into();
+    bake_radial_bubbles_image(&[
+        (0.10, 0.00, 0.66, 0.50, p.r, p.g, p.b, 0.14),
+        (0.95, 1.00, 0.50, 0.44, s.r, s.g, s.b, 0.10),
+    ])
+}
+
+fn bake_dynamic_ambient(r: f32, g: f32, b: f32) -> Arc<gpui::RenderImage> {
+    bake_radial_bubbles_image(&[
+        (0.58, 0.16, 0.59, 0.50, r, g, b, 0.27),
+        (0.15, 0.88, 0.44, 0.41, r, g, b, 0.15),
+    ])
 }
 
 fn detail_meta_card(
