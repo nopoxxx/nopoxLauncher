@@ -84,6 +84,7 @@
     torrentPath?: string;
     magnetUri?: string;
     existingGid?: string;
+    subdirName?: string;
   } | null>(null);
 
   // Setup.exe Installer Wizard modal state
@@ -250,11 +251,15 @@
     }
     if (selectFilesFirst && isMagnet) {
       uiAudio.playClick();
-      filePickerModal = { mode: "magnet", magnetUri: directUri };
+      filePickerModal = { mode: "magnet", magnetUri: directUri, subdirName: entry.title };
       return;
     }
     try {
-      await api.addDownloadUri(directUri, selectedDestDir || settings.defaultDownloadDir);
+      await api.addDownloadUri(
+        directUri,
+        selectedDestDir || settings.defaultDownloadDir,
+        entry.title
+      );
       uiAudio.playSuccess();
       onNotify(`${lang === "ru" ? "Скачивание начато:" : "Started:"} ${entry.title}`);
       await pollStatus();
@@ -781,7 +786,7 @@
                           title={hUri}
                           onclick={() => {
                             uiAudio.playClick();
-                            api.openExternalUrl(hUri);
+                            api.openExternalUrl(hUri).catch((e) => onNotify(String(e)));
                           }}
                         >
                           <ExternalLink class="w-3 h-3 text-[var(--accent)]" />
@@ -810,6 +815,7 @@
     torrentPath={filePickerModal.torrentPath ?? null}
     magnetUri={filePickerModal.magnetUri ?? null}
     existingGid={filePickerModal.existingGid ?? null}
+    subdirName={filePickerModal.subdirName ?? null}
     destDir={selectedDestDir || settings.defaultDownloadDir}
     {lang}
     onClose={() => (filePickerModal = null)}

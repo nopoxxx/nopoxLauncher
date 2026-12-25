@@ -89,6 +89,8 @@ impl DownloadManager {
             "--enable-dht=true",
             "--enable-peer-exchange=true",
             "--bt-enable-lpd=true",
+            "--bt-remove-unselected-file=true",
+            "--allow-overwrite=true",
             "--seed-time=0",
             "--continue=true",
             "--max-connection-per-server=8",
@@ -1168,6 +1170,52 @@ pub fn extract_archives_in_dir(dir: &str) -> Result<usize, String> {
         return Err("Архивов (.zip/.7z/.rar/.tar.*) для распаковки не найдено".to_string());
     }
     Ok(extracted)
+}
+
+/// Computes a clean per-download subdirectory inside `base_dir` so different versions/torrents
+/// with the same root folder name never collide on `.aria2` info-hash control files.
+pub fn resolve_download_subdir(base_dir: &str, hint: Option<&str>, uri: &str) -> String {
+    let base = PathBuf::from(base_dir.trim());
+    let sanitize = |raw: &str| -> String {
+        let s: String = raw
+            .chars()
+            .map(|c| {
+                if c == '/' || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' || c == '|' {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+        s.trim().trim_matches('.').chars().take(90).collect()
+    };
+
+    // Extract short btih hash from magnet URI if present so even identical titles with different hashes stay isolated
+    let short_hash = uri
+        .to_ascii_lowercase()
+        .split("btih:")
+        .nth(1)
+        .and_then(|rest| rest.split('&').next())
+        .map(|h| h.chars().take(8).collect::<String>())
+        .filter(|h| h.len() >= 6);
+
+    if let Some(title) = hint.map(str::trim).filter(|s| !s.is_empty()) {
+        let clean = sanitize(title);
+        if !clean.is_empty() {
+            let folder = if let Some(ref h) = short_hash {
+                format!("{clean} [{h}]")
+            } else {
+                clean
+            };
+            return base.join(folder).to_string_lossy().to_string();
+        }
+    }
+
+    if let Some(ref h) = short_hash {
+        return base.join(format!("torrent-{h}")).to_string_lossy().to_string();
+    }
+
+    base.to_string_lossy().to_string()
 }
 
 /// Scans a directory for both setup installers (`setup.exe` / `install.exe`) and regular executables.

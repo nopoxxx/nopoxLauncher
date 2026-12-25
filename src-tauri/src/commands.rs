@@ -611,11 +611,13 @@ pub async fn add_download_uri(
     state: State<'_, AppState>,
     uri: String,
     dest_dir: Option<String>,
+    subdir_name: Option<String>,
 ) -> Result<String, String> {
     let settings = state.db.get_settings()?;
-    let target_dir = dest_dir
+    let base_dir = dest_dir
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(settings.default_download_dir);
+    let target_dir = downloads::resolve_download_subdir(&base_dir, subdir_name.as_deref(), &uri);
     state
         .downloads
         .add_uri(
@@ -734,11 +736,13 @@ pub async fn prepare_magnet_files(
     state: State<'_, AppState>,
     uri: String,
     dest_dir: Option<String>,
+    subdir_name: Option<String>,
 ) -> Result<String, String> {
     let settings = state.db.get_settings()?;
-    let target_dir = dest_dir
+    let base_dir = dest_dir
         .filter(|s| !s.trim().is_empty())
         .unwrap_or(settings.default_download_dir);
+    let target_dir = downloads::resolve_download_subdir(&base_dir, subdir_name.as_deref(), &uri);
     state
         .downloads
         .prepare_magnet_files(
@@ -1058,6 +1062,50 @@ pub fn list_running_games(state: State<'_, AppState>) -> Vec<String> {
         .unwrap_or_default()
 }
 
+fn enriched_path_env() -> String {
+    let cur = std::env::var("PATH").unwrap_or_default();
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(home) = dirs::home_dir() {
+        let local_bin = home.join(".local/bin").to_string_lossy().to_string();
+        if !cur.split(':').any(|p| p == local_bin) {
+            parts.push(local_bin);
+        }
+    }
+    if !cur.is_empty() {
+        parts.push(cur);
+    } else {
+        parts.push("/usr/local/bin:/usr/bin:/bin".to_string());
+    }
+    parts.join(":")
+}
+
+fn spawn_detached(bin: &str, args: &[&str], path_env: &str) -> Result<(), String> {
+    std::process::Command::new(bin)
+        .args(args)
+        .env("PATH", path_env)
+        .env_remove("XDG_ACTIVATION_TOKEN")
+        .env_remove("DESKTOP_STARTUP_ID")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| format!("{bin}: {e}"))
+}
+
+fn binary_in_path(bin: &str, path_env: &str) -> bool {
+    for dir in path_env.split(':') {
+        if dir.is_empty() {
+            continue;
+        }
+        let candidate = std::path::Path::new(dir).join(bin);
+        if candidate.is_file() {
+            return true;
+        }
+    }
+    false
+}
+
 #[tauri::command]
 pub fn open_external(target: String) -> Result<(), String> {
     let trimmed = target.trim();
@@ -1065,6 +1113,7 @@ pub fn open_external(target: String) -> Result<(), String> {
         return Ok(());
     }
 
+    let path_env = enriched_path_env();
     let expanded = if let Some(rest) = trimmed.strip_prefix("~/") {
         if let Some(home) = dirs::home_dir() {
             home.join(rest).to_string_lossy().to_string()
@@ -1081,73 +1130,107 @@ pub fn open_external(target: String) -> Result<(), String> {
         || expanded.starts_with("magnet:");
 
     if !is_url {
-        let path = std::path::Path::new(&expanded);
-        let dir_to_open = if path.is_dir() {
-            Some(path.to_path_buf())
-        } else if path.is_file() {
-            path.parent().map(|p| p.to_path_buf())
-        } else {
-            None
-        };
-
-        if let Some(dir) = dir_to_open {
-            // Check whether xdg-mime default for inode/directory was hijacked by an IDE/editor (e.g. codium.desktop)
-            let default_mime = std::process::Command::new("xdg-mime")
-                .args(["query", "default", "inode/directory"])
-                .output()
-                .ok()
-                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
-                .unwrap_or_default();
-
-            let editor_hijack = default_mime.is_empty()
-                || ["code", "codium", "cursor", "zed", "kate", "vim", "nvim", "sublime"]
-                    .iter()
-                    .any(|ed| default_mime.contains(ed));
-
-            if editor_hijack {
-                let file_managers = [
-                    "nautilus",
-                    "dolphin",
-                    "thunar",
-                    "nemo",
-                    "pcmanfm-qt",
-                    "pcmanfm",
-                    "cosmic-files",
-                    "caja",
-                ];
-                for fm in file_managers {
-                    let exists = std::process::Command::new("which")
-                        .arg(fm)
-                        .output()
-                        .map(|o| o.status.success())
-                        .unwrap_or(false);
-                    if exists {
-                        std::process::Command::new(fm)
-                            .arg(&dir)
-                            .stdout(std::process::Stdio::null())
-                            .stderr(std::process::Stdio::null())
-                            .spawn()
-                            .map_err(|e| format!("Не удалось открыть папку через {fm}: {e}"))?;
-                        return Ok(());
-                    }
+        let mut path = std::path::PathBuf::from(&expanded);
+        if !path.exists() {
+            // Walk up to nearest existing parent (e.g. if download errored before creating subdir)
+            while let Some(parent) = path.parent() {
+                if parent.exists() {
+                    path = parent.to_path_buf();
+                    break;
                 }
+                path = parent.to_path_buf();
             }
+        }
+        let dir = if path.is_file() {
+            path.parent().unwrap_or(&path).to_path_buf()
+        } else {
+            path
+        };
+        let dir_str = dir.to_string_lossy().to_string();
 
-            std::process::Command::new("xdg-open")
-                .arg(&dir)
+        let default_mime = std::process::Command::new("xdg-mime")
+            .args(["query", "default", "inode/directory"])
+            .env("PATH", &path_env)
+            .output()
+            .ok()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_ascii_lowercase())
+            .unwrap_or_default();
+
+        // Direct fast-path for iNiR Files if configured as default
+        if default_mime.contains("inir-files") && binary_in_path("inir-files", &path_env) {
+            return spawn_detached("inir-files", &[&dir_str], &path_env);
+        }
+
+        let editor_hijack = default_mime.is_empty()
+            || ["code", "codium", "cursor", "zed", "kate", "vim", "nvim", "sublime"]
+                .iter()
+                .any(|ed| default_mime.contains(ed));
+
+        if !editor_hijack && binary_in_path("gio", &path_env) {
+            let status = std::process::Command::new("gio")
+                .args(["open", &dir_str])
+                .env("PATH", &path_env)
+                .env_remove("XDG_ACTIVATION_TOKEN")
+                .env_remove("DESKTOP_STARTUP_ID")
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
-                .spawn()
-                .map_err(|e| format!("Не удалось открыть папку '{}': {e}", dir.display()))?;
+                .status();
+            if status.map(|s| s.success()).unwrap_or(false) {
+                return Ok(());
+            }
+        }
+
+        for fm in [
+            "inir-files",
+            "nautilus",
+            "dolphin",
+            "thunar",
+            "nemo",
+            "pcmanfm-qt",
+            "pcmanfm",
+            "cosmic-files",
+            "caja",
+        ] {
+            if binary_in_path(fm, &path_env) {
+                return spawn_detached(fm, &[&dir_str], &path_env);
+            }
+        }
+
+        return spawn_detached("xdg-open", &[&dir_str], &path_env);
+    }
+
+    // URL opening: prefer `gio open` (honors user's default browser desktop entry cleanly on Wayland/niri)
+    if binary_in_path("gio", &path_env) {
+        let status = std::process::Command::new("gio")
+            .args(["open", &expanded])
+            .env("PATH", &path_env)
+            .env_remove("XDG_ACTIVATION_TOKEN")
+            .env_remove("DESKTOP_STARTUP_ID")
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if status.map(|s| s.success()).unwrap_or(false) {
             return Ok(());
         }
     }
 
-    std::process::Command::new("xdg-open")
-        .arg(&expanded)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|e| format!("Не удалось открыть '{expanded}' через xdg-open: {e}"))?;
-    Ok(())
+    // Fallback: try common browsers directly if xdg-open fails on minimal Wayland sessions
+    for browser in [
+        "helium-browser",
+        "zen-browser",
+        "firefox",
+        "librewolf",
+        "chromium",
+        "google-chrome-stable",
+        "brave",
+        "vivaldi-stable",
+    ] {
+        if binary_in_path(browser, &path_env) {
+            return spawn_detached(browser, &[&expanded], &path_env);
+        }
+    }
+
+    spawn_detached("xdg-open", &[&expanded], &path_env)
 }

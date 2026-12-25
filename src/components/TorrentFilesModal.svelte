@@ -22,6 +22,7 @@
     torrentPath = null,
     magnetUri = null,
     existingGid = null,
+    subdirName = null,
     destDir,
     lang,
     onClose,
@@ -32,6 +33,7 @@
     torrentPath?: string | null;
     magnetUri?: string | null;
     existingGid?: string | null;
+    subdirName?: string | null;
     destDir: string;
     lang: Lang;
     onClose: () => void;
@@ -218,7 +220,7 @@
         initSelection(res.files);
         loading = false;
       } else if (mode === "magnet" && magnetUri) {
-        const gid = await api.prepareMagnetFiles(magnetUri, destDir);
+        const gid = await api.prepareMagnetFiles(magnetUri, destDir, subdirName);
         activeGid = gid;
         await pollOnce(gid);
         if (loading) {

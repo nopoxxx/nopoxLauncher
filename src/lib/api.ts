@@ -172,8 +172,12 @@ export const api = {
   getGlobalStats: () => invoke<GlobalStats>("get_global_stats"),
 
   getAria2Status: () => invoke<Aria2Status>("get_aria2_status"),
-  addDownloadUri: (uri: string, destDir?: string | null) =>
-    invoke<string>("add_download_uri", { uri, destDir: destDir ?? null }),
+  addDownloadUri: (uri: string, destDir?: string | null, subdirName?: string | null) =>
+    invoke<string>("add_download_uri", {
+      uri,
+      destDir: destDir ?? null,
+      subdirName: subdirName ?? null,
+    }),
   pauseDownload: (gid: string) => invoke<void>("pause_download", { gid }),
   resumeDownload: (gid: string) => invoke<void>("resume_download", { gid }),
   removeDownload: (gid: string) => invoke<void>("remove_download", { gid }),
@@ -207,8 +211,12 @@ export const api = {
       destDir,
       selectedIndices,
     }),
-  prepareMagnetFiles: (uri: string, destDir?: string | null) =>
-    invoke<string>("prepare_magnet_files", { uri, destDir: destDir ?? null }),
+  prepareMagnetFiles: (uri: string, destDir?: string | null, subdirName?: string | null) =>
+    invoke<string>("prepare_magnet_files", {
+      uri,
+      destDir: destDir ?? null,
+      subdirName: subdirName ?? null,
+    }),
   pollTorrentFiles: (gid: string) =>
     invoke<TorrentFilesResult>("poll_torrent_files", { gid }),
   applyTorrentFileSelection: (gid: string, selectedIndices: number[], resume: boolean) =>
