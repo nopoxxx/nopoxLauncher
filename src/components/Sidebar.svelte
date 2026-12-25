@@ -6,11 +6,15 @@
     Gamepad2,
     Layers,
     Settings,
+    Skull,
     Sparkles,
+    Terminal,
     Trash2,
     Wrench,
     Zap,
   } from "lucide-svelte";
+  import { slide } from "svelte/transition";
+  import { resolveMediaSrc } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
   import { matchesSmartFilterConfig, parseCollectionFilter } from "../lib/smartFilters";
@@ -24,10 +28,15 @@
     palette,
     lang,
     gamesCount,
+    runningGame = null,
+    runningElapsedSec = 0,
     onSelectSection,
     onSelectCollection,
     onCreateCollection,
     onRequestDeleteCollection,
+    onOpenRunningGame,
+    onOpenRunningLogs,
+    onPanicKillRunning,
   }: {
     activeSection: NavSection;
     selectedCollectionId: string | null;
@@ -36,11 +45,34 @@
     palette: InirPalette;
     lang: Lang;
     gamesCount: number;
+    runningGame?: Game | null;
+    runningElapsedSec?: number;
     onSelectSection: (s: NavSection) => void;
     onSelectCollection: (id: string | null) => void;
     onCreateCollection: (name: string) => void;
     onRequestDeleteCollection: (col: Collection) => void;
+    onOpenRunningGame?: (gid: string) => void;
+    onOpenRunningLogs?: (gid: string) => void;
+    onPanicKillRunning?: (gid: string) => void;
   } = $props();
+
+  function formatSessionClock(sec: number): string {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+  }
+
+  const runningCoverSrc = $derived.by(() => {
+    if (!runningGame) return null;
+    if (runningGame.coverPath) return resolveMediaSrc(runningGame.coverPath);
+    if (runningGame.steamAppId) {
+      return `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${runningGame.steamAppId}/library_600x900.jpg`;
+    }
+    return null;
+  });
 
   function collectionMatchCount(col: Collection): number {
     const visible = games.filter((g) => !g.isHidden);
@@ -207,4 +239,73 @@
       </div>
     </div>
   </div>
+
+  <!-- Live "Now Playing" Session Capsule -->
+  {#if runningGame}
+    <div class="pt-3 border-t border-white/10" transition:slide={{ duration: 320 }}>
+      <div class="now-playing-card rounded-2xl p-3 flex flex-col gap-2.5">
+        <button
+          type="button"
+          class="flex items-center gap-2.5 text-left min-w-0 cursor-pointer group"
+          onclick={() => {
+            uiAudio.playClick();
+            runningGame && onOpenRunningGame?.(runningGame.id);
+          }}
+        >
+          <div class="w-10 h-12 rounded-lg overflow-hidden bg-black/50 border border-emerald-400/35 shrink-0 flex items-center justify-center">
+            {#if runningCoverSrc}
+              <img src={runningCoverSrc} alt={runningGame.title} class="w-full h-full object-cover" />
+            {:else}
+              <Gamepad2 class="w-4 h-4 text-emerald-300" />
+            {/if}
+          </div>
+          <div class="min-w-0 flex-1">
+            <div class="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+              <span class="inline-flex items-end gap-[2px] h-2.5">
+                <span class="live-eq-bar bg-emerald-400"></span>
+                <span class="live-eq-bar bg-emerald-300"></span>
+                <span class="live-eq-bar bg-emerald-400"></span>
+              </span>
+              <span>{lang === "ru" ? "В игре" : "Now Playing"}</span>
+            </div>
+            <div class="text-xs font-bold text-white truncate group-hover:text-emerald-200 transition-colors mt-0.5">
+              {runningGame.title}
+            </div>
+            <div class="text-[11px] font-mono text-emerald-200/80 mt-0.5">
+              {formatSessionClock(runningElapsedSec)}
+            </div>
+          </div>
+        </button>
+
+        <div class="flex items-center gap-1.5 text-[11px]">
+          {#if runningGame.targets.some((t) => t.runnerType !== "steam" && t.runnerType !== "prism")}
+            <button
+              type="button"
+              class="flex-1 glass-pill py-1.5 px-2 rounded-xl flex items-center justify-center gap-1 cursor-pointer"
+              title={lang === "ru" ? "Открыть логи" : "Open Logs"}
+              onclick={() => {
+                uiAudio.playClick();
+                runningGame && onOpenRunningLogs?.(runningGame.id);
+              }}
+            >
+              <Terminal class="w-3 h-3 text-[var(--accent)]" />
+              <span>{lang === "ru" ? "Логи" : "Logs"}</span>
+            </button>
+          {/if}
+          <button
+            type="button"
+            class="flex-1 glass-pill py-1.5 px-2 rounded-xl text-red-300 hover:bg-red-500/20 flex items-center justify-center gap-1 cursor-pointer"
+            title="Panic Kill"
+            onclick={() => {
+              uiAudio.playClick();
+              runningGame && onPanicKillRunning?.(runningGame.id);
+            }}
+          >
+            <Skull class="w-3 h-3" />
+            <span>Kill</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  {/if}
 </aside>

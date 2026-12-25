@@ -65,6 +65,7 @@
     collections,
     prismInstances,
     isRunning,
+    runningElapsedSec = 0,
     lang,
     onBack,
     onLaunch,
@@ -82,6 +83,7 @@
     collections: Collection[];
     prismInstances: PrismInstance[];
     isRunning: boolean;
+    runningElapsedSec?: number;
     lang: Lang;
     onBack: () => void;
     onLaunch: (gameId: string, targetId: string) => void;
@@ -479,6 +481,15 @@
     }
   }
 
+  function formatSessionClock(sec: number): string {
+    const s = Math.max(0, Math.floor(sec));
+    const h = Math.floor(s / 3600);
+    const m = Math.floor((s % 3600) / 60);
+    const r = s % 60;
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(r)}` : `${pad(m)}:${pad(r)}`;
+  }
+
   function encodedTitle() {
     return encodeURIComponent(game.title);
   }
@@ -487,7 +498,12 @@
 <!-- Single-screen scrollable Game Detail (ZERO TABS) -->
 <div {@attach smoothScroll} class="scroll-gpu h-full overflow-y-auto relative">
   <!-- Hero Banner 16:9 -->
-  <div class="detail-hero-enter paint-contain relative w-full h-[340px] overflow-hidden">
+  <div
+    class="detail-hero-enter paint-contain relative w-full h-[340px] overflow-hidden transition-shadow duration-500"
+    style={isRunning
+      ? "box-shadow: inset 0 -3px 0 0 rgba(52, 211, 153, 0.72), 0 12px 44px -18px rgba(16, 185, 129, 0.5);"
+      : ""}
+  >
     {#if heroSrc}
       <img
         src={heroSrc}
@@ -602,6 +618,18 @@
     <!-- Bottom Hero Title + Play / Debug / Logs / Panic Kill Row -->
     <div class="absolute bottom-6 left-8 right-8 flex flex-wrap items-end justify-between gap-6">
       <div class="flex flex-col gap-2.5 max-w-2xl">
+        {#if isRunning}
+          <div class="badge-pop-enter inline-flex items-center gap-2 self-start px-3 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/50 text-emerald-200 text-[11px] font-bold tracking-wide shadow-lg">
+            <span class="inline-flex items-end gap-[2px] h-3">
+              <span class="live-eq-bar bg-emerald-300"></span>
+              <span class="live-eq-bar bg-emerald-200"></span>
+              <span class="live-eq-bar bg-emerald-300"></span>
+            </span>
+            <span>{lang === "ru" ? "СЕЙЧАС В ИГРЕ" : "NOW PLAYING"}</span>
+            <span class="font-mono text-emerald-100">• {formatSessionClock(runningElapsedSec)}</span>
+          </div>
+        {/if}
+
         {#if logoSrc}
           <img
             src={logoSrc}
@@ -679,15 +707,27 @@
           <button
             type="button"
             disabled={!activeTarget || !activeTarget.isInstalled}
-            class="btn-primary px-7 py-3 rounded-2xl text-sm flex items-center gap-2 cursor-pointer disabled:opacity-45"
+            class="{isRunning
+              ? 'btn-live-running'
+              : 'btn-primary'} px-7 py-3 rounded-2xl text-sm flex items-center gap-2.5 cursor-pointer disabled:opacity-45"
             onclick={() => {
               if (!activeTarget) return;
               uiAudio.playLaunch();
               onLaunch(game.id, activeTarget.id);
             }}
           >
-            <Play class="w-4 h-4 fill-current" />
-            <span>{isRunning ? t(lang, "running") : t(lang, "play")}</span>
+            {#if isRunning}
+              <span class="inline-flex items-end gap-[2px] h-3.5">
+                <span class="live-eq-bar bg-black"></span>
+                <span class="live-eq-bar bg-black"></span>
+                <span class="live-eq-bar bg-black"></span>
+              </span>
+              <span>{t(lang, "running")}</span>
+              <span class="font-mono text-xs opacity-85">{formatSessionClock(runningElapsedSec)}</span>
+            {:else}
+              <Play class="w-4 h-4 fill-current" />
+              <span>{t(lang, "play")}</span>
+            {/if}
           </button>
 
           {#if activeTarget && activeTarget.runnerType !== "steam"}

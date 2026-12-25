@@ -122,7 +122,7 @@
   data-poster-game-id={game.id}
   class="{staggerIndex < 12 ? 'card-stagger' : ''} group relative rounded-2xl overflow-hidden cursor-pointer border border-white/10 bg-black/35 {isPlatinum
     ? 'holo-card'
-    : 'poster-card'} {compact ? 'w-40 shrink-0' : 'w-full'}"
+    : 'poster-card'} {isRunning ? 'poster-running' : ''} {compact ? 'w-40 shrink-0' : 'w-full'}"
   style="aspect-ratio: 2 / 3;{staggerIndex < 12 ? ` --card-idx: ${staggerIndex};` : ''}{isPlatinum
     ? ` transform: perspective(750px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(${hovering ? 1.03 : 1}); transition: transform ${hovering ? '90ms' : '520ms'} cubic-bezier(0.14, 0.88, 0.22, 1);`
     : ''}"
@@ -215,7 +215,12 @@
         </span>
       {/if}
       {#if isRunning}
-        <span class="text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emerald-500/90 text-black animate-pulse">
+        <span class="text-[10px] font-extrabold px-2 py-0.5 rounded-md bg-emerald-400/95 text-black flex items-center gap-1 shadow-lg">
+          <span class="inline-flex items-end gap-[1.5px] h-2.5">
+            <span class="live-eq-bar bg-black"></span>
+            <span class="live-eq-bar bg-black"></span>
+            <span class="live-eq-bar bg-black"></span>
+          </span>
           LIVE
         </span>
       {/if}

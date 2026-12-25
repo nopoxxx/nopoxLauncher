@@ -17,7 +17,12 @@
   import { uiAudio } from "./lib/audio";
   import { t } from "./lib/i18n";
   import type { SmartFilterConfig } from "./lib/smartFilters";
-  import { applyInirPalette, applyMotionPreset, setDynamicAmbientColor } from "./lib/theme";
+  import {
+    applyInirPalette,
+    applyMotionPreset,
+    resolveAmbientColorForGame,
+    setDynamicAmbientColor,
+  } from "./lib/theme";
   import type {
     AddLocalGameInput,
     AppSettings,
@@ -45,8 +50,25 @@
   let collections = $state<Collection[]>([]);
   let prismInstances = $state<PrismInstance[]>([]);
   let runningGameIds = $state<Set<string>>(new Set());
+  let runningStartedAt = $state<Record<string, number>>({});
+  let liveNowMs = $state(Date.now());
   let pinnedPatches = $state<Record<string, PinnedPatchInfo>>({});
   let syncing = $state(false);
+
+  const activeRunningGame = $derived.by(() => {
+    for (const id of runningGameIds) {
+      const found = games.find((g) => g.id === id);
+      if (found) return found;
+    }
+    return null;
+  });
+
+  const runningElapsedSec = $derived.by(() => {
+    if (!activeRunningGame) return 0;
+    const started = runningStartedAt[activeRunningGame.id];
+    if (!started) return 0;
+    return Math.max(0, Math.floor((liveNowMs - started) / 1000));
+  });
   let bulkArtBusy = $state(false);
   let bulkArtProgress = $state<BulkArtProgress | null>(null);
   let showAddModal = $state(false);
@@ -145,6 +167,15 @@
     games = g;
     collections = c;
     runningGameIds = new Set(r);
+    const now = Date.now();
+    const nextStarted = { ...runningStartedAt };
+    for (const rid of r) {
+      if (!nextStarted[rid]) nextStarted[rid] = now;
+    }
+    for (const k of Object.keys(nextStarted)) {
+      if (!runningGameIds.has(k)) delete nextStarted[k];
+    }
+    runningStartedAt = nextStarted;
   }
 
   async function handleSyncSteam() {
@@ -263,8 +294,34 @@
     }
   }
 
+  // 1-second session timer tick (runs ONLY while at least one game is active)
   $effect(() => {
-    if (activeSection !== "library" || selectedGameId !== null) {
+    if (runningGameIds.size === 0) return;
+    liveNowMs = Date.now();
+    const id = setInterval(() => {
+      liveNowMs = Date.now();
+    }, 1000);
+    return () => clearInterval(id);
+  });
+
+  // Soft "In-Game Aura": tint the app background with the running game's dominant cover color
+  $effect(() => {
+    if (!settings.dynamicAmbientEnabled) {
+      setDynamicAmbientColor(null);
+      return;
+    }
+    if (activeRunningGame) {
+      const rawCover =
+        activeRunningGame.coverPath ||
+        (activeRunningGame.steamAppId
+          ? `https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/${activeRunningGame.steamAppId}/library_600x900.jpg`
+          : null);
+      resolveAmbientColorForGame(activeRunningGame.id, rawCover, null, activeRunningGame.title)
+        .then((rgb) => {
+          if (activeRunningGame) setDynamicAmbientColor(rgb);
+        })
+        .catch(() => {});
+    } else if (activeSection !== "library" || selectedGameId !== null) {
       setDynamicAmbientColor(null);
     }
   });
@@ -326,9 +383,17 @@
 
         unlistenState = await api.onGameState((evt) => {
           const next = new Set(runningGameIds);
-          if (evt.state === "running") next.add(evt.gameId);
-          if (evt.state === "stopped" || evt.state === "crashed") next.delete(evt.gameId);
+          const nextStarted = { ...runningStartedAt };
+          if (evt.state === "running") {
+            next.add(evt.gameId);
+            if (!nextStarted[evt.gameId]) nextStarted[evt.gameId] = Date.now();
+          }
+          if (evt.state === "stopped" || evt.state === "crashed") {
+            next.delete(evt.gameId);
+            delete nextStarted[evt.gameId];
+          }
           runningGameIds = next;
+          runningStartedAt = nextStarted;
           if (evt.state === "crashed") {
             showToast(
               settings.language === "ru"
@@ -399,6 +464,8 @@
       {palette}
       lang={settings.language}
       gamesCount={games.filter((g) => !g.isHidden).length}
+      runningGame={activeRunningGame}
+      {runningElapsedSec}
       onSelectSection={(sec) => {
         activeSection = sec;
         selectedGameId = null;
@@ -414,6 +481,12 @@
       onRequestDeleteCollection={(col) => {
         pendingDeleteCol = col;
       }}
+      onOpenRunningGame={(gid) => {
+        selectedGameId = gid;
+        activeSection = "library";
+      }}
+      onOpenRunningLogs={(gid) => api.openLogWindow(gid).catch((e) => showToast(String(e)))}
+      onPanicKillRunning={handlePanicKill}
     />
 
     <main class="flex-1 h-full overflow-hidden relative">
@@ -430,6 +503,7 @@
                 {collections}
                 {prismInstances}
                 isRunning={runningGameIds.has(selectedGame.id)}
+                runningElapsedSec={runningGameIds.has(selectedGame.id) ? runningElapsedSec : 0}
                 lang={settings.language}
                 onBack={() => (selectedGameId = null)}
                 onLaunch={(gid, tid) => handleLaunchGame(gid, tid, false)}
