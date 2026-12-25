@@ -2609,16 +2609,25 @@ impl YoruApp {
                     .news_loaded_at
                     .map(|t0| t0.elapsed().as_secs_f32())
                     .unwrap_or(10.0);
+                let slide_p = (news_elapsed / 0.52).clamp(0.0, 1.0);
+                let slide_ease = 1.0 - (1.0 - slide_p).powi(3);
+                let mut news_list = div().flex().flex_col().gap_3();
+                if slide_p < 1.0 {
+                    news_list = news_list
+                        .overflow_hidden()
+                        .max_h(px(24.0 + slide_ease * 680.0));
+                }
                 for (idx, item) in self.game_news.iter().take(6).enumerate() {
-                    let delay = idx as f32 * 0.065;
+                    let delay = idx as f32 * 0.055;
                     let prog = ((news_elapsed - delay) / 0.42).clamp(0.0, 1.0);
                     let ease = 1.0 - (1.0 - prog).powi(3);
-                    let offset_y = (1.0 - ease) * 14.0;
+                    let offset_y = (1.0 - ease) * 10.0;
                     let url = item.url.clone();
-                    news_box = news_box.child(
+                    news_list = news_list.child(
                         div()
                             .id(SharedString::from(format!("news-{}", item.gid)))
-                            .mt(px(offset_y))
+                            .relative()
+                            .top(px(offset_y))
                             .opacity(ease)
                             .p_3p5()
                             .rounded_xl()
@@ -2677,6 +2686,7 @@ impl YoruApp {
                             }),
                     );
                 }
+                news_box = news_box.child(news_list);
             }
             left_col = left_col.child(news_box);
 
