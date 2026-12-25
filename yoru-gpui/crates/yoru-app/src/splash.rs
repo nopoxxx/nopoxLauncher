@@ -43,10 +43,14 @@ impl LaunchSplashView {
         let baseline_windows = snapshot_niri_window_ids();
         let gid = game.id.clone();
 
-        // Float this splash window on niri shortly after it maps
+        // Float, resize to exact 420x216, and center this splash window on niri as soon as it maps
         std::thread::spawn(|| {
-            std::thread::sleep(Duration::from_millis(90));
-            float_splash_on_niri();
+            for delay in [40, 80, 140, 240] {
+                std::thread::sleep(Duration::from_millis(delay));
+                if float_splash_on_niri() {
+                    break;
+                }
+            }
         });
 
         // Listen for game stop event so splash closes automatically
@@ -352,42 +356,38 @@ fn snapshot_niri_window_ids() -> HashSet<u64> {
     set
 }
 
-fn float_splash_on_niri() {
+fn float_splash_on_niri() -> bool {
     let Ok(out) = std::process::Command::new("niri")
         .args(["msg", "-j", "windows"])
         .output()
     else {
-        return;
+        return false;
     };
     let Ok(serde_json::Value::Array(arr)) = serde_json::from_slice(&out.stdout) else {
-        return;
+        return false;
     };
     for w in arr {
         let app_id = w["app_id"].as_str().unwrap_or("");
         if app_id == "dev.nopox.yoru.splash" {
             if let Some(id) = w["id"].as_u64() {
+                let id_str = id.to_string();
                 let _ = std::process::Command::new("niri")
-                    .args([
-                        "msg",
-                        "action",
-                        "move-window-to-floating",
-                        "--id",
-                        &id.to_string(),
-                    ])
+                    .args(["msg", "action", "move-window-to-floating", "--id", &id_str])
                     .status();
                 let _ = std::process::Command::new("niri")
-                    .args([
-                        "msg",
-                        "action",
-                        "center-window",
-                        "--id",
-                        &id.to_string(),
-                    ])
+                    .args(["msg", "action", "set-window-width", "--id", &id_str, "420"])
                     .status();
+                let _ = std::process::Command::new("niri")
+                    .args(["msg", "action", "set-window-height", "--id", &id_str, "216"])
+                    .status();
+                let _ = std::process::Command::new("niri")
+                    .args(["msg", "action", "center-window", "--id", &id_str])
+                    .status();
+                return true;
             }
-            break;
         }
     }
+    false
 }
 
 fn has_new_game_window_on_niri(baseline: &HashSet<u64>) -> bool {
