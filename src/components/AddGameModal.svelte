@@ -76,8 +76,8 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-  <div class="glass-panel-strong w-full max-w-lg rounded-3xl p-6 flex flex-col gap-5 shadow-2xl">
+<div class="modal-backdrop-enter fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="modal-card-enter glass-panel-strong w-full max-w-lg rounded-3xl p-6 flex flex-col gap-5 shadow-2xl">
     <div class="flex items-center justify-between">
       <h2 class="text-lg font-bold">{t(lang, "addLocalTitle")}</h2>
       <button type="button" class="p-1.5 rounded-xl hover:bg-white/10 cursor-pointer" onclick={onClose}>

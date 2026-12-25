@@ -239,7 +239,7 @@
     </div>
   </header>
 
-  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
+  <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
     <!-- 1. PROTONPLUS -->
     {#if activeTool === "proton"}
       <div class="max-w-5xl mx-auto flex flex-col gap-6 pb-10">

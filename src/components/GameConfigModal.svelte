@@ -165,8 +165,8 @@
   }
 </script>
 
-<div class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
-  <div class="glass-panel-strong w-full max-w-3xl max-h-[88vh] rounded-3xl p-6 flex flex-col gap-5 shadow-2xl">
+<div class="modal-backdrop-enter fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
+  <div class="modal-card-enter glass-panel-strong w-full max-w-3xl max-h-[88vh] rounded-3xl p-6 flex flex-col gap-5 shadow-2xl">
     <div class="flex items-center justify-between">
       <div>
         <h2 class="text-lg font-bold">

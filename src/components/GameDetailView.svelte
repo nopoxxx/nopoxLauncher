@@ -356,9 +356,9 @@
 </script>
 
 <!-- Single-screen scrollable GOG Galaxy Game Detail (ZERO TABS!) -->
-<div use:smoothScroll class="scroll-gpu h-full overflow-y-auto relative">
+<div {@attach smoothScroll} class="scroll-gpu h-full overflow-y-auto relative">
   <!-- Hero Banner 16:9 -->
-  <div class="paint-contain relative w-full h-[340px] overflow-hidden">
+  <div class="detail-hero-enter paint-contain relative w-full h-[340px] overflow-hidden">
     {#if heroSrc && !heroFailed}
       <img
         src={heroSrc}
@@ -587,7 +587,7 @@
   </div>
 
   <!-- Main Single-Screen Content Body -->
-  <div class="px-8 py-6 flex flex-col gap-6 max-w-7xl mx-auto">
+  <div class="detail-body-enter px-8 py-6 flex flex-col gap-6 max-w-7xl mx-auto">
     <!-- Meta Strip -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
       <div class="glass-panel rounded-2xl p-4 flex items-center gap-3.5">
@@ -1352,11 +1352,11 @@
 <!-- Achievement Auto-Screenshot Lightbox -->
 {#if shotLightbox}
   <div
-    class="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-8"
+    class="modal-backdrop-enter fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-8"
     role="dialog"
     aria-modal="true"
   >
-    <div class="glass-panel-strong max-w-4xl w-full rounded-3xl p-5 flex flex-col gap-3 shadow-2xl">
+    <div class="modal-card-enter glass-panel-strong max-w-4xl w-full rounded-3xl p-5 flex flex-col gap-3 shadow-2xl">
       <div class="flex items-center justify-between">
         <div class="text-sm font-bold flex items-center gap-2">
           <Trophy class="w-4 h-4 text-[var(--accent)]" />
@@ -1382,11 +1382,11 @@
 <!-- In-app News Reader Modal -->
 {#if activeNewsModal}
   <div
-    class="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
+    class="modal-backdrop-enter fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-6"
     role="dialog"
     aria-modal="true"
   >
-    <div class="glass-panel-strong w-full max-w-2xl max-h-[82vh] rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
+    <div class="modal-card-enter glass-panel-strong w-full max-w-2xl max-h-[82vh] rounded-3xl p-6 flex flex-col gap-4 shadow-2xl">
       <div class="flex items-start justify-between gap-4">
         <div class="flex flex-col gap-1">
           <span class="text-[11px] uppercase tracking-wider text-[var(--accent)] font-semibold">
@@ -1454,11 +1454,11 @@
 <!-- Move Game to Another Disk Modal -->
 {#if showMoveDiskModal && activeTarget}
   <div
-    class="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+    class="modal-backdrop-enter fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
     role="dialog"
     aria-modal="true"
   >
-    <div class="glass-panel-strong w-full max-w-lg rounded-3xl p-6 flex flex-col gap-4 shadow-2xl text-xs">
+    <div class="modal-card-enter glass-panel-strong w-full max-w-lg rounded-3xl p-6 flex flex-col gap-4 shadow-2xl text-xs">
       <div class="flex items-center justify-between">
         <h2 class="text-base font-bold flex items-center gap-2">
           <HardDrive class="w-4 h-4 text-[var(--accent)]" />

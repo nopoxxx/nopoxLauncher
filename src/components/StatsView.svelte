@@ -179,7 +179,7 @@
     </button>
   </header>
 
-  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
+  <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
     <div class="max-w-6xl mx-auto flex flex-col gap-6 pb-10">
       <!-- KPI Row -->
       <div class="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -378,12 +378,12 @@
 <!-- LAUNCHER WRAPPED INTERACTIVE SLIDE MODAL -->
 {#if showWrapped}
   <div
-    class="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6"
+    class="modal-backdrop-enter fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-6"
     role="dialog"
     aria-modal="true"
   >
     <div
-      class="glass-panel-strong w-full max-w-xl rounded-3xl p-7 flex flex-col justify-between min-h-[430px] shadow-2xl relative overflow-hidden"
+      class="modal-card-enter glass-panel-strong w-full max-w-xl rounded-3xl p-7 flex flex-col justify-between min-h-[430px] shadow-2xl relative overflow-hidden"
       style="background: radial-gradient(circle at 80% 10%, rgba(var(--rgb-primary), 0.3), transparent 55%), radial-gradient(circle at 15% 90%, rgba(var(--rgb-secondary), 0.25), transparent 55%), rgba(var(--rgb-surface-container), 0.96);"
     >
       <!-- Top bar -->

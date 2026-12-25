@@ -218,7 +218,7 @@
     </div>
   </header>
 
-  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
+  <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 py-6">
     <div class="max-w-6xl mx-auto flex flex-col gap-6 pb-10">
       {#if !status.installed}
         <div class="glass-panel rounded-2xl p-5 border border-amber-400/40 bg-amber-500/10 flex items-center gap-3 text-xs">

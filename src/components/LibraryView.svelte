@@ -380,7 +380,7 @@
   </div>
 
   <!-- Main scrollable content -->
-  <div use:smoothScroll class="scroll-gpu flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8">
+  <div {@attach smoothScroll} class="scroll-gpu flex-1 overflow-y-auto px-8 pb-10 flex flex-col gap-8">
     {#if games.length === 0}
       <div class="flex-1 flex flex-col items-center justify-center text-center max-w-md mx-auto py-20 gap-4">
         <div

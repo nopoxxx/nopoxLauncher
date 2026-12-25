@@ -100,6 +100,11 @@
   const selectedGame = $derived(
     selectedGameId ? games.find((g) => g.id === selectedGameId) ?? null : null
   );
+  const viewTransitionKey = $derived(
+    activeSection === "library" && selectedGame
+      ? `game:${selectedGame.id}`
+      : `section:${activeSection}:${selectedCollectionId ?? "all"}`
+  );
 
   function showToast(msg: string) {
     toast = msg;
@@ -285,90 +290,98 @@
     />
 
     <main class="flex-1 h-full overflow-hidden relative">
-      {#if activeSection === "library"}
-        {#if selectedGame}
-          <GameDetailView
-            game={selectedGame}
-            {collections}
-            {prismInstances}
-            isRunning={runningGameIds.has(selectedGame.id)}
-            lang={settings.language}
-            onBack={() => (selectedGameId = null)}
-            onLaunch={(gid, tid) => handleLaunchGame(gid, tid, false)}
-            onDebugLaunch={(gid, tid) => handleLaunchGame(gid, tid, true)}
-            onPanicKill={handlePanicKill}
-            onOpenLogs={(gid) => api.openLogWindow(gid).catch((e) => showToast(String(e)))}
-            onLaunchPrism={async (id) => {
-              try {
-                await api.launchPrismInstance(id);
-                await refreshAll();
-              } catch (e) {
-                showToast(String(e));
-              }
-            }}
-            onOpenPrismSettings={async (id) => {
-              try {
-                await api.openPrismSettings(id);
-              } catch (e) {
-                showToast(String(e));
-              }
-            }}
-            onGoToSettings={() => {
-              selectedGameId = null;
-              activeSection = "settings";
-            }}
-            onRefresh={refreshAll}
-            onOpenArtModal={(g) => (artModalGame = g)}
-            onNotify={showToast}
-          />
-        {:else}
-          <LibraryView
-            {games}
-            {collections}
-            {selectedCollectionId}
-            {runningGameIds}
-            lang={settings.language}
-            onOpenGame={(g) => (selectedGameId = g.id)}
-            onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
-            onOpenAddModal={() => (showAddModal = true)}
-            onSyncSteam={handleSyncSteam}
-          />
-        {/if}
-      {:else if activeSection === "stats"}
-        <StatsView
-          {games}
-          {prismInstances}
-          lang={settings.language}
-          onOpenGame={(gid) => {
-            selectedGameId = gid;
-            activeSection = "library";
-          }}
-        />
-      {:else if activeSection === "downloads"}
-        <DownloadsView
-          {settings}
-          lang={settings.language}
-          onNotify={showToast}
-          onOpenAddWithPrefill={(title, exePath) => {
-            addPrefillTitle = title;
-            addPrefillExe = exePath;
-            showAddModal = true;
-          }}
-        />
-      {:else if activeSection === "tools"}
-        <ToolsView lang={settings.language} onNotify={showToast} />
-      {:else}
-        <SettingsView
-          {settings}
-          {palette}
-          onSave={handleSaveSettings}
-          onPreviewOpacity={(op) => applyInirPalette(palette, op)}
-        />
-      {/if}
+      {#key viewTransitionKey}
+        <div
+          class="{activeSection === 'library' && selectedGame
+            ? 'game-open-enter'
+            : 'page-enter'} h-full w-full overflow-hidden"
+        >
+          {#if activeSection === "library"}
+            {#if selectedGame}
+              <GameDetailView
+                game={selectedGame}
+                {collections}
+                {prismInstances}
+                isRunning={runningGameIds.has(selectedGame.id)}
+                lang={settings.language}
+                onBack={() => (selectedGameId = null)}
+                onLaunch={(gid, tid) => handleLaunchGame(gid, tid, false)}
+                onDebugLaunch={(gid, tid) => handleLaunchGame(gid, tid, true)}
+                onPanicKill={handlePanicKill}
+                onOpenLogs={(gid) => api.openLogWindow(gid).catch((e) => showToast(String(e)))}
+                onLaunchPrism={async (id) => {
+                  try {
+                    await api.launchPrismInstance(id);
+                    await refreshAll();
+                  } catch (e) {
+                    showToast(String(e));
+                  }
+                }}
+                onOpenPrismSettings={async (id) => {
+                  try {
+                    await api.openPrismSettings(id);
+                  } catch (e) {
+                    showToast(String(e));
+                  }
+                }}
+                onGoToSettings={() => {
+                  selectedGameId = null;
+                  activeSection = "settings";
+                }}
+                onRefresh={refreshAll}
+                onOpenArtModal={(g) => (artModalGame = g)}
+                onNotify={showToast}
+              />
+            {:else}
+              <LibraryView
+                {games}
+                {collections}
+                {selectedCollectionId}
+                {runningGameIds}
+                lang={settings.language}
+                onOpenGame={(g) => (selectedGameId = g.id)}
+                onQuickPlay={(g) => handleLaunchGame(g.id, g.defaultTargetId, false)}
+                onOpenAddModal={() => (showAddModal = true)}
+                onSyncSteam={handleSyncSteam}
+              />
+            {/if}
+          {:else if activeSection === "stats"}
+            <StatsView
+              {games}
+              {prismInstances}
+              lang={settings.language}
+              onOpenGame={(gid) => {
+                selectedGameId = gid;
+                activeSection = "library";
+              }}
+            />
+          {:else if activeSection === "downloads"}
+            <DownloadsView
+              {settings}
+              lang={settings.language}
+              onNotify={showToast}
+              onOpenAddWithPrefill={(title, exePath) => {
+                addPrefillTitle = title;
+                addPrefillExe = exePath;
+                showAddModal = true;
+              }}
+            />
+          {:else if activeSection === "tools"}
+            <ToolsView lang={settings.language} onNotify={showToast} />
+          {:else}
+            <SettingsView
+              {settings}
+              {palette}
+              onSave={handleSaveSettings}
+              onPreviewOpacity={(op) => applyInirPalette(palette, op)}
+            />
+          {/if}
+        </div>
+      {/key}
 
       {#if toast}
         <div
-          class="fixed bottom-6 right-6 z-50 glass-panel-strong px-4 py-3 rounded-2xl text-xs font-medium shadow-2xl border border-[var(--accent)]/40 max-w-md"
+          class="modal-card-enter fixed bottom-6 right-6 z-50 glass-panel-strong px-4 py-3 rounded-2xl text-xs font-medium shadow-2xl border border-[var(--accent)]/40 max-w-md"
         >
           {toast}
         </div>
