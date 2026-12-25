@@ -110,7 +110,6 @@ struct YoruApp {
     // 240Hz Dynamic Ambient Background (hardware bilinear dithered radial textures, 1:1 with app.css)
     ambient_cache: HashMap<String, (f32, f32, f32)>,
     ambient_base_img: Arc<gpui::RenderImage>,
-    matte_grain_img: Arc<gpui::RenderImage>,
     ambient_img_a: Option<Arc<gpui::RenderImage>>,
     ambient_img_b: Option<Arc<gpui::RenderImage>>,
     ambient_op_a: f32,
@@ -178,7 +177,6 @@ impl YoruApp {
             &settings.surface_style,
         );
         let ambient_base_img = bake_base_theme_ambient(&theme);
-        let matte_grain_img = bake_matte_grain_texture();
         let prism_instances = prism::list_prism_instances(&settings);
         let games = db.list_games().unwrap_or_default();
         let collections = db.list_collections().unwrap_or_default();
@@ -283,7 +281,6 @@ impl YoruApp {
             card_hover_t: HashMap::new(),
             ambient_cache: HashMap::new(),
             ambient_base_img,
-            matte_grain_img,
             ambient_img_a: None,
             ambient_img_b: None,
             ambient_op_a: 0.0,
@@ -1731,10 +1728,12 @@ impl YoruApp {
             .flex()
             .flex_col();
 
-        // 1. Hero Banner (340px, 1:1 with v0.2.5 GameDetailView.svelte)
+        // 1. Hero Banner (340px fixed, flex_shrink_0 so it NEVER shifts when news loads!)
         let mut hero = div()
             .w_full()
             .h(px(340.0))
+            .min_h(px(340.0))
+            .flex_shrink_0()
             .relative()
             .overflow_hidden()
             .bg(t.surface_high);
@@ -3336,7 +3335,7 @@ impl YoruApp {
         }
 
         body = body.child(div().flex().gap_6().child(left_col).child(right_col));
-        page.child(div().w_full().flex().justify_center().child(body))
+        page.child(div().w_full().flex_shrink_0().flex().justify_center().child(body))
     }
 
     fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -4302,7 +4301,6 @@ impl Render for YoruApp {
         let amb_a = self.ambient_img_a.clone();
         let amb_b = self.ambient_img_b.clone();
         let surface_style = self.settings.surface_style.as_str();
-        let matte_grain = self.matte_grain_img.clone();
 
         let mut root = div()
             .track_focus(&self.focus_handle)
@@ -4321,13 +4319,20 @@ impl Render for YoruApp {
             .relative()
             .bg(t.surface_dim)
             .text_color(t.text_primary)
-            // Glass / Matte Glass surface material finish layers
+            // Procedural Glass / Matte Glass optical surface effects (zero bitmap textures)
             .when(surface_style == "glass", |el| {
                 el.child(
                     div().absolute().inset_0().bg(linear_gradient(
-                        145.0,
-                        linear_color_stop(rgba(0xffffff16), 0.0),
-                        linear_color_stop(rgba(0xffffff00), 0.42),
+                        140.0,
+                        linear_color_stop(rgba(0xffffff1a), 0.0),
+                        linear_color_stop(rgba(0xffffff00), 0.38),
+                    )),
+                )
+                .child(
+                    div().absolute().inset_0().bg(linear_gradient(
+                        320.0,
+                        linear_color_stop(rgba(0xffffff0d), 0.0),
+                        linear_color_stop(rgba(0xffffff00), 0.30),
                     )),
                 )
                 .child(
@@ -4337,17 +4342,32 @@ impl Render for YoruApp {
                         .left_0()
                         .right_0()
                         .h(px(1.0))
-                        .bg(rgba(0xffffff2e)),
+                        .bg(rgba(0xffffff38)),
                 )
             })
             .when(surface_style == "matte", |el| {
-                el.child(div().absolute().inset_0().bg(rgba(0xeef1ff0b)))
+                // Multi-layer satin frost diffusion + soft inner edge scattering (pure procedural)
+                el.child(div().absolute().inset_0().bg(rgba(0xe8ecfa10)))
                     .child(
-                        div().absolute().inset_0().opacity(0.055).child(
-                            img(matte_grain)
-                                .size_full()
-                                .object_fit(gpui::ObjectFit::Cover),
-                        ),
+                        div().absolute().inset_0().bg(linear_gradient(
+                            180.0,
+                            linear_color_stop(rgba(0xffffff12), 0.0),
+                            linear_color_stop(rgba(0x0b0d141c), 1.0),
+                        )),
+                    )
+                    .child(
+                        div().absolute().inset_0().bg(linear_gradient(
+                            135.0,
+                            linear_color_stop(rgba(0xf0f4ff0c), 0.0),
+                            linear_color_stop(rgba(0xffffff00), 0.55),
+                        )),
+                    )
+                    .child(
+                        div().absolute().inset_0().bg(linear_gradient(
+                            315.0,
+                            linear_color_stop(rgba(0x00000018), 0.0),
+                            linear_color_stop(rgba(0x00000000), 0.45),
+                        )),
                     )
                     .child(
                         div()
@@ -4356,7 +4376,7 @@ impl Render for YoruApp {
                             .left_0()
                             .right_0()
                             .h(px(1.0))
-                            .bg(rgba(0xffffff1a)),
+                            .bg(rgba(0xffffff1c)),
                     )
             })
             // Silky-smooth 640x360 radial ambient bubbles:
@@ -4557,21 +4577,6 @@ fn compute_logo_box(path: &std::path::Path, max_h: f32, max_w: f32) -> (f32, f32
         }
     }
     (360.0, max_h)
-}
-
-fn bake_matte_grain_texture() -> Arc<gpui::RenderImage> {
-    const W: u32 = 384;
-    const H: u32 = 384;
-    let mut buf = image::RgbaImage::new(W, H);
-    let mut seed: u32 = 0x9e37_79b9;
-    for py in 0..H {
-        for px_i in 0..W {
-            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
-            let n = ((seed >> 24) as u8).saturating_add(120);
-            buf.put_pixel(px_i, py, image::Rgba([n, n, n, 255]));
-        }
-    }
-    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(buf)]))
 }
 
 fn bake_radial_bubbles_image(
