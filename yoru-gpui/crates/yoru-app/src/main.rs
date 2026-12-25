@@ -5,9 +5,9 @@ mod theme;
 use assets::{EmbeddedSprites, YoruAssets};
 use gpui::{
     div, img, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba, size,
-    svg, App, Bounds, Context, FocusHandle, Focusable, KeyDownEvent, Render, ScrollDelta,
-    ScrollHandle, ScrollEvent, SharedString, Window, WindowBackgroundAppearance, WindowBounds,
-    WindowOptions,
+    svg, App, Bounds, Context, FocusHandle, Focusable, Hsla, KeyDownEvent, MouseButton,
+    MouseDownEvent, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
 use mascot::{render_math_cat, CatAnimState};
 use std::collections::{HashMap, HashSet};
@@ -18,9 +18,14 @@ use yoru_core::art_cache;
 use yoru_core::audio_viz::AudioVizManager;
 use yoru_core::db::Database;
 use yoru_core::discord_rpc::DiscordRpc;
+use yoru_core::disks;
 use yoru_core::events::{EventBus, YoruEvent};
-use yoru_core::importers::{prism, steam};
-use yoru_core::models::{AppSettings, Collection, Game, InirPalette, PrismInstance};
+use yoru_core::importers::{external, prism, steam};
+use yoru_core::models::{
+    AppSettings, Collection, DiskLibraryInfo, ExternalLauncherGame, Game, InirPalette,
+    PrismInstance, ShaderCacheEntry,
+};
+use yoru_core::prefix_tools;
 use yoru_core::runners::{launch_game_target, panic_kill_game, RunningTracker};
 use yoru_core::theme_sync;
 
@@ -98,6 +103,19 @@ struct YoruApp {
     hovered_card_key: Option<String>,
     card_hover_t: HashMap<String, f32>,
 
+    // 240Hz Dynamic Ambient Background
+    ambient_cache: HashMap<String, (f32, f32, f32)>,
+    ambient_target: (f32, f32, f32, f32),  // r, g, b (0..1), alpha
+    ambient_current: (f32, f32, f32, f32), // smoothly lerped at 240Hz
+
+    // Card Right-Click Context Menu
+    ctx_menu: Option<(String, f32, f32)>, // (game_id, x, y)
+
+    // Tools Screen Data
+    disks_info: Vec<DiskLibraryInfo>,
+    shader_caches: Vec<ShaderCacheEntry>,
+    external_games: Vec<ExternalLauncherGame>,
+
     // Mathematical Cat Mascot State (continuous spring targets)
     mascot_enabled: bool,
     mascot_bubbles: bool,
@@ -135,7 +153,13 @@ impl YoruApp {
         let collections = db.list_collections().unwrap_or_default();
         let running_ids: HashSet<String> = tracker.list_running().into_iter().collect();
 
-        art_cache::prefetch_missing_steam_covers(games.clone(), events.clone());
+        art_cache::prefetch_missing_covers(
+            games.clone(),
+            settings.steamgriddb_api_key.clone(),
+            events.clone(),
+        );
+        let disks_info = disks::list_library_disks(&settings.library_disks);
+        let shader_caches = prefix_tools::list_shader_caches(&db, &settings).unwrap_or_default();
 
         if settings.audio_wave_enabled {
             audio_viz.set_enabled(events.clone(), true);
@@ -219,6 +243,13 @@ impl YoruApp {
             page_enter_t: 0.0,
             hovered_card_key: None,
             card_hover_t: HashMap::new(),
+            ambient_cache: HashMap::new(),
+            ambient_target: (0.7, 0.59, 1.0, 0.0),
+            ambient_current: (0.7, 0.59, 1.0, 0.0),
+            ctx_menu: None,
+            disks_info,
+            shader_caches,
+            external_games: Vec::new(),
             mascot_enabled: true,
             mascot_bubbles: true,
             pet_t: 0.0,
@@ -285,7 +316,14 @@ impl YoruApp {
             target > 0.5 || *v > 0.01
         });
 
-        // 4. Mathematical cat continuous morphing (pet_t, panic_t)
+        // 4. 240Hz Dynamic Ambient RGB+Alpha smooth crossfade
+        let amb_alpha = 1.0 - (-dt * 4.2).exp();
+        self.ambient_current.0 += (self.ambient_target.0 - self.ambient_current.0) * amb_alpha;
+        self.ambient_current.1 += (self.ambient_target.1 - self.ambient_current.1) * amb_alpha;
+        self.ambient_current.2 += (self.ambient_target.2 - self.ambient_current.2) * amb_alpha;
+        self.ambient_current.3 += (self.ambient_target.3 - self.ambient_current.3) * amb_alpha;
+
+        // 5. Mathematical cat continuous morphing (pet_t, panic_t)
         let want_pet = self
             .pet_until
             .map(|u| now < u)
@@ -319,6 +357,33 @@ impl YoruApp {
         self.scroll_target_y = (self.scroll_target_y + delta_y * 1.15).clamp(0.0, max_y);
         cx.stop_propagation();
         cx.notify();
+    }
+
+    fn update_ambient_for_game(&mut self, game: Option<&Game>) {
+        if !self.settings.dynamic_ambient_enabled {
+            self.ambient_target.3 = 0.0;
+            return;
+        }
+        let Some(g) = game else {
+            self.ambient_target.3 = 0.0;
+            return;
+        };
+        if let Some(&(r, gr, b)) = self.ambient_cache.get(&g.id) {
+            self.ambient_target = (r, gr, b, 0.24);
+            return;
+        }
+        let rgb_opt = art_cache::resolve_local_cover(g)
+            .and_then(|p| art_cache::extract_dominant_rgb(&p));
+        let (r, gr, b) = if let Some((r8, g8, b8)) = rgb_opt {
+            (r8 as f32 / 255.0, g8 as f32 / 255.0, b8 as f32 / 255.0)
+        } else {
+            // Deterministic tasteful hue fallback from title
+            let h: u32 = g.title.bytes().fold(0u32, |acc, x| acc.wrapping_mul(31).wrapping_add(x as u32));
+            let c: gpui::Rgba = gpui::hsla(((h % 360) as f32) / 360.0, 0.65, 0.55, 1.0).into();
+            (c.r, c.g, c.b)
+        };
+        self.ambient_cache.insert(g.id.clone(), (r, gr, b));
+        self.ambient_target = (r, gr, b, 0.24);
     }
 
     fn refresh_data(&mut self) {
@@ -508,7 +573,11 @@ impl YoruApp {
             .flatten();
             let _ = view.update(cx, |app, cx| {
                 app.refresh_data();
-                art_cache::prefetch_missing_steam_covers(app.games.clone(), events);
+                art_cache::prefetch_missing_covers(
+                    app.games.clone(),
+                    app.settings.steamgriddb_api_key.clone(),
+                    events,
+                );
                 match res {
                     Some(Ok(r)) => app.toast(format!(
                         "Steam: +{} новых, {} обновлено",
@@ -533,6 +602,8 @@ impl YoruApp {
     ) -> impl IntoElement {
         let t = &self.theme;
         let game_clone = g.clone();
+        let game_hover = g.clone();
+        let game_ctx_id = g.id.clone();
         let card_key = format!("{key_prefix}-{}", g.id);
         let hover_key = card_key.clone();
         let hover_t = self.card_hover_t.get(&card_key).copied().unwrap_or(0.0);
@@ -565,12 +636,29 @@ impl YoruApp {
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.hovered_card_key = Some(hover_key.clone());
+                    this.update_ambient_for_game(Some(&game_hover));
                 } else if this.hovered_card_key.as_deref() == Some(hover_key.as_str()) {
                     this.hovered_card_key = None;
+                    if this.selected_game_id.is_none() && this.running_ids.is_empty() {
+                        this.update_ambient_for_game(None);
+                    }
                 }
                 cx.notify();
             }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.ctx_menu = Some((
+                        game_ctx_id.clone(),
+                        f32::from(ev.position.x),
+                        f32::from(ev.position.y),
+                    ));
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
             .on_click(cx.listener(move |this, _, _, cx| {
+                this.ctx_menu = None;
                 this.open_game(&game_clone, cx);
             }));
 
@@ -579,6 +667,7 @@ impl YoruApp {
                 img(path)
                     .w_full()
                     .h_full()
+                    .rounded_2xl()
                     .object_fit(gpui::ObjectFit::Cover),
             );
         } else if is_mc {
@@ -586,12 +675,14 @@ impl YoruApp {
                 img(self.sprites.mc_poster.clone())
                     .w_full()
                     .h_full()
+                    .rounded_2xl()
                     .object_fit(gpui::ObjectFit::Cover),
             );
         } else {
             card = card.child(
                 div()
                     .size_full()
+                    .rounded_2xl()
                     .flex()
                     .items_center()
                     .justify_center()
@@ -630,7 +721,7 @@ impl YoruApp {
                 .child(runner_badge),
         );
 
-        // Smooth bottom gradient scrim
+        // Smooth bottom gradient scrim (rounded_b_2xl matches poster radius!)
         card.child(
             div()
                 .absolute()
@@ -640,6 +731,7 @@ impl YoruApp {
                 .pt_10()
                 .pb_2()
                 .px_3()
+                .rounded_b_2xl()
                 .bg(linear_gradient(
                     180.0,
                     linear_color_stop(rgba(0x090a0f00), 0.0),
@@ -1674,6 +1766,67 @@ impl YoruApp {
             }
         }
 
+        // Prefix & Folder Tools (from v0.2.5 GameDetailView)
+        if let Some(active_target) = game
+            .default_target_id
+            .as_deref()
+            .and_then(|tid| game.targets.iter().find(|tg| tg.id == tid))
+            .or_else(|| game.targets.first())
+            .cloned()
+        {
+            if !is_mc {
+                let mut tools_row = div().flex().flex_wrap().gap_2();
+                let mut tool_defs: Vec<(&str, &str)> = vec![("open_game_dir", "Папка игры")];
+                if active_target.wine_prefix.is_some() {
+                    tool_defs.extend([
+                        ("winecfg", "winecfg"),
+                        ("winetricks", "winetricks"),
+                        ("terminal", "Терминал (kitty)"),
+                        ("wineserver_kill", "wineserver -k"),
+                    ]);
+                }
+                for (tool_id, label) in tool_defs {
+                    let tgt = active_target.clone();
+                    tools_row = tools_row.child(
+                        div()
+                            .id(SharedString::from(format!("pfx-{tool_id}")))
+                            .px_3()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .text_color(t.text_primary)
+                            .hover(|s| s.border_color(t.primary_alpha(0.5)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match prefix_tools::run_prefix_tool(&tgt, tool_id) {
+                                    Ok(_) => this.toast(format!("Выполнено: {label}")),
+                                    Err(e) => this.toast(e),
+                                }
+                                cx.notify();
+                            }))
+                            .child(label),
+                    );
+                }
+                body = body.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(t.text_secondary)
+                                .child("ИНСТРУМЕНТЫ ИГРЫ И ПРЕФИКСА"),
+                        )
+                        .child(tools_row),
+                );
+            }
+        }
+
         if is_mc && !self.prism_instances.is_empty() {
             let mut list = div().flex().flex_col().gap_2().child(
                 div()
@@ -1854,11 +2007,13 @@ impl YoruApp {
 
     fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        div()
+        let mut page = div()
             .id("tools-scroll")
             .flex_1()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
             .p_8()
             .flex()
             .flex_col()
@@ -1869,8 +2024,174 @@ impl YoruApp {
                     .font_weight(gpui::FontWeight::EXTRA_BOLD)
                     .text_color(t.text_primary)
                     .child("Инструменты"),
-            )
-            .child(
+            );
+
+        // 1. Steam Sync + External Launchers (Lutris / Heroic)
+        page = page.child(
+            div()
+                .p_5()
+                .rounded_2xl()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.text_primary)
+                                        .child("Синхронизация Steam и импорт (Lutris / Heroic)"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .child("Обновление библиотеки Steam, обложек SSD и перенос игр из Lutris/Heroic"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .id("tools-scan-ext")
+                                        .px_3()
+                                        .py_2()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .bg(t.surface_high)
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            match external::scan_external_launchers(&this.db) {
+                                                Ok(list) => {
+                                                    let n = list.len();
+                                                    this.external_games = list;
+                                                    this.toast(format!("Найдено в Lutris/Heroic: {n}"));
+                                                }
+                                                Err(e) => this.toast(e),
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child("Сканировать Lutris / Heroic"),
+                                )
+                                .child(
+                                    div()
+                                        .id("tools-sync-steam")
+                                        .px_4()
+                                        .py_2()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .bg(t.primary)
+                                        .text_color(t.on_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.trigger_steam_sync(cx);
+                                        }))
+                                        .child("Синхр. Steam"),
+                                ),
+                        ),
+                )
+                .when(!self.external_games.is_empty(), |el| {
+                    let count = self.external_games.len();
+                    el.child(
+                        div()
+                            .pt_2()
+                            .border_t_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(format!("Готово к импорту: {count} игр")),
+                            )
+                            .child(
+                                div()
+                                    .id("tools-import-ext")
+                                    .px_3()
+                                    .py_1()
+                                    .rounded_lg()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .bg(t.primary)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let items = this.external_games.clone();
+                                        match external::import_external_games(&this.db, &items) {
+                                            Ok(n) => {
+                                                this.external_games.clear();
+                                                this.refresh_data();
+                                                this.toast(format!("Импортировано игр: {n}"));
+                                            }
+                                            Err(e) => this.toast(e),
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child("Импортировать все"),
+                            ),
+                    )
+                }),
+        );
+
+        // 2. Disks Breakdown
+        if !self.disks_info.is_empty() {
+            let mut dlist = div().flex().flex_col().gap_2();
+            for d in &self.disks_info {
+                let used = d.total_bytes.saturating_sub(d.free_bytes);
+                let pct = if d.total_bytes > 0 {
+                    (used as f32 / d.total_bytes as f32).clamp(0.02, 1.0)
+                } else {
+                    0.0
+                };
+                dlist = dlist.child(
+                    div()
+                        .p_3()
+                        .rounded_xl()
+                        .bg(t.surface_high)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .flex()
+                                .justify_between()
+                                .text_xs()
+                                .child(div().text_color(t.text_primary).child(d.path.clone()))
+                                .child(div().text_color(t.text_secondary).child(format!(
+                                    "Свободно {} из {}",
+                                    format_bytes(d.free_bytes as i64),
+                                    format_bytes(d.total_bytes as i64)
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(5.0))
+                                .rounded_full()
+                                .bg(t.surface_dim)
+                                .child(div().h_full().w(relative(pct)).rounded_full().bg(t.primary)),
+                        ),
+                );
+            }
+            page = page.child(
                 div()
                     .p_5()
                     .rounded_2xl()
@@ -1878,44 +2199,93 @@ impl YoruApp {
                     .border_1()
                     .border_color(t.border_subtle)
                     .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child("Диски библиотеки"),
+                    )
+                    .child(dlist),
+            );
+        }
+
+        // 3. Shader Caches
+        let mut slist = div().flex().flex_col().gap_2();
+        for sc in self.shader_caches.iter().take(12) {
+            let gid = sc.game_id.clone();
+            slist = slist.child(
+                div()
+                    .p_3()
+                    .rounded_xl()
+                    .bg(t.surface_high)
+                    .flex()
                     .items_center()
                     .justify_between()
                     .child(
                         div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.text_primary)
-                                    .child("Синхронизация Steam и обложек"),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child("Импорт установленных и облачных игр Steam + кэш постеров на SSD"),
-                            ),
+                            .text_xs()
+                            .text_color(t.text_primary)
+                            .child(format!(
+                                "{} • {}",
+                                sc.game_title,
+                                format_bytes(sc.total_bytes as i64)
+                            )),
                     )
                     .child(
                         div()
-                            .id("tools-sync-steam")
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
+                            .id(SharedString::from(format!("clear-sh-{}", sc.game_id)))
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
                             .cursor_pointer()
                             .text_xs()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .bg(t.primary)
-                            .text_color(t.on_primary)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.trigger_steam_sync(cx);
+                            .bg(t.error_alpha(0.2))
+                            .text_color(t.error)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                match prefix_tools::clear_shader_cache(&this.db, &this.settings, &gid) {
+                                    Ok(freed) => {
+                                        this.shader_caches = prefix_tools::list_shader_caches(
+                                            &this.db,
+                                            &this.settings,
+                                        )
+                                        .unwrap_or_default();
+                                        this.toast(format!(
+                                            "Очищено шейдеров: {}",
+                                            format_bytes(freed as i64)
+                                        ));
+                                    }
+                                    Err(e) => this.toast(e),
+                                }
+                                cx.notify();
                             }))
-                            .child("Синхр. Steam"),
+                            .child("Очистить"),
                     ),
-            )
+            );
+        }
+        page = page.child(
+            div()
+                .p_5()
+                .rounded_2xl()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child(format!("Кэш шейдеров ({})", self.shader_caches.len())),
+                )
+                .child(slist),
+        );
+
+        page
     }
 
     fn render_downloads(&self) -> impl IntoElement {
@@ -2115,9 +2485,28 @@ impl Render for YoruApp {
         let ease = 1.0 - (1.0 - self.page_enter_t).powi(3);
         let slide_y = (1.0 - ease) * 14.0;
 
+        // 240Hz Dynamic Ambient background wash
+        let (ar, ag, ab, aa) = self.ambient_current;
+        let ambient_hsla: Hsla = gpui::Rgba {
+            r: ar,
+            g: ag,
+            b: ab,
+            a: aa,
+        }
+        .into();
+
         let mut root = div()
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(Self::handle_key_down))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if this.ctx_menu.is_some() {
+                        this.ctx_menu = None;
+                        cx.notify();
+                    }
+                }),
+            )
             .size_full()
             .flex()
             .relative()
@@ -2132,6 +2521,15 @@ impl Render for YoruApp {
                     .flex()
                     .flex_col()
                     .overflow_hidden()
+                    .when(aa > 0.005, |el| {
+                        el.child(
+                            div().absolute().inset_0().bg(linear_gradient(
+                                135.0,
+                                linear_color_stop(ambient_hsla, 0.0),
+                                linear_color_stop(rgba(0x00000000), 0.72),
+                            )),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -2148,6 +2546,106 @@ impl Render for YoruApp {
                         |el| el.child(self.render_audio_wave()),
                     ),
             );
+
+        // Card Right-Click Context Menu
+        if let Some((ref cid, mx, my)) = self.ctx_menu.clone() {
+            if let Some(cg) = self.games.iter().find(|g| &g.id == cid).cloned() {
+                let g_play = cg.clone();
+                let gid_pin = cg.id.clone();
+                let gid_hide = cg.id.clone();
+                let gid_del = cg.id.clone();
+                let pin_lbl = if cg.is_pinned { "Открепить" } else { "Закрепить" };
+                let hide_lbl = if cg.is_hidden { "Показать" } else { "Скрыть" };
+
+                root = root.child(
+                    div()
+                        .absolute()
+                        .left(px(mx.min(1140.0)))
+                        .top(px(my.min(680.0)))
+                        .w(px(196.0))
+                        .p_2()
+                        .rounded_2xl()
+                        .bg(rgb(0x181b28))
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("ctx-play")
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.primary)
+                                .hover(|s| s.bg(t.primary_alpha(0.18)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ctx_menu = None;
+                                    this.launch_game(&g_play, cx);
+                                }))
+                                .child("▶ Играть"),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-pin")
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .hover(|s| s.bg(t.surface_high))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ctx_menu = None;
+                                    let _ = this.db.toggle_pin(&gid_pin);
+                                    this.refresh_data();
+                                    cx.notify();
+                                }))
+                                .child(pin_lbl),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-hide")
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(t.text_primary)
+                                .hover(|s| s.bg(t.surface_high))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ctx_menu = None;
+                                    let _ = this.db.toggle_hide(&gid_hide);
+                                    this.refresh_data();
+                                    cx.notify();
+                                }))
+                                .child(hide_lbl),
+                        )
+                        .child(
+                            div()
+                                .id("ctx-del")
+                                .px_3()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .text_xs()
+                                .text_color(t.error)
+                                .hover(|s| s.bg(t.error_alpha(0.18)))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.ctx_menu = None;
+                                    let _ = this.db.delete_game(&gid_del);
+                                    this.refresh_data();
+                                    this.toast("Игра удалена из библиотеки");
+                                    cx.notify();
+                                }))
+                                .child("Удалить"),
+                        ),
+                );
+            }
+        }
 
         if let Some(msg) = active_toast {
             root = root.child(

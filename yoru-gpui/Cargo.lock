@@ -6846,7 +6846,6 @@ dependencies = [
  "serde",
  "serde_json",
  "sysinfo 0.33.1",
- "thiserror 2.0.24",
  "tokio",
  "uuid",
  "walkdir",
