@@ -201,15 +201,36 @@ impl DownloadManager {
             .and_then(|n| n.as_str())
             .map(str::to_string);
 
-        let file_name = item
+        let raw_first_path = item
             .get("files")
             .and_then(|f| f.as_array())
             .and_then(|arr| arr.first())
             .and_then(|f| f.get("path"))
             .and_then(|p| p.as_str())
-            .filter(|s| !s.is_empty())
-            .and_then(|p| Path::new(p).file_name().and_then(|n| n.to_str()))
-            .map(str::to_string);
+            .unwrap_or("");
+
+        let is_metadata = raw_first_path.starts_with("[METADATA]")
+            || item
+                .get("followedBy")
+                .and_then(|v| v.as_array())
+                .map(|a| !a.is_empty())
+                .unwrap_or(false);
+
+        // Hide completed/stopped internal magnet metadata pseudo-tasks
+        if is_metadata && (status == "complete" || status == "removed") {
+            return None;
+        }
+
+        let file_name = if raw_first_path.is_empty() {
+            None
+        } else if let Some(stripped) = raw_first_path.strip_prefix("[METADATA]") {
+            Some(format!("Metadata: {}", stripped.trim()))
+        } else {
+            Path::new(raw_first_path)
+                .file_name()
+                .and_then(|n| n.to_str())
+                .map(str::to_string)
+        };
 
         let name = bt_name
             .or(file_name)
