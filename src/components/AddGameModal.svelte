@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { FolderOpen, X } from "lucide-svelte";
+  import { FolderOpen, Wand2, X } from "lucide-svelte";
   import { api } from "../lib/api";
   import { uiAudio } from "../lib/audio";
   import { t, type Lang } from "../lib/i18n";
@@ -11,12 +11,14 @@
     initialTitle = "",
     initialExePath = "",
     onClose,
+    onOpenInstallerWizard,
     onSubmit,
   }: {
     lang: Lang;
     initialTitle?: string;
     initialExePath?: string;
     onClose: () => void;
+    onOpenInstallerWizard?: () => void;
     onSubmit: (input: AddLocalGameInput) => Promise<void>;
   } = $props();
 
@@ -84,6 +86,28 @@
         <X class="w-4 h-4" />
       </button>
     </div>
+
+    {#if onOpenInstallerWizard}
+      <button
+        type="button"
+        class="glass-pill px-3.5 py-2.5 rounded-2xl text-xs flex items-center justify-between gap-2 cursor-pointer"
+        onclick={() => {
+          uiAudio.playClick();
+          onClose();
+          onOpenInstallerWizard();
+        }}
+      >
+        <span class="flex items-center gap-2 font-medium">
+          <Wand2 class="w-4 h-4 text-[var(--accent)]" />
+          <span>
+            {lang === "ru"
+              ? "Есть установщик setup.exe / .msi? Запустить мастер установки"
+              : "Have a setup.exe / .msi installer? Launch Setup Wizard"}
+          </span>
+        </span>
+        <span class="text-[var(--accent)] font-bold">→</span>
+      </button>
+    {/if}
 
     <form
       class="flex flex-col gap-4 text-xs"

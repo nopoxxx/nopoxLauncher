@@ -6,6 +6,7 @@
   import DownloadsView from "./components/DownloadsView.svelte";
   import FpsOverlay from "./components/FpsOverlay.svelte";
   import GameDetailView from "./components/GameDetailView.svelte";
+  import InstallerWizardModal from "./components/InstallerWizardModal.svelte";
   import LibraryView from "./components/LibraryView.svelte";
   import LogWindow from "./components/LogWindow.svelte";
   import SettingsView from "./components/SettingsView.svelte";
@@ -47,6 +48,7 @@
   let bulkArtBusy = $state(false);
   let bulkArtProgress = $state<BulkArtProgress | null>(null);
   let showAddModal = $state(false);
+  let showManualInstallerWizard = $state(false);
   let addPrefillTitle = $state("");
   let addPrefillExe = $state("");
   let artModalGame = $state<Game | null>(null);
@@ -563,7 +565,20 @@
         addPrefillTitle = "";
         addPrefillExe = "";
       }}
+      onOpenInstallerWizard={() => {
+        showManualInstallerWizard = true;
+      }}
       onSubmit={handleAddLocal}
+    />
+  {/if}
+
+  {#if showManualInstallerWizard}
+    <InstallerWizardModal
+      initialInstallDestDir={settings.defaultInstallDir || settings.libraryDisks?.[0] || ""}
+      lang={settings.language}
+      onClose={() => (showManualInstallerWizard = false)}
+      onAdded={refreshAll}
+      onNotify={showToast}
     />
   {/if}
 

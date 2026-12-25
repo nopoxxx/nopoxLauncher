@@ -18,7 +18,6 @@
     Search,
     Settings,
     Trash2,
-    Wand2,
     Zap,
   } from "lucide-svelte";
   import { onMount } from "svelte";
@@ -405,25 +404,11 @@
       {/if}
     </div>
 
-    <div class="flex flex-wrap items-center gap-2.5 text-xs">
-      <button
-        type="button"
-        class="glass-pill px-3.5 py-2 rounded-xl font-medium flex items-center gap-1.5 cursor-pointer"
-        onclick={() => {
-          uiAudio.playClick();
-          installerWizard = { title: "", installerExe: "", sourceDir: "" };
-        }}
-      >
-        <Wand2 class="w-3.5 h-3.5 text-[var(--accent)]" />
-        <span>{lang === "ru" ? "Установить setup.exe" : "Install setup.exe"}</span>
-      </button>
-
-      <div class="flex items-center gap-2">
-        <span class="text-[var(--text-secondary)]">
-          {lang === "ru" ? "Папка для игр:" : "Install to:"}
-        </span>
-        <GlassSelect bind:value={selectedInstallDir} options={diskOptions} compact />
-      </div>
+    <div class="flex items-center gap-2 text-xs">
+      <span class="text-[var(--text-secondary)]">
+        {lang === "ru" ? "Папка для игр:" : "Install to:"}
+      </span>
+      <GlassSelect bind:value={selectedInstallDir} options={diskOptions} compact />
     </div>
   </header>
 
