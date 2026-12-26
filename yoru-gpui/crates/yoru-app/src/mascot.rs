@@ -87,8 +87,12 @@ pub enum CatAction {
     PickGame {
         game_id: String,
         game_title: String,
+        start_x: f32,
+        start_y: f32,
         target_x: f32,
         target_y: f32,
+        prep: f32,
+        progress: f32,
         arrived: bool,
         tap_t: f32,
     },
@@ -255,8 +259,12 @@ impl CatWorldState {
         self.action = CatAction::PickGame {
             game_id,
             game_title,
+            start_x: self.x,
+            start_y: self.y,
             target_x,
             target_y,
+            prep: 0.0,
+            progress: 0.0,
             arrived: false,
             tap_t: 0.0,
         };
@@ -724,47 +732,70 @@ impl CatWorldState {
             CatAction::PickGame {
                 game_id,
                 game_title,
+                start_x,
+                start_y,
                 target_x,
                 target_y,
+                mut prep,
+                mut progress,
                 mut arrived,
                 mut tap_t,
             } => {
+                self.facing = if (target_x - start_x).abs() > 2.0 {
+                    (target_x - start_x).signum()
+                } else {
+                    self.facing
+                };
                 if !arrived {
-                    let dx = target_x - self.x;
-                    let dy = target_y - self.y;
-                    let dist = (dx * dx + dy * dy).sqrt();
-                    if dist <= 10.0 {
-                        self.x = target_x;
-                        self.y = target_y;
-                        self.perched = true;
-                        arrived = true;
+                    if prep < 0.16 {
+                        prep += dt;
+                        self.squash_x = 1.18;
+                        self.squash_y = 0.82;
                     } else {
-                        self.facing = if dx.abs() > 1.0 { dx.signum() } else { self.facing };
-                        let spd = 320.0;
-                        let step = (spd * dt).min(dist);
-                        self.x += (dx / dist) * step;
-                        self.y += (dy / dist) * step;
-                        self.walk_cycle += dt * 16.0;
+                        progress += dt * 2.35; // Fast athletic ~0.42s leap!
+                        if progress >= 1.0 {
+                            self.x = target_x;
+                            self.y = target_y;
+                            self.perched = true;
+                            self.squash_x = 1.22;
+                            self.squash_y = 0.80;
+                            arrived = true;
+                        } else {
+                            let u = 1.0 - (1.0 - progress).powi(2); // snappy ease-out
+                            let arc = (progress * std::f32::consts::PI).sin() * 110.0;
+                            self.x = lerp(start_x, target_x, u);
+                            self.y = lerp(start_y, target_y, u) - arc;
+                            self.squash_x = 0.92;
+                            self.squash_y = 1.10;
+                        }
                     }
                     self.action = CatAction::PickGame {
                         game_id,
                         game_title,
+                        start_x,
+                        start_y,
                         target_x,
                         target_y,
+                        prep,
+                        progress,
                         arrived,
                         tap_t,
                     };
                 } else {
                     tap_t += dt;
-                    if tap_t >= 1.2 {
+                    if tap_t >= 0.65 {
                         self.pending_pick_open = Some(game_id);
-                        self.action = CatAction::Celebrate { t: 0.0, duration: 1.5 };
+                        self.action = CatAction::Celebrate { t: 0.0, duration: 1.2 };
                     } else {
                         self.action = CatAction::PickGame {
                             game_id,
                             game_title,
+                            start_x,
+                            start_y,
                             target_x,
                             target_y,
+                            prep,
+                            progress,
                             arrived,
                             tap_t,
                         };
@@ -1278,30 +1309,84 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                             fill_ellipse_rot(window, origin, cx + 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
                         }
 
-                        // ── WALKING / STALKING / PICKING GAME (#1, #5, #24) ──
-                        CatAction::Walk { .. }
-                        | CatAction::Stalk { .. }
-                        | CatAction::PickGame { arrived: false, .. } => {
-                            let stalk = matches!(snap.action, CatAction::Stalk { .. });
-                            let body_y = if stalk { foot_y - 12.0 } else { foot_y - 18.0 + (snap.walk_cycle * 2.0).sin().abs() * 2.2 };
-
-                            // Smooth high tail behind body
-                            let twag = (t * 4.5).sin() * 7.0;
+                        // ── MID-AIR ATHLETIC LEAP (Jump & PickGame) ──
+                        CatAction::Jump { prep, progress, .. }
+                        | CatAction::PickGame { prep, progress, arrived: false, .. }
+                            if prep >= 0.16 && progress > 0.0 && progress < 1.0 =>
+                        {
+                            let pitch = f * ((0.5 - progress) * -0.55); // noses up on ascent, down on descent
+                            let (pc, ps) = (pitch.cos(), pitch.sin());
+                            let cy_air = foot_y - 26.0;
+                            // Streaming tail behind leap
                             paint_smooth_tail(
                                 window,
                                 origin,
-                                (cx - f * 16.0, body_y - 2.0),
-                                (cx - f * 28.0, body_y - 14.0),
-                                (cx - f * 24.0 + twag, body_y - 30.0),
-                                (cx - f * 18.0 + twag, body_y - 36.0),
-                                4.4,
+                                (cx - f * 18.0, cy_air + 4.0),
+                                (cx - f * 32.0, cy_air + 10.0),
+                                (cx - f * 40.0, cy_air + 4.0),
+                                (cx - f * 44.0, cy_air - 4.0),
+                                4.2,
+                                cat_black,
+                            );
+                            // Reaching front paws & trailing hind paws
+                            for (bx, by, tx, ty) in [
+                                (12.0, 2.0, 26.0, -4.0),
+                                (10.0, 5.0, 23.0, 2.0),
+                                (-12.0, 3.0, -25.0, 12.0),
+                                (-10.0, 6.0, -21.0, 15.0),
+                            ] {
+                                let mut leg = PathBuilder::stroke(px(4.0));
+                                leg.move_to(rpt(origin, cx, cy_air, f * bx, by, pc, ps));
+                                leg.line_to(rpt(origin, cx, cy_air, f * tx, ty, pc, ps));
+                                if let Ok(p) = leg.build() {
+                                    window.paint_path(p, cat_black);
+                                }
+                            }
+                            fill_ellipse_rot(window, origin, cx, cy_air, 20.0, 8.2, pc, ps, cat_black);
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * 18.0 * pc,
+                                cy_air - 9.0 + f * 18.0 * ps,
+                                pc,
+                                ps,
+                                t,
+                                0.0,
+                                0.0,
+                                music,
+                                0.0,
+                                false,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── WALKING / STALKING (#1, #5) ──
+                        CatAction::Walk { .. } | CatAction::Stalk { .. } => {
+                            let stalk = matches!(snap.action, CatAction::Stalk { .. });
+                            let body_y = if stalk {
+                                foot_y - 19.0
+                            } else {
+                                foot_y - 25.0 + (snap.walk_cycle * 2.0).sin().abs() * 2.2
+                            };
+
+                            // Smooth high tail behind body
+                            let twag = (t * 4.5).sin() * 6.5;
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 17.0, body_y - 2.0),
+                                (cx - f * 29.0, body_y - 14.0),
+                                (cx - f * 26.0 + twag, body_y - 30.0),
+                                (cx - f * 20.0 + twag, body_y - 38.0),
+                                4.3,
                                 cat_black,
                             );
 
-                            // 4 animated stepping legs
+                            // 4 graceful stepping legs
                             for (lx, phase) in [(-12.0_f32, 0.0_f32), (-7.0, 3.14), (8.0, 1.57), (13.0, 4.71)] {
-                                let swing = (snap.walk_cycle + phase).sin() * 6.5;
-                                let lift = (snap.walk_cycle + phase).cos().max(0.0) * 3.5;
+                                let swing = (snap.walk_cycle + phase).sin() * 7.0;
+                                let lift = (snap.walk_cycle + phase).cos().max(0.0) * 4.0;
                                 let mut leg = PathBuilder::stroke(px(4.2));
                                 leg.move_to(pt(origin, cx + f * lx, body_y + 4.0));
                                 leg.line_to(pt(origin, cx + f * lx + swing, foot_y - lift));
@@ -1310,25 +1395,32 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                                 }
                             }
 
-                            // Sleek horizontal feline torso
+                            // Sleek horizontal feline torso + neck bridge
                             fill_ellipse_rot(
                                 window,
                                 origin,
                                 cx,
                                 body_y,
                                 19.5 * snap.squash_x,
-                                (if stalk { 7.5 } else { 9.2 }) * snap.squash_y,
+                                (if stalk { 8.0 } else { 9.5 }) * snap.squash_y,
                                 1.0,
                                 0.0,
                                 cat_black,
                             );
+                            // Slender neck connecting torso to head
+                            let mut neck = PathBuilder::stroke(px(10.0));
+                            neck.move_to(pt(origin, cx + f * 13.0, body_y - 2.0));
+                            neck.line_to(pt(origin, cx + f * 18.0, body_y - if stalk { 8.0 } else { 14.0 }));
+                            if let Ok(p) = neck.build() {
+                                window.paint_path(p, cat_black);
+                            }
 
-                            let tilt = f * if stalk { 0.14 } else { 0.05 };
+                            let tilt = f * if stalk { 0.12 } else { 0.04 };
                             paint_head_and_eyes(
                                 window,
                                 origin,
-                                cx + f * 18.0,
-                                body_y - if stalk { 5.0 } else { 11.0 },
+                                cx + f * 19.0,
+                                body_y - if stalk { 9.5 } else { 15.5 },
                                 tilt.cos(),
                                 tilt.sin(),
                                 t,

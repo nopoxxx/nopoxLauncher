@@ -1489,7 +1489,7 @@ impl YoruApp {
             0
         };
         if recent_count > 0 {
-            let ry = body_top + 24.0;
+            let ry = body_top + 46.0;
             if ry > 96.0 && ry < vp_h - 90.0 {
                 for (i, g) in games
                     .iter()
@@ -1509,9 +1509,9 @@ impl YoruApp {
         let avail_w = (vp_w - 240.0 - 64.0).max(cw);
         let cols = ((avail_w + 16.0) / (cw + 16.0)).floor().max(1.0) as usize;
         let main_top = if recent_count > 0 {
-            body_top + 246.0
+            body_top + 276.0
         } else {
-            body_top + 24.0
+            body_top + 46.0
         };
         for (i, g) in games.iter().enumerate() {
             let col = i % cols;
