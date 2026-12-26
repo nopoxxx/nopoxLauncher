@@ -503,28 +503,43 @@ pub struct InstalledProton {
     pub name: String,
     pub path: String,
     pub source: String,
+    pub size_bytes: u64,
+    pub removable: bool,
+}
+
+fn shallow_dir_size(path: &std::path::Path) -> u64 {
+    let mut total = 0u64;
+    for entry in walkdir::WalkDir::new(path).max_depth(3).into_iter().flatten() {
+        if let Ok(m) = entry.metadata() {
+            if m.is_file() {
+                total = total.saturating_add(m.len());
+            }
+        }
+    }
+    total
 }
 
 pub fn list_installed_protons() -> Vec<InstalledProton> {
     let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
     let data = dirs::data_local_dir().unwrap_or_else(|| home.join(".local/share"));
-    let dirs_to_scan: Vec<(PathBuf, &str)> = vec![
-        (home.join(".local/share/Steam/compatibilitytools.d"), "user"),
-        (home.join(".steam/root/compatibilitytools.d"), "user"),
+    let dirs_to_scan: Vec<(PathBuf, &str, bool)> = vec![
+        (home.join(".local/share/Steam/compatibilitytools.d"), "user", true),
+        (home.join(".steam/root/compatibilitytools.d"), "user", true),
         (
             home.join(".var/app/com.valvesoftware.Steam/data/Steam/compatibilitytools.d"),
             "flatpak",
+            true,
         ),
-        (data.join("yoru/runners"), "custom"),
-        (data.join("nopox-launcher/runners"), "custom"),
-        (PathBuf::from("/usr/share/steam/compatibilitytools.d"), "system"),
-        (PathBuf::from("/usr/local/share/steam/compatibilitytools.d"), "system"),
-        (home.join(".local/share/Steam/steamapps/common"), "steam"),
+        (data.join("yoru/runners"), "custom", true),
+        (data.join("nopox-launcher/runners"), "custom", true),
+        (PathBuf::from("/usr/share/steam/compatibilitytools.d"), "system", false),
+        (PathBuf::from("/usr/local/share/steam/compatibilitytools.d"), "system", false),
+        (home.join(".local/share/Steam/steamapps/common"), "steam", false),
     ];
 
     let mut out = Vec::new();
     let mut seen: std::collections::HashSet<PathBuf> = std::collections::HashSet::new();
-    for (root, source) in dirs_to_scan {
+    for (root, source, removable) in dirs_to_scan {
         let Ok(entries) = std::fs::read_dir(&root) else {
             continue;
         };
@@ -549,6 +564,8 @@ pub fn list_installed_protons() -> Vec<InstalledProton> {
                 name,
                 path: p.to_string_lossy().to_string(),
                 source: source.to_string(),
+                size_bytes: shallow_dir_size(&p),
+                removable,
             });
         }
     }
