@@ -146,6 +146,7 @@ impl YoruApp {
                     .gap_1()
                     .children(tabs.into_iter().map(|(id, lbl, icon)| {
                         let active = self.active_tool_tab == id;
+                        let pt = self.pill_t(&format!("tool-tab-{id}"), active);
                         div()
                             .id(SharedString::from(format!("tool-tab-{id}")))
                             .px_3p5()
@@ -157,16 +158,12 @@ impl YoruApp {
                             .gap_2()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .bg(if active {
-                                t.primary_alpha(0.25)
-                            } else {
-                                rgba(0x00000000).into()
-                            })
-                            .text_color(if active {
-                                t.text_primary
-                            } else {
-                                t.text_secondary
-                            })
+                            .bg(crate::lerp_color(
+                                rgba(0x00000000).into(),
+                                t.primary_alpha(0.25),
+                                pt,
+                            ))
+                            .text_color(crate::lerp_color(t.text_secondary, t.text_primary, pt))
                             .hover(|s| s.text_color(t.text_primary))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if this.active_tool_tab != id {
@@ -196,7 +193,7 @@ impl YoruApp {
                                 svg()
                                     .path(icon)
                                     .size(px(14.0))
-                                    .text_color(if active { t.primary } else { t.text_secondary }),
+                                    .text_color(crate::lerp_color(t.text_secondary, t.primary, pt)),
                             )
                             .child(lbl)
                     })),
@@ -612,6 +609,7 @@ impl YoruApp {
                                 .gap_2()
                                 .children(flavors.into_iter().map(|(id, lbl, _)| {
                                     let active = self.proton_flavor == id;
+                                    let pt = self.pill_t(&format!("pflv-{id}"), active);
                                     div()
                                         .id(SharedString::from(format!("pflv-{id}")))
                                         .px_3p5()
@@ -620,22 +618,22 @@ impl YoruApp {
                                         .cursor_pointer()
                                         .text_xs()
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .bg(if active {
-                                            t.primary_alpha(0.24)
-                                        } else {
-                                            rgba(0x00000000).into()
-                                        })
+                                        .bg(crate::lerp_color(
+                                            rgba(0x00000000).into(),
+                                            t.primary_alpha(0.24),
+                                            pt,
+                                        ))
                                         .border_1()
-                                        .border_color(if active {
-                                            t.primary_alpha(0.55)
-                                        } else {
-                                            t.border_subtle
-                                        })
-                                        .text_color(if active {
-                                            t.text_primary
-                                        } else {
-                                            t.text_secondary
-                                        })
+                                        .border_color(crate::lerp_color(
+                                            t.border_subtle,
+                                            t.primary_alpha(0.55),
+                                            pt,
+                                        ))
+                                        .text_color(crate::lerp_color(
+                                            t.text_secondary,
+                                            t.text_primary,
+                                            pt,
+                                        ))
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.fetch_proton_list(id, cx);
                                         }))

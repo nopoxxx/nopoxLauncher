@@ -137,6 +137,7 @@ struct YoruApp {
     mangohud_pos_anim_t: f32,
     wrapped_anim_t: f32,
     ctx_menu_anim_t: f32,
+    pill_anim: std::cell::RefCell<HashMap<String, (f32, f32)>>,
     smart_filter: SmartFilter,
 
     // Downloads Screen Data (aria2c + SQLite FTS5)
@@ -340,6 +341,7 @@ impl YoruApp {
             mangohud_pos_anim_t: 0.0,
             wrapped_anim_t: 0.0,
             ctx_menu_anim_t: 0.0,
+            pill_anim: std::cell::RefCell::new(HashMap::new()),
             smart_filter: SmartFilter::default(),
             aria2_status: None,
             dl_sources,
@@ -521,6 +523,17 @@ impl YoruApp {
         if (self.ctx_menu_anim_t - ctx_tgt).abs() < 0.002 {
             self.ctx_menu_anim_t = ctx_tgt;
         }
+        let pill_alpha = 1.0 - (-dt * 14.0).exp();
+        if let Ok(mut map) = self.pill_anim.try_borrow_mut() {
+            for (cur, tgt) in map.values_mut() {
+                let d = *tgt - *cur;
+                if d.abs() < 0.002 {
+                    *cur = *tgt;
+                } else {
+                    *cur += d * pill_alpha;
+                }
+            }
+        }
 
         // 6. Mathematical cat continuous morphing (pet_t, panic_t)
         let want_pet = self
@@ -658,6 +671,17 @@ impl YoruApp {
 
     fn toast(&mut self, msg: impl Into<SharedString>) {
         self.status_toast = Some((msg.into(), Instant::now() + Duration::from_secs(4)));
+    }
+
+    pub(crate) fn pill_t(&self, key: &str, active: bool) -> f32 {
+        let tgt = if active { 1.0 } else { 0.0 };
+        if let Ok(mut map) = self.pill_anim.try_borrow_mut() {
+            let entry = map.entry(key.to_string()).or_insert((tgt, tgt));
+            entry.1 = tgt;
+            entry.0.clamp(0.0, 1.0)
+        } else {
+            tgt
+        }
     }
 
     fn open_modal(&mut self, modal: ActiveModal) {
@@ -1652,7 +1676,8 @@ impl YoruApp {
         let mut nav_list = div().flex().flex_col().gap_1();
         for (sec, icon_path, label, badge) in nav_items {
             let active = self.section == sec && self.selected_collection_id.is_none();
-            let icon_color = if active { t.primary } else { t.text_secondary };
+            let pt = self.pill_t(&format!("nav-{label}"), active);
+            let icon_color = lerp_color(t.text_secondary, t.primary, pt);
             let mut btn = div()
                 .id(SharedString::from(format!("nav-{label}")))
                 .px_3()
@@ -1663,22 +1688,14 @@ impl YoruApp {
                 .items_center()
                 .justify_between()
                 .text_sm()
-                .bg(if active {
-                    t.primary_alpha(0.18)
-                } else {
-                    rgba(0x00000000).into()
-                })
+                .bg(lerp_color(rgba(0x00000000).into(), t.primary_alpha(0.18), pt))
                 .border_1()
-                .border_color(if active {
-                    t.primary_alpha(0.42)
-                } else {
-                    rgba(0x00000000).into()
-                })
-                .text_color(if active {
-                    t.text_primary
-                } else {
-                    t.text_secondary
-                })
+                .border_color(lerp_color(
+                    rgba(0x00000000).into(),
+                    t.primary_alpha(0.42),
+                    pt,
+                ))
+                .text_color(lerp_color(t.text_secondary, t.text_primary, pt))
                 .hover(|s| s.bg(t.primary_alpha(0.12)).text_color(t.text_primary))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.section = sec;
@@ -4981,6 +4998,7 @@ impl YoruApp {
                             .gap_1()
                             .children(dl_tabs.into_iter().map(|(id, lbl, icon)| {
                                 let active = self.dl_tab == id;
+                                let pt = self.pill_t(&format!("dl-tab-{id}"), active);
                                 let badge = if id == "queue" && active_count > 0 {
                                     Some(active_count.to_string())
                                 } else {
@@ -5001,16 +5019,8 @@ impl YoruApp {
                                     } else {
                                         gpui::FontWeight::MEDIUM
                                     })
-                                    .bg(if active {
-                                        t.primary_alpha(0.25)
-                                    } else {
-                                        rgba(0x00000000).into()
-                                    })
-                                    .text_color(if active {
-                                        t.text_primary
-                                    } else {
-                                        t.text_secondary
-                                    })
+                                    .bg(lerp_color(rgba(0x00000000).into(), t.primary_alpha(0.25), pt))
+                                    .text_color(lerp_color(t.text_secondary, t.text_primary, pt))
                                     .hover(|s| s.text_color(t.text_primary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         if this.dl_tab != id {
@@ -5028,11 +5038,7 @@ impl YoruApp {
                                         svg()
                                             .path(icon)
                                             .size(px(14.0))
-                                            .text_color(if active {
-                                                t.primary
-                                            } else {
-                                                t.text_secondary
-                                            }),
+                                            .text_color(lerp_color(t.text_secondary, t.primary, pt)),
                                     )
                                     .child(lbl)
                                     .when_some(badge, |el, b| {
@@ -7027,6 +7033,7 @@ impl YoruApp {
             ActiveModal::AddGame(form) => {
                 let mut protons_row = div().flex().flex_wrap().gap_1p5();
                 let is_def = form.proton_version.is_none();
+                let def_t = self.pill_t("add-proton-default", is_def);
                 protons_row = protons_row.child(
                     div()
                         .id("add-proton-default")
@@ -7035,9 +7042,9 @@ impl YoruApp {
                         .rounded_lg()
                         .cursor_pointer()
                         .text_xs()
-                        .bg(if is_def { t.primary_alpha(0.25) } else { t.surface_high })
+                        .bg(lerp_color(t.surface_high, t.primary_alpha(0.25), def_t))
                         .border_1()
-                        .border_color(if is_def { t.primary } else { t.border_subtle })
+                        .border_color(lerp_color(t.border_subtle, t.primary, def_t))
                         .text_color(t.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
@@ -7050,6 +7057,7 @@ impl YoruApp {
                 for p in self.installed_protons.iter().take(10) {
                     let pname = p.name.clone();
                     let active = form.proton_version.as_deref() == Some(p.name.as_str());
+                    let pt = self.pill_t(&format!("add-pr-{}", p.name), active);
                     protons_row = protons_row.child(
                         div()
                             .id(SharedString::from(format!("add-pr-{}", p.name)))
@@ -7058,9 +7066,9 @@ impl YoruApp {
                             .rounded_lg()
                             .cursor_pointer()
                             .text_xs()
-                            .bg(if active { t.primary_alpha(0.25) } else { t.surface_high })
+                            .bg(lerp_color(t.surface_high, t.primary_alpha(0.25), pt))
                             .border_1()
-                            .border_color(if active { t.primary } else { t.border_subtle })
+                            .border_color(lerp_color(t.border_subtle, t.primary, pt))
                             .text_color(t.text_primary)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
@@ -7102,6 +7110,7 @@ impl YoruApp {
                                 ]
                                 .map(|(rid, lbl)| {
                                     let active = form.runner_type == rid;
+                                    let pt = self.pill_t(&format!("add-run-{rid}"), active);
                                     div()
                                         .id(SharedString::from(format!("add-run-{rid}")))
                                         .px_3()
@@ -7114,17 +7123,9 @@ impl YoruApp {
                                         } else {
                                             gpui::FontWeight::MEDIUM
                                         })
-                                        .bg(if active {
-                                            t.primary_alpha(0.25)
-                                        } else {
-                                            t.surface_high
-                                        })
+                                        .bg(lerp_color(t.surface_high, t.primary_alpha(0.25), pt))
                                         .border_1()
-                                        .border_color(if active {
-                                            t.primary
-                                        } else {
-                                            t.border_subtle
-                                        })
+                                        .border_color(lerp_color(t.border_subtle, t.primary, pt))
                                         .text_color(t.text_primary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             if let Some(ActiveModal::AddGame(ref mut f)) =
@@ -7147,6 +7148,7 @@ impl YoruApp {
                             )
                             .when(self.add_dl_t < 0.98, |el| {
                                 let gm_op = (1.0 - self.add_dl_t).clamp(0.0, 1.0);
+                                let gm_t = self.pill_t("add-gamemode", form.use_gamemode);
                                 el.child(
                                     div()
                                         .id("add-gamemode")
@@ -7157,17 +7159,9 @@ impl YoruApp {
                                         .rounded_xl()
                                         .cursor_pointer()
                                         .text_xs()
-                                        .bg(if form.use_gamemode {
-                                            t.emerald_alpha(0.2)
-                                        } else {
-                                            t.surface_high
-                                        })
+                                        .bg(lerp_color(t.surface_high, t.emerald_alpha(0.2), gm_t))
                                         .border_1()
-                                        .border_color(if form.use_gamemode {
-                                            t.emerald
-                                        } else {
-                                            t.border_subtle
-                                        })
+                                        .border_color(lerp_color(t.border_subtle, t.emerald, gm_t))
                                         .text_color(t.text_primary)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             if let Some(ActiveModal::AddGame(ref mut f)) =
@@ -7451,6 +7445,7 @@ impl YoruApp {
             ActiveModal::GameConfig(form) => {
                 let mut protons_row = div().flex().flex_wrap().gap_1p5();
                 let is_def = form.proton_version.is_none();
+                let def_t = self.pill_t("cfg-proton-default", is_def);
                 protons_row = protons_row.child(
                     div()
                         .id("cfg-proton-default")
@@ -7459,9 +7454,9 @@ impl YoruApp {
                         .rounded_lg()
                         .cursor_pointer()
                         .text_xs()
-                        .bg(if is_def { t.primary_alpha(0.25) } else { t.surface_high })
+                        .bg(lerp_color(t.surface_high, t.primary_alpha(0.25), def_t))
                         .border_1()
-                        .border_color(if is_def { t.primary } else { t.border_subtle })
+                        .border_color(lerp_color(t.border_subtle, t.primary, def_t))
                         .text_color(t.text_primary)
                         .on_click(cx.listener(|this, _, _, cx| {
                             if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal {
@@ -7474,6 +7469,7 @@ impl YoruApp {
                 for p in self.installed_protons.iter().take(12) {
                     let pname = p.name.clone();
                     let active = form.proton_version.as_deref() == Some(p.name.as_str());
+                    let pt = self.pill_t(&format!("cfg-pr-{}", p.name), active);
                     protons_row = protons_row.child(
                         div()
                             .id(SharedString::from(format!("cfg-pr-{}", p.name)))
@@ -7482,9 +7478,9 @@ impl YoruApp {
                             .rounded_lg()
                             .cursor_pointer()
                             .text_xs()
-                            .bg(if active { t.primary_alpha(0.25) } else { t.surface_high })
+                            .bg(lerp_color(t.surface_high, t.primary_alpha(0.25), pt))
                             .border_1()
-                            .border_color(if active { t.primary } else { t.border_subtle })
+                            .border_color(lerp_color(t.border_subtle, t.primary, pt))
                             .text_color(t.text_primary)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(ActiveModal::GameConfig(ref mut f)) = this.active_modal
@@ -9497,4 +9493,23 @@ fn main() {
             })
             .detach();
         });
+}
+
+/// Physically smooth RGBA crossfade between two HSLA colors (no hue-wheel rainbow artifacts).
+pub(crate) fn lerp_color(a: gpui::Hsla, b: gpui::Hsla, t: f32) -> gpui::Hsla {
+    let t = t.clamp(0.0, 1.0);
+    if t <= 0.001 {
+        return a;
+    }
+    if t >= 0.999 {
+        return b;
+    }
+    let ra = gpui::Rgba::from(a);
+    let rb = gpui::Rgba::from(b);
+    gpui::Hsla::from(gpui::Rgba {
+        r: ra.r + (rb.r - ra.r) * t,
+        g: ra.g + (rb.g - ra.g) * t,
+        b: ra.b + (rb.b - ra.b) * t,
+        a: ra.a + (rb.a - ra.a) * t,
+    })
 }
