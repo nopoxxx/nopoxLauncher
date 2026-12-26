@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Yoru
+GenericName=Linux Game Launcher
+Comment=Native Rust GPU game launcher for Linux (Steam, Proton/umu, PrismLauncher)
+Exec=yoru
+Icon=yoru
+Terminal=false
+Categories=Game;
+StartupNotify=true
+StartupWMClass=dev.nopox.yoru
