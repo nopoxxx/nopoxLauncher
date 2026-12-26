@@ -9307,7 +9307,17 @@ fn main() {
 
     gpui_platform::application()
         .with_assets(YoruAssets)
+        .with_quit_mode(gpui::QuitMode::Explicit)
         .run(move |cx: &mut App| {
+            // Keep running in the Wayland tray when the window is closed (Mod+Q);
+            // fade out ambient menu music while hidden in tray.
+            cx.on_window_closed(|cx, _window_id| {
+                if cx.windows().is_empty() {
+                    audio_sfx::sync_ambient(false, 0.0, false);
+                }
+            })
+            .detach();
+
             let open_main = {
                 let db = db.clone();
                 let tracker = tracker.clone();
