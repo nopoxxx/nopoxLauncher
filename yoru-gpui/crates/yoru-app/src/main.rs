@@ -1,7 +1,9 @@
 mod assets;
+mod audio_sfx;
 mod debug_logs;
 mod mascot;
 mod modals;
+mod settings_view;
 mod splash;
 mod theme;
 mod tools_view;
@@ -144,6 +146,10 @@ struct YoruApp {
     tools_pill_w: f32,
     dl_pill_x: f32,
     dl_pill_w: f32,
+    active_settings_tab: &'static str,
+    settings_pill_x: f32,
+    settings_pill_w: f32,
+    reveal_api_keys: bool,
     pill_anim: std::cell::RefCell<HashMap<String, (f32, f32)>>,
     smart_filter: SmartFilter,
 
@@ -354,6 +360,10 @@ impl YoruApp {
             tools_pill_w: 92.0,
             dl_pill_x: 0.0,
             dl_pill_w: 122.0,
+            active_settings_tab: "general",
+            settings_pill_x: 0.0,
+            settings_pill_w: 90.0,
+            reveal_api_keys: false,
             pill_anim: std::cell::RefCell::new(HashMap::new()),
             smart_filter: SmartFilter::default(),
             aria2_status: None,
@@ -591,6 +601,16 @@ impl YoruApp {
         }
         if (self.dl_pill_w - dl_w).abs() < 0.1 {
             self.dl_pill_w = dl_w;
+        }
+
+        let (set_x, set_w) = settings_view::settings_tab_rect(self.active_settings_tab);
+        self.settings_pill_x += (set_x - self.settings_pill_x) * slide_alpha;
+        self.settings_pill_w += (set_w - self.settings_pill_w) * slide_alpha;
+        if (self.settings_pill_x - set_x).abs() < 0.1 {
+            self.settings_pill_x = set_x;
+        }
+        if (self.settings_pill_w - set_w).abs() < 0.1 {
+            self.settings_pill_w = set_w;
         }
 
         // 6. Mathematical cat continuous morphing (pet_t, panic_t)
@@ -941,6 +961,8 @@ impl YoruApp {
                     4 => &mut self.settings.default_download_dir,
                     5 => &mut self.settings.default_install_dir,
                     6 => &mut self.settings.git_sync_repo_url,
+                    8 => &mut self.settings.inir_colors_path,
+                    9 => &mut self.settings.steam_path,
                     _ => &mut self.new_source_url,
                 };
                 if let Some(p) = paste_str {
@@ -1764,6 +1786,13 @@ impl YoruApp {
                     this.selected_collection_id = None;
                     this.selected_game_id = None;
                     this.trigger_page_transition();
+                    if this.settings.ui_sounds_enabled {
+                        audio_sfx::play_ui_sound(
+                            &this.settings.sound_pack,
+                            this.settings.ui_sounds_volume,
+                            false,
+                        );
+                    }
                     if sec == NavSection::Downloads {
                         this.refresh_aria2(cx);
                     }
@@ -2088,21 +2117,28 @@ impl YoruApp {
                     .id("search-box")
                     .flex_1()
                     .max_w(px(460.0))
-                    .px_3()
-                    .py_2()
+                    .px_3p5()
+                    .py_2p5()
                     .rounded_xl()
                     .cursor_text()
-                    .bg(rgba(0x00000040))
+                    .bg(rgba(0x00000045))
                     .border_1()
                     .border_color(if self.search_focused {
                         t.primary
                     } else {
-                        t.border_subtle
+                        rgba(0xffffff1a).into()
+                    })
+                    .hover(|s| {
+                        s.border_color(if self.search_focused {
+                            t.primary
+                        } else {
+                            t.border_strong
+                        })
                     })
                     .flex()
                     .items_center()
                     .justify_between()
-                    .gap_2()
+                    .gap_2p5()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.search_focused = true;
                         window.focus(&this.focus_handle, cx);
@@ -2112,12 +2148,16 @@ impl YoruApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap_2()
+                            .gap_2p5()
                             .child(
                                 svg()
                                     .path("icons/search.svg")
                                     .size(px(15.0))
-                                    .text_color(t.text_secondary),
+                                    .text_color(if self.search_focused {
+                                        t.primary
+                                    } else {
+                                        t.text_secondary
+                                    }),
                             )
                             .child(
                                 div()
@@ -2129,9 +2169,9 @@ impl YoruApp {
                                     })
                                     .child(if self.search_query.is_empty() {
                                         if self.search_focused {
-                                            "Поиск игр, тегов...|".to_string()
+                                            "Поиск игр...|".to_string()
                                         } else {
-                                            "Поиск игр, тегов...".to_string()
+                                            "Поиск игр...".to_string()
                                         }
                                     } else if self.search_focused {
                                         format!("{}|", self.search_query)
@@ -8596,7 +8636,7 @@ impl Render for YoruApp {
             NavSection::Stats => self.render_stats(cx).into_any_element(),
             NavSection::Downloads => self.render_downloads(cx).into_any_element(),
             NavSection::Tools => self.render_tools(cx).into_any_element(),
-            NavSection::Settings => self.render_settings(cx).into_any_element(),
+            NavSection::Settings => self.render_settings_page(cx).into_any_element(),
         };
 
         // Smooth ease-out cubic page entrance animation
