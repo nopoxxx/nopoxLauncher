@@ -465,19 +465,17 @@ impl YoruApp {
         self.pet_t += ((if want_pet { 1.0 } else { 0.0 }) - self.pet_t) * cat_alpha;
         self.panic_t += ((if want_panic { 1.0 } else { 0.0 }) - self.panic_t) * cat_alpha;
 
-        // 6.5. 240Hz smooth PipeWire audio wave interpolation (fast attack, silky release)
+        // 6.5. 240Hz smooth PipeWire audio wave interpolation (matches AudioWave.svelte: 1 - exp(-dt * 14))
         if self.audio_bands.len() != self.audio_bands_target.len() {
             self.audio_bands.resize(self.audio_bands_target.len(), 0.0);
         }
-        let atk = 1.0 - (-dt * 18.0).exp();
-        let rel = 1.0 - (-dt * 7.5).exp();
+        let audio_lerp = 1.0 - (-dt * 14.0).exp();
         for (cur, &tgt) in self
             .audio_bands
             .iter_mut()
             .zip(self.audio_bands_target.iter())
         {
-            let k = if tgt > *cur { atk } else { rel };
-            *cur += (tgt - *cur) * k;
+            *cur += (tgt - *cur) * audio_lerp;
         }
 
         // 7. DVD Screensaver physics (240Hz) & idle trigger
