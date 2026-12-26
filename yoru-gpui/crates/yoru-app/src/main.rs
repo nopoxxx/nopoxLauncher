@@ -159,6 +159,7 @@ struct YoruApp {
     pet_count: usize,
 
     audio_bands: Vec<f32>,
+    audio_bands_target: Vec<f32>,
     status_toast: Option<(SharedString, Instant)>,
     dvd_screensaver: Option<vibe::DvdScreensaverState>,
     last_activity_at: Instant,
@@ -246,7 +247,7 @@ impl YoruApp {
                             }
                         }
                         YoruEvent::AudioSpectrum(bands) => {
-                            app.audio_bands = bands;
+                            app.audio_bands_target = bands;
                         }
                         YoruEvent::MascotMood(m) => {
                             if m == "panic" {
@@ -342,6 +343,7 @@ impl YoruApp {
             mascot_bubble: None,
             pet_count: 0,
             audio_bands: vec![0.0; 24],
+            audio_bands_target: vec![0.0; 24],
             status_toast: None,
             dvd_screensaver: None,
             last_activity_at: now,
@@ -462,6 +464,21 @@ impl YoruApp {
         let cat_alpha = 1.0 - (-dt * 8.5).exp();
         self.pet_t += ((if want_pet { 1.0 } else { 0.0 }) - self.pet_t) * cat_alpha;
         self.panic_t += ((if want_panic { 1.0 } else { 0.0 }) - self.panic_t) * cat_alpha;
+
+        // 6.5. 240Hz smooth PipeWire audio wave interpolation (fast attack, silky release)
+        if self.audio_bands.len() != self.audio_bands_target.len() {
+            self.audio_bands.resize(self.audio_bands_target.len(), 0.0);
+        }
+        let atk = 1.0 - (-dt * 18.0).exp();
+        let rel = 1.0 - (-dt * 7.5).exp();
+        for (cur, &tgt) in self
+            .audio_bands
+            .iter_mut()
+            .zip(self.audio_bands_target.iter())
+        {
+            let k = if tgt > *cur { atk } else { rel };
+            *cur += (tgt - *cur) * k;
+        }
 
         // 7. DVD Screensaver physics (240Hz) & idle trigger
         if let Some(ref mut dvd) = self.dvd_screensaver {
@@ -596,12 +613,16 @@ impl YoruApp {
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         self.last_activity_at = Instant::now();
-        if self.dvd_screensaver.is_some() {
-            self.dvd_screensaver = None;
+        let key = event.keystroke.key.as_str();
+        if let Some(ref mut dvd) = self.dvd_screensaver {
+            if key == "space" {
+                dvd.pick_next_poster();
+            } else {
+                self.dvd_screensaver = None;
+            }
             cx.notify();
             return;
         }
-        let key = event.keystroke.key.as_str();
         // Modal keyboard handling takes priority
         if let Some(ref mut modal) = self.active_modal {
             if key == "escape" {

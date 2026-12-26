@@ -198,25 +198,27 @@ fn paint_leaves(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32, t: f32) {
 }
 
 fn paint_fireflies(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32, t: f32) {
-    for i in 0..28_u32 {
+    // Simple, calm, slow-drifting summer night fireflies
+    for i in 0..16_u32 {
         let seed_x = hash01(i, 31);
         let seed_y = hash01(i, 32);
-        let x = (seed_x * w + (t * (0.25 + hash01(i, 33) * 0.3) + i as f32 * 1.9).sin() * 48.0)
+        let x = (seed_x * w + (t * (0.10 + hash01(i, 33) * 0.12) + i as f32 * 2.1).sin() * 22.0)
             .rem_euclid(w);
-        let y = (seed_y * h - t * (6.0 + hash01(i, 34) * 10.0)
-            + (t * 0.5 + i as f32).cos() * 26.0)
+        let y = (seed_y * h - t * (2.5 + hash01(i, 34) * 3.5)
+            + (t * 0.16 + i as f32).cos() * 14.0)
             .rem_euclid(h);
-        let pulse = 0.25 + 0.75 * ((t * (1.2 + hash01(i, 35) * 1.5) + i as f32 * 2.3).sin() * 0.5 + 0.5);
+        let pulse = 0.20
+            + 0.80 * ((t * (0.45 + hash01(i, 35) * 0.45) + i as f32 * 2.7).sin() * 0.5 + 0.5);
         let cx = ox + x;
         let cy = oy + y;
-        let hue = (52.0 + hash01(i, 36) * 28.0) / 360.0;
-        // Soft outer halo + crisp bright core
-        paint_disc(window, cx, cy, 8.5 * pulse, hsla(hue, 0.90, 0.65, 0.10 * pulse));
-        paint_disc(window, cx, cy, 2.4, hsla(hue, 0.95, 0.80, 0.55 * pulse));
+        let hue = (54.0 + hash01(i, 36) * 18.0) / 360.0;
+        let r = 1.6 + hash01(i, 37) * 1.1;
+        paint_disc(window, cx, cy, r * 2.1, hsla(hue, 0.85, 0.72, 0.09 * pulse));
+        paint_disc(window, cx, cy, r, hsla(hue, 0.90, 0.82, 0.48 * pulse));
     }
 }
 
-/// Smooth GPU Cubic Bezier PipeWire Music Wave (replaces blocky bars!)
+/// Smooth 240Hz GPU Cubic Bezier PipeWire Music Wave with spatial smoothing
 pub fn render_bezier_audio_wave(bands: Vec<f32>, theme: &YoruTheme) -> impl IntoElement {
     let primary = theme.primary;
     let secondary = theme.secondary;
@@ -239,42 +241,70 @@ pub fn render_bezier_audio_wave(bands: Vec<f32>, theme: &YoruTheme) -> impl Into
                     let oy: f32 = bounds.origin.y.into();
                     let bottom = oy + h;
 
-                    let paint_ribbon = |window: &mut Window, scale: f32, shift: usize, color: Hsla| {
-                        let n = bands.len();
-                        let step = w / (n - 1) as f32;
-                        let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n);
-                        for i in 0..n {
-                            let val = bands[(i + shift) % n].clamp(0.0, 1.0);
-                            let px_x = ox + i as f32 * step;
-                            let px_y = bottom - (val * h * scale).max(3.0);
-                            pts.push((px_x, px_y));
-                        }
-                        let mut pb = PathBuilder::fill();
-                        pb.move_to(point(px(ox), px(bottom)));
-                        pb.line_to(point(px(pts[0].0), px(pts[0].1)));
-                        for i in 0..(n - 1) {
-                            let (x0, y0) = pts[i];
-                            let (x1, y1) = pts[i + 1];
-                            let mx = (x0 + x1) * 0.5;
-                            pb.cubic_bezier_to(
-                                point(px(x1), px(y1)),
-                                point(px(mx), px(y0)),
-                                point(px(mx), px(y1)),
-                            );
-                        }
-                        pb.line_to(point(px(ox + w), px(bottom)));
-                        pb.close();
-                        if let Ok(path) = pb.build() {
-                            window.paint_path(path, color);
-                        }
-                    };
+                    // 3-tap spatial smoothing for liquid-smooth ribbon contour
+                    let n = bands.len();
+                    let mut smooth = vec![0.0_f32; n];
+                    for i in 0..n {
+                        let prev = bands[i.saturating_sub(1)];
+                        let cur = bands[i];
+                        let next = bands[(i + 1).min(n - 1)];
+                        smooth[i] = (prev * 0.24 + cur * 0.52 + next * 0.24).clamp(0.0, 1.0);
+                    }
 
-                    paint_ribbon(window, 0.88, 2, Hsla { a: 0.18, ..secondary });
-                    paint_ribbon(window, 0.72, 0, Hsla { a: 0.30, ..primary });
+                    let paint_ribbon =
+                        |window: &mut Window, scale: f32, shift: usize, color: Hsla| {
+                            let step = w / (n - 1) as f32;
+                            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n);
+                            for i in 0..n {
+                                let val = smooth[(i + shift) % n];
+                                let px_x = ox + i as f32 * step;
+                                let px_y = bottom - (val * h * scale).max(2.5);
+                                pts.push((px_x, px_y));
+                            }
+                            let mut pb = PathBuilder::fill();
+                            pb.move_to(point(px(ox), px(bottom)));
+                            pb.line_to(point(px(pts[0].0), px(pts[0].1)));
+                            for i in 0..(n - 1) {
+                                let (x0, y0) = pts[i];
+                                let (x1, y1) = pts[i + 1];
+                                let mx = (x0 + x1) * 0.5;
+                                pb.cubic_bezier_to(
+                                    point(px(x1), px(y1)),
+                                    point(px(mx), px(y0)),
+                                    point(px(mx), px(y1)),
+                                );
+                            }
+                            pb.line_to(point(px(ox + w), px(bottom)));
+                            pb.close();
+                            if let Ok(path) = pb.build() {
+                                window.paint_path(path, color);
+                            }
+                        };
+
+                    paint_ribbon(window, 0.88, 1, Hsla { a: 0.16, ..secondary });
+                    paint_ribbon(window, 0.72, 0, Hsla { a: 0.28, ..primary });
                 },
             )
             .size_full(),
         )
+}
+
+const DVD_NEON_COLORS: [u32; 7] = [
+    0xb497ff, 0x8ab4f8, 0x34d399, 0xfb7185, 0xfbbf24, 0x38bdf8, 0xe879f9,
+];
+const DVD_CARD_W: f32 = 204.0;
+const DVD_CARD_H: f32 = 306.0;
+
+#[derive(Debug, Clone)]
+pub struct DvdSpark {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub life: f32,
+    pub max_life: f32,
+    pub color: u32,
+    pub size: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -283,10 +313,13 @@ pub struct DvdScreensaverState {
     pub y: f32,
     pub vx: f32,
     pub vy: f32,
+    pub color_idx: usize,
     pub poster_idx: usize,
     pub covers: Vec<(String, Option<PathBuf>)>,
     pub corner_hits: u32,
-    pub firework_at: Option<(f32, f32, f32)>, // (cx, cy, age_secs)
+    pub corner_banner_secs: f32,
+    pub sparks: Vec<DvdSpark>,
+    pub rng_seed: u64,
 }
 
 impl DvdScreensaverState {
@@ -306,23 +339,70 @@ impl DvdScreensaverState {
         if covers.is_empty() {
             covers.push(("Yoru".to_string(), None));
         }
+        let seed = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0x9e37_79b9);
+        let poster_idx = (seed as usize) % covers.len();
         Self {
-            x: 180.0,
-            y: 140.0,
-            vx: 210.0,
+            x: 160.0,
+            y: 120.0,
+            vx: 195.0,
             vy: 155.0,
-            poster_idx: 0,
+            color_idx: 0,
+            poster_idx,
             covers,
             corner_hits: 0,
-            firework_at: None,
+            corner_banner_secs: 0.0,
+            sparks: Vec::new(),
+            rng_seed: seed,
         }
     }
 
+    fn next_rand(&mut self) -> f32 {
+        self.rng_seed = self
+            .rng_seed
+            .wrapping_mul(6364136223846793005)
+            .wrapping_add(1442695040888963407);
+        ((self.rng_seed >> 40) as f32) / ((1u64 << 24) as f32)
+    }
+
+    pub fn pick_next_poster(&mut self) {
+        if self.covers.len() <= 1 {
+            return;
+        }
+        let mut next = (self.next_rand() * self.covers.len() as f32) as usize % self.covers.len();
+        if next == self.poster_idx {
+            next = (next + 1) % self.covers.len();
+        }
+        self.poster_idx = next;
+    }
+
+    fn spawn_corner_fireworks(&mut self, cx: f32, cy: f32) {
+        for _ in 0..65 {
+            let ang = self.next_rand() * std::f32::consts::TAU;
+            let spd = 90.0 + self.next_rand() * 340.0;
+            let col = DVD_NEON_COLORS[(self.next_rand() * DVD_NEON_COLORS.len() as f32) as usize
+                % DVD_NEON_COLORS.len()];
+            let max_life = 0.9 + self.next_rand() * 0.7;
+            let size = 2.5 + self.next_rand() * 3.5;
+            self.sparks.push(DvdSpark {
+                x: cx,
+                y: cy,
+                vx: ang.cos() * spd,
+                vy: ang.sin() * spd,
+                life: 0.0,
+                max_life,
+                color: col,
+                size,
+            });
+        }
+        self.corner_banner_secs = 2.4;
+    }
+
     pub fn step(&mut self, dt: f32, vw: f32, vh: f32) {
-        const PW: f32 = 148.0;
-        const PH: f32 = 222.0;
-        let max_x = (vw - PW).max(1.0);
-        let max_y = (vh - PH).max(1.0);
+        let max_x = (vw - DVD_CARD_W).max(1.0);
+        let max_y = (vh - DVD_CARD_H).max(1.0);
 
         self.x += self.vx * dt;
         self.y += self.vy * dt;
@@ -349,21 +429,28 @@ impl DvdScreensaverState {
         }
 
         if hit_x || hit_y {
-            self.poster_idx = (self.poster_idx + 1) % self.covers.len().max(1);
-            let near_corner = (hit_x && (self.y < 22.0 || (max_y - self.y) < 22.0))
-                || (hit_y && (self.x < 22.0 || (max_x - self.x) < 22.0));
-            if near_corner {
+            self.color_idx = (self.color_idx + 1) % DVD_NEON_COLORS.len();
+            let near_x = self.x <= 10.0 || (max_x - self.x) <= 10.0;
+            let near_y = self.y <= 10.0 || (max_y - self.y) <= 10.0;
+            if near_x && near_y {
                 self.corner_hits += 1;
-                self.firework_at = Some((self.x + PW * 0.5, self.y + PH * 0.5, 0.0));
+                let fx = if self.x <= 10.0 { 16.0 } else { vw - 16.0 };
+                let fy = if self.y <= 10.0 { 16.0 } else { vh - 16.0 };
+                self.spawn_corner_fireworks(fx, fy);
             }
         }
 
-        if let Some((_, _, ref mut age)) = self.firework_at {
-            *age += dt;
-            if *age > 1.4 {
-                self.firework_at = None;
-            }
+        if self.corner_banner_secs > 0.0 {
+            self.corner_banner_secs = (self.corner_banner_secs - dt).max(0.0);
         }
+
+        self.sparks.retain_mut(|s| {
+            s.life += dt;
+            s.x += s.vx * dt;
+            s.y += s.vy * dt;
+            s.vy += 260.0 * dt;
+            s.life < s.max_life
+        });
     }
 }
 
@@ -377,19 +464,22 @@ pub fn render_dvd_overlay(
         .get(dvd.poster_idx % dvd.covers.len().max(1))
         .cloned()
         .unwrap_or_else(|| ("Yoru".to_string(), None));
-    let fw = dvd.firework_at;
+    let rim_hex = DVD_NEON_COLORS[dvd.color_idx % DVD_NEON_COLORS.len()];
+    let rim_color = rgb(rim_hex);
+    let sparks = dvd.sparks.clone();
+    let show_banner = dvd.corner_banner_secs > 0.0;
 
     let mut card = div()
         .absolute()
         .left(px(dvd.x))
         .top(px(dvd.y))
-        .w(px(148.0))
-        .h(px(222.0))
+        .w(px(DVD_CARD_W))
+        .h(px(DVD_CARD_H))
         .rounded_2xl()
         .overflow_hidden()
-        .bg(rgb(0x181b28))
+        .bg(rgb(0x141622))
         .border_2()
-        .border_color(theme.primary);
+        .border_color(rim_color);
 
     if let Some(p) = cover {
         card = card.child(
@@ -400,9 +490,9 @@ pub fn render_dvd_overlay(
                 .object_fit(gpui::ObjectFit::Cover),
         );
     } else {
-        card = card.flex().items_center().justify_center().child(
+        card = card.flex().items_center().justify_center().p_4().child(
             div()
-                .text_base()
+                .text_lg()
                 .font_weight(gpui::FontWeight::EXTRA_BOLD)
                 .text_color(theme.text_primary)
                 .child(title),
@@ -413,10 +503,10 @@ pub fn render_dvd_overlay(
         .id("dvd-screensaver-overlay")
         .absolute()
         .inset_0()
-        .bg(rgba(0x05060be6))
+        .bg(rgba(0x05060be0))
         .cursor_pointer()
         .on_mouse_down(gpui::MouseButton::Left, on_dismiss)
-        .when_some(fw, |el, (fx, fy, age)| {
+        .when(!sparks.is_empty(), |el| {
             el.child(
                 div().absolute().inset_0().child(
                     canvas(
@@ -424,14 +514,10 @@ pub fn render_dvd_overlay(
                         move |bounds, _, window, _| {
                             let ox: f32 = bounds.origin.x.into();
                             let oy: f32 = bounds.origin.y.into();
-                            let fade = (1.0 - age / 1.4).clamp(0.0, 1.0);
-                            for k in 0..24_u32 {
-                                let a = (k as f32 / 24.0) * std::f32::consts::TAU;
-                                let spd = 110.0 + hash01(k, 77) * 160.0;
-                                let px_x = ox + fx + a.cos() * spd * age;
-                                let px_y = oy + fy + a.sin() * spd * age + 90.0 * age * age;
-                                let hue = (k as f32 / 24.0) % 1.0;
-                                paint_disc(window, px_x, px_y, 3.8 * fade, hsla(hue, 0.9, 0.65, fade));
+                            for s in &sparks {
+                                let a = (1.0 - s.life / s.max_life).clamp(0.0, 1.0);
+                                let c: Hsla = rgb(s.color).into();
+                                paint_disc(window, ox + s.x, oy + s.y, s.size, Hsla { a, ..c });
                             }
                         },
                     )
@@ -440,15 +526,39 @@ pub fn render_dvd_overlay(
             )
         })
         .child(card)
+        .when(show_banner, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_8()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px_5()
+                            .py_2()
+                            .rounded_full()
+                            .bg(rgba(0x141724e6))
+                            .border_1()
+                            .border_color(rim_color)
+                            .text_sm()
+                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .text_color(rim_color)
+                            .child("✨ CORNER HIT! ✨"),
+                    ),
+            )
+        })
         .child(
             div()
                 .absolute()
                 .bottom_6()
                 .left_8()
                 .text_xs()
-                .text_color(rgba(0xffffff66))
+                .text_color(rgba(0xffffff73))
                 .child(format!(
-                    "DVD-заставка Yoru • Попаданий в угол: {} • Кликни или нажми любую клавишу",
+                    "DVD-заставка • Space — сменить постер • Попаданий в угол: {} • Клик или клавиша — выйти",
                     dvd.corner_hits
                 )),
         )
