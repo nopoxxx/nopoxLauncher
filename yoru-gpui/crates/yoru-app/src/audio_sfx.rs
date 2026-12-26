@@ -4,7 +4,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const SAMPLE_RATE: f32 = 44_100.0;
-const CHUNK_SAMPLES: usize = 441; // 10ms real-time mix frames
+const CHUNK_SAMPLES: usize = 220; // 5ms low-latency real-time mix frames
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum WaveType {
@@ -91,14 +91,30 @@ fn run_audio_loop(state: &'static Mutex<MixerState>) {
     ];
 
     let mut child = Command::new("pw-play")
-        .args(["--raw", "--rate", "44100", "--channels", "1", "--format", "s16", "-"])
+        .args([
+            "--raw",
+            "--rate",
+            "44100",
+            "--channels",
+            "1",
+            "--format",
+            "s16",
+            "--latency=0.02",
+            "-",
+        ])
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
         .or_else(|_| {
             Command::new("paplay")
-                .args(["--raw", "--rate=44100", "--channels=1", "--format=s16le"])
+                .args([
+                    "--raw",
+                    "--rate=44100",
+                    "--channels=1",
+                    "--format=s16le",
+                    "--latency-msec=20",
+                ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
                 .stderr(Stdio::null())
@@ -213,7 +229,7 @@ fn run_audio_loop(state: &'static Mutex<MixerState>) {
             }
         }
 
-        if stdin.write_all(&pcm_bytes).is_err() {
+        if stdin.write_all(&pcm_bytes).is_err() || stdin.flush().is_err() {
             break;
         }
     }

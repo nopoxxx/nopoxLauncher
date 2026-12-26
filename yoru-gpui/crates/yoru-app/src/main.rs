@@ -9199,12 +9199,9 @@ impl Render for YoruApp {
                 time_sec: self.started_at.elapsed().as_secs_f32(),
                 facing: self.cat.facing,
                 walk_cycle: self.cat.walk_cycle,
-                squash_x: self.cat.squash_x,
-                squash_y: self.cat.squash_y,
-                pet_t: self.cat.pet_t,
                 music_energy,
                 in_roulette: matches!(self.active_modal, Some(ActiveModal::Roulette(_))),
-                action: self.cat.action.clone(),
+                rig: self.cat.rig,
                 hearts: self.cat.hearts.clone(),
                 accent: t.primary,
             };

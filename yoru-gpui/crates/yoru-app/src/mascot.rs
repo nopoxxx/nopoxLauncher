@@ -43,10 +43,6 @@ pub enum CatAction {
         progress: f32,
         perched: bool,
     },
-    Peek {
-        t: f32,
-        duration: f32,
-    },
     Stalk {
         pounce_t: f32,
     },
@@ -104,8 +100,127 @@ pub enum PostWalk {
     Groom,
     Stretch,
     Yawn,
-    Peek,
     NudgeDownload,
+}
+
+/// Unified continuous 240 Hz skeleton pose — EVERY action morphs smoothly into this rig
+/// so there are ZERO abrupt frame snaps between sitting, walking, stretching, leaping, or sleeping!
+#[derive(Clone, Copy, Debug)]
+pub struct CatRig {
+    pub torso_x: f32,
+    pub torso_y: f32,
+    pub torso_rx: f32,
+    pub torso_ry: f32,
+    pub torso_ang: f32,
+    pub hip_x: f32,
+    pub hip_y: f32,
+    pub head_x: f32,
+    pub head_y: f32,
+    pub head_ang: f32,
+    pub neck_thick: f32,
+    pub sit_weight: f32,   // 1.0 = classic tall sitting teardrop, 0.0 = articulated torso+legs
+    pub legs_weight: f32,  // 0.0..1.0 visibility/extension of 4 walking/leaping legs
+    pub leg_stride: f32,   // current leg swing
+    pub paw_weight: f32,   // 0.0..1.0 raised gesture paw (groom/nudge/bat/tap/stretch)
+    pub paw_x: f32,
+    pub paw_y: f32,
+    pub tail_x0: f32,
+    pub tail_y0: f32,
+    pub tail_c1x: f32,
+    pub tail_c1y: f32,
+    pub tail_c2x: f32,
+    pub tail_c2y: f32,
+    pub tail_tx: f32,
+    pub tail_ty: f32,
+    pub tail_thick: f32,
+    pub sleep_t: f32,
+    pub yawn_t: f32,
+    pub panic_t: f32,
+    pub squint_t: f32,
+}
+
+impl Default for CatRig {
+    fn default() -> Self {
+        Self::target_for_sit(1.0, 0.0, 0.0, 0.0, 1.0, 1.0)
+    }
+}
+
+impl CatRig {
+    fn target_for_sit(f: f32, t: f32, music: f32, pet: f32, sq_x: f32, sq_y: f32) -> Self {
+        let cx = 62.0;
+        let fy = 96.0;
+        let breath = (t * 2.1).sin() * 1.1 + music * (t * 10.0).sin() * 2.2;
+        let neck_y = fy - 43.0 * sq_y + breath * 0.5;
+        let tf = 2.4 + music * 2.2 + pet * 1.4;
+        let tw = (t * tf).sin();
+        let tc = (t * tf * 0.5 + 0.6).cos();
+        let tilt = (t * 0.68).sin() * 0.09 + music * (t * 5.0).sin() * 0.12 + pet * (t * 4.5).sin() * 0.14;
+        Self {
+            torso_x: cx,
+            torso_y: fy - 22.0 * sq_y,
+            torso_rx: 15.0 * sq_x,
+            torso_ry: 22.0 * sq_y,
+            torso_ang: 0.0,
+            hip_x: cx - f * 4.0,
+            hip_y: fy - 12.0,
+            head_x: cx + f * 1.5,
+            head_y: neck_y - 10.0 + breath * 0.3,
+            head_ang: tilt,
+            neck_thick: 11.0,
+            sit_weight: 1.0,
+            legs_weight: 0.0,
+            leg_stride: 0.0,
+            paw_weight: 0.0,
+            paw_x: cx + f * 10.0,
+            paw_y: fy - 8.0,
+            tail_x0: cx - f * 10.0,
+            tail_y0: fy - 5.0,
+            tail_c1x: cx - f * (25.0 + tw * 5.0),
+            tail_c1y: fy - 4.0 + tc * 4.0,
+            tail_c2x: cx - f * (33.0 + tw * 9.0),
+            tail_c2y: fy - 20.0 - pet * 8.0 + tc * 5.0,
+            tail_tx: cx - f * (27.0 + tw * 11.0),
+            tail_ty: fy - 33.0 - pet * 10.0 - music * 7.0 + (t * tf).cos() * 7.0,
+            tail_thick: 4.3,
+            sleep_t: 0.0,
+            yawn_t: 0.0,
+            panic_t: 0.0,
+            squint_t: pet,
+        }
+    }
+
+    fn lerp_toward(&mut self, tgt: &Self, a: f32) {
+        self.torso_x += (tgt.torso_x - self.torso_x) * a;
+        self.torso_y += (tgt.torso_y - self.torso_y) * a;
+        self.torso_rx += (tgt.torso_rx - self.torso_rx) * a;
+        self.torso_ry += (tgt.torso_ry - self.torso_ry) * a;
+        self.torso_ang += (tgt.torso_ang - self.torso_ang) * a;
+        self.hip_x += (tgt.hip_x - self.hip_x) * a;
+        self.hip_y += (tgt.hip_y - self.hip_y) * a;
+        self.head_x += (tgt.head_x - self.head_x) * a;
+        self.head_y += (tgt.head_y - self.head_y) * a;
+        self.head_ang += (tgt.head_ang - self.head_ang) * a;
+        self.neck_thick += (tgt.neck_thick - self.neck_thick) * a;
+        self.sit_weight += (tgt.sit_weight - self.sit_weight) * a;
+        self.legs_weight += (tgt.legs_weight - self.legs_weight) * a;
+        self.leg_stride += (tgt.leg_stride - self.leg_stride) * a;
+        self.paw_weight += (tgt.paw_weight - self.paw_weight) * a;
+        self.paw_x += (tgt.paw_x - self.paw_x) * a;
+        self.paw_y += (tgt.paw_y - self.paw_y) * a;
+        self.tail_x0 += (tgt.tail_x0 - self.tail_x0) * a;
+        self.tail_y0 += (tgt.tail_y0 - self.tail_y0) * a;
+        self.tail_c1x += (tgt.tail_c1x - self.tail_c1x) * a;
+        self.tail_c1y += (tgt.tail_c1y - self.tail_c1y) * a;
+        self.tail_c2x += (tgt.tail_c2x - self.tail_c2x) * a;
+        self.tail_c2y += (tgt.tail_c2y - self.tail_c2y) * a;
+        self.tail_tx += (tgt.tail_tx - self.tail_tx) * a;
+        self.tail_ty += (tgt.tail_ty - self.tail_ty) * a;
+        self.tail_thick += (tgt.tail_thick - self.tail_thick) * a;
+        self.sleep_t += (tgt.sleep_t - self.sleep_t) * a;
+        self.yawn_t += (tgt.yawn_t - self.yawn_t) * a;
+        self.panic_t += (tgt.panic_t - self.panic_t) * a;
+        self.squint_t += (tgt.squint_t - self.squint_t) * a;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +258,7 @@ pub struct CatWorldState {
     pub slow_mouse_t: f32,
     pub stalk_cd: f32,
     pub rng: u32,
+    pub rig: CatRig,
     pub hearts: Vec<CatHeart>,
     pub bubble: Option<(SharedString, f32)>, // (text, remaining_secs)
     pub pending_pick_open: Option<String>,   // game_id to open when cat taps it!
@@ -179,6 +295,7 @@ impl Default for CatWorldState {
             slow_mouse_t: 0.0,
             stalk_cd: 0.0,
             rng: 0x5EED_CAFE,
+            rig: CatRig::default(),
             hearts: Vec::new(),
             bubble: None,
             pending_pick_open: None,
@@ -195,7 +312,6 @@ fn action_priority(a: &CatAction) -> u8 {
         CatAction::Celebrate { .. } | CatAction::Jump { .. } => 7,
         CatAction::Stalk { .. } | CatAction::NudgeDownload { .. } => 5,
         CatAction::Walk { .. }
-        | CatAction::Peek { .. }
         | CatAction::Stretch { .. }
         | CatAction::Groom { .. }
         | CatAction::Yawn { .. }
@@ -331,6 +447,221 @@ impl CatWorldState {
     }
 
     pub fn step(&mut self, ctx: CatFrameContext) {
+        self.step_logic(&ctx);
+        self.update_rig(&ctx);
+    }
+
+    fn update_rig(&mut self, ctx: &CatFrameContext) {
+        let dt = ctx.dt.clamp(0.001, 0.05);
+        let t = ctx.time_sec;
+        let f = self.facing;
+        let cx = 62.0;
+        let fy = 96.0;
+        let music = ctx.music_energy.clamp(0.0, 1.0);
+        let pet = self.pet_t.clamp(0.0, 1.0);
+        let mut tgt = CatRig::target_for_sit(f, t, music, pet, self.squash_x, self.squash_y);
+
+        match self.action {
+            CatAction::Sleep => {
+                let sb = (t * 1.3).sin() * 1.0;
+                tgt.sit_weight = 0.0;
+                tgt.legs_weight = 0.0;
+                tgt.torso_x = cx;
+                tgt.torso_y = fy - 12.5 + sb * 0.4;
+                tgt.torso_rx = 23.0;
+                tgt.torso_ry = 12.5 - sb * 0.3;
+                tgt.hip_x = cx - f * 12.0;
+                tgt.hip_y = fy - 11.0;
+                tgt.head_x = cx + f * 11.0;
+                tgt.head_y = fy - 18.0 + sb * 0.5;
+                tgt.head_ang = f * 0.14;
+                tgt.tail_x0 = cx - f * 17.0;
+                tgt.tail_y0 = fy - 6.0;
+                tgt.tail_c1x = cx - f * 23.0;
+                tgt.tail_c1y = fy + 2.0;
+                tgt.tail_c2x = cx + f * 6.0;
+                tgt.tail_c2y = fy + 4.0;
+                tgt.tail_tx = cx + f * 17.0;
+                tgt.tail_ty = fy - 2.0;
+                tgt.sleep_t = 1.0;
+                tgt.squint_t = 0.0;
+            }
+            CatAction::Walk { .. } | CatAction::Stalk { .. } => {
+                let stalk = matches!(self.action, CatAction::Stalk { .. });
+                let by = if stalk {
+                    fy - 19.0
+                } else {
+                    fy - 25.0 + (self.walk_cycle * 2.0).sin().abs() * 2.0
+                };
+                let tw = (t * 4.2).sin() * 6.0;
+                tgt.sit_weight = 0.0;
+                tgt.legs_weight = 1.0;
+                tgt.leg_stride = self.walk_cycle;
+                tgt.torso_x = cx;
+                tgt.torso_y = by;
+                tgt.torso_rx = 19.0 * self.squash_x;
+                tgt.torso_ry = (if stalk { 7.8 } else { 9.2 }) * self.squash_y;
+                tgt.hip_x = cx - f * 12.0;
+                tgt.hip_y = by;
+                tgt.head_x = cx + f * 19.0;
+                tgt.head_y = by - if stalk { 9.5 } else { 15.0 };
+                tgt.head_ang = f * if stalk { 0.12 } else { 0.04 };
+                tgt.tail_x0 = cx - f * 16.0;
+                tgt.tail_y0 = by - 2.0;
+                tgt.tail_c1x = cx - f * 28.0;
+                tgt.tail_c1y = by - 14.0;
+                tgt.tail_c2x = cx - f * 25.0 + tw;
+                tgt.tail_c2y = by - 29.0;
+                tgt.tail_tx = cx - f * 19.0 + tw;
+                tgt.tail_ty = by - 37.0;
+            }
+            CatAction::Jump { prep, progress, .. }
+            | CatAction::PickGame { prep, progress, arrived: false, .. } => {
+                if progress <= 0.001 {
+                    // Pre-jump crouch & butt-wiggle!
+                    let wig = (prep * 26.0).sin() * 3.8;
+                    tgt.sit_weight = 0.0;
+                    tgt.legs_weight = 0.35;
+                    tgt.torso_x = cx + f * 3.0;
+                    tgt.torso_y = fy - 14.0;
+                    tgt.torso_rx = 17.5;
+                    tgt.torso_ry = 9.0;
+                    tgt.hip_x = cx - f * 10.0 + wig * 0.5;
+                    tgt.hip_y = fy - 16.0;
+                    tgt.head_x = cx + f * 14.0;
+                    tgt.head_y = fy - 24.0;
+                    tgt.head_ang = -f * 0.10;
+                    tgt.tail_x0 = cx - f * 16.0 + wig * 0.5;
+                    tgt.tail_y0 = fy - 14.0;
+                    tgt.tail_c1x = cx - f * 27.0 + wig;
+                    tgt.tail_c1y = fy - 10.0;
+                    tgt.tail_c2x = cx - f * 33.0 - wig;
+                    tgt.tail_c2y = fy - 20.0;
+                    tgt.tail_tx = cx - f * 30.0 + wig * 1.4;
+                    tgt.tail_ty = fy - 28.0;
+                } else {
+                    // Athletic mid-air leap!
+                    let pitch = f * ((0.5 - progress) * -0.50);
+                    let cy_a = fy - 26.0;
+                    tgt.sit_weight = 0.0;
+                    tgt.legs_weight = 1.0;
+                    tgt.leg_stride = 1.2;
+                    tgt.torso_x = cx;
+                    tgt.torso_y = cy_a;
+                    tgt.torso_rx = 20.0;
+                    tgt.torso_ry = 8.0;
+                    tgt.torso_ang = pitch;
+                    tgt.hip_x = cx - f * 13.0;
+                    tgt.hip_y = cy_a + 2.0;
+                    tgt.head_x = cx + f * 18.0;
+                    tgt.head_y = cy_a - 9.0;
+                    tgt.head_ang = pitch;
+                    tgt.tail_x0 = cx - f * 17.0;
+                    tgt.tail_y0 = cy_a + 3.0;
+                    tgt.tail_c1x = cx - f * 31.0;
+                    tgt.tail_c1y = cy_a + 9.0;
+                    tgt.tail_c2x = cx - f * 39.0;
+                    tgt.tail_c2y = cy_a + 3.0;
+                    tgt.tail_tx = cx - f * 43.0;
+                    tgt.tail_ty = cy_a - 4.0;
+                }
+            }
+            CatAction::Stretch { t: st, duration } => {
+                let u = (st / duration * std::f32::consts::PI).sin();
+                let hip_x = cx - f * 14.0;
+                let hip_y = fy - 24.0 - u * 4.0;
+                let chest_x = cx + f * (7.0 + u * 4.0);
+                let chest_y = fy - 13.0 + u * 2.0;
+                tgt.sit_weight = 0.0;
+                tgt.legs_weight = 0.65;
+                tgt.torso_x = lerp(hip_x, chest_x, 0.5);
+                tgt.torso_y = lerp(hip_y, chest_y, 0.5);
+                tgt.torso_rx = 18.0 + u * 3.0;
+                tgt.torso_ry = 7.8;
+                tgt.torso_ang = f * (0.28 * u);
+                tgt.hip_x = hip_x;
+                tgt.hip_y = hip_y;
+                tgt.head_x = chest_x + f * 9.0;
+                tgt.head_y = chest_y - 11.0;
+                tgt.head_ang = -f * 0.08;
+                tgt.paw_weight = 1.0;
+                tgt.paw_x = chest_x + f * (18.0 + u * 7.0);
+                tgt.paw_y = fy - 2.0;
+                tgt.tail_x0 = hip_x - f * 3.0;
+                tgt.tail_y0 = hip_y - 2.0;
+                tgt.tail_c1x = hip_x - f * 12.0;
+                tgt.tail_c1y = hip_y - 18.0 - u * 6.0;
+                tgt.tail_c2x = hip_x - f * 6.0;
+                tgt.tail_c2y = hip_y - 34.0 - u * 6.0;
+                tgt.tail_tx = hip_x - f * 2.0;
+                tgt.tail_ty = hip_y - 40.0 - u * 4.0;
+                tgt.squint_t = 0.75 * u;
+            }
+            CatAction::Grabbed | CatAction::Falling => {
+                let sw = (t * 7.5).sin() * 5.0;
+                tgt.sit_weight = 0.0;
+                tgt.legs_weight = 0.85;
+                tgt.torso_x = cx;
+                tgt.torso_y = fy - 38.0;
+                tgt.torso_rx = 11.0;
+                tgt.torso_ry = 21.0;
+                tgt.hip_x = cx;
+                tgt.hip_y = fy - 22.0;
+                tgt.head_x = cx;
+                tgt.head_y = fy - 64.0;
+                tgt.head_ang = 0.0;
+                tgt.tail_x0 = cx - f * 5.0;
+                tgt.tail_y0 = fy - 22.0;
+                tgt.tail_c1x = cx - f * 13.0 + sw;
+                tgt.tail_c1y = fy - 9.0;
+                tgt.tail_c2x = cx - f * 7.0 - sw;
+                tgt.tail_c2y = fy + 2.0;
+                tgt.tail_tx = cx - f * 11.0 + sw;
+                tgt.tail_ty = fy + 6.0;
+            }
+            CatAction::Groom { t: gt, .. } => {
+                tgt.paw_weight = 1.0;
+                tgt.paw_x = cx + f * (9.0 + (gt * 8.5).sin() * 3.0);
+                tgt.paw_y = fy - 50.0 + (gt * 8.5).cos() * 4.5;
+                tgt.head_ang = f * 0.14;
+            }
+            CatAction::NudgeDownload { t: nt } => {
+                tgt.paw_weight = 1.0;
+                tgt.paw_x = cx + f * (19.0 + (nt * 9.0).sin().abs() * 10.0);
+                tgt.paw_y = fy - 16.0 + (nt * 9.0).cos() * 4.0;
+            }
+            CatAction::BatParticle { t: bt, .. } => {
+                tgt.paw_weight = 1.0;
+                tgt.paw_x = cx + f * (17.0 + (bt * 14.0).sin() * 5.0);
+                tgt.paw_y = fy - 62.0 + (bt * 14.0).cos() * 5.0;
+            }
+            CatAction::PickGame { arrived: true, tap_t, .. } => {
+                tgt.paw_weight = 1.0;
+                tgt.paw_x = cx + f * 17.0;
+                tgt.paw_y = fy - 5.0 - (tap_t * 14.0).sin().abs() * 10.0;
+            }
+            CatAction::Yawn { t: yt, duration } => {
+                tgt.yawn_t = (yt / duration * std::f32::consts::PI).sin();
+            }
+            CatAction::Panic { .. } => {
+                tgt.panic_t = 1.0;
+                tgt.tail_thick = 8.6;
+                tgt.tail_c1x = cx - f * 23.0;
+                tgt.tail_c1y = fy - 26.0;
+                tgt.tail_c2x = cx - f * 25.0 + (t * 20.0).sin() * 2.0;
+                tgt.tail_c2y = fy - 56.0;
+                tgt.tail_tx = cx - f * 19.0 + (t * 20.0).sin() * 2.5;
+                tgt.tail_ty = fy - 73.0;
+            }
+            _ => {}
+        }
+
+        // Silky 240 Hz exponential pose morphing (~160ms blend — ZERO abrupt jumps!)
+        let blend = 1.0 - (-dt * 11.5).exp();
+        self.rig.lerp_toward(&tgt, blend);
+    }
+
+    fn step_logic(&mut self, ctx: &CatFrameContext) {
         let dt = ctx.dt.clamp(0.001, 0.05);
         let floor_y = (ctx.vp_h - 14.0).max(160.0);
         let min_x = 56.0;
@@ -522,7 +853,6 @@ impl CatWorldState {
                         PostWalk::Groom => CatAction::Groom { t: 0.0, duration: 2.8 },
                         PostWalk::Stretch => CatAction::Stretch { t: 0.0, duration: 2.2 },
                         PostWalk::Yawn => CatAction::Yawn { t: 0.0, duration: 1.7 },
-                        PostWalk::Peek => CatAction::Peek { t: 0.0, duration: 3.4 },
                         PostWalk::NudgeDownload => CatAction::NudgeDownload { t: 0.0 },
                     };
                     self.state_timer = 2.8 + self.rand01() * 3.5;
@@ -589,16 +919,6 @@ impl CatWorldState {
                             perched,
                         };
                     }
-                }
-            }
-
-            CatAction::Peek { mut t, duration } => {
-                t += dt;
-                if t >= duration {
-                    self.action = CatAction::Sit;
-                    self.state_timer = 2.0;
-                } else {
-                    self.action = CatAction::Peek { t, duration };
                 }
             }
 
@@ -835,7 +1155,7 @@ impl CatWorldState {
         }
     }
 
-    fn pick_next_behavior(&mut self, ctx: CatFrameContext, min_x: f32, max_x: f32, floor_y: f32) {
+    fn pick_next_behavior(&mut self, ctx: &CatFrameContext, min_x: f32, max_x: f32, floor_y: f32) {
         // Calm natural cooldown between behaviors (5.5..9.5s)
         self.state_timer = 5.5 + self.rand01() * 4.0;
 
@@ -895,14 +1215,6 @@ impl CatWorldState {
                 progress: 0.0,
                 perched: true,
             };
-        } else if r < 0.60 {
-            // #4 Walk to sidebar edge and peek!
-            self.action = CatAction::Walk {
-                target_x: 244.0,
-                target_y: floor_y,
-                speed: 92.0,
-                after: PostWalk::Peek,
-            };
         } else if r < 0.72 {
             // #15 Graceful cat stretch!
             self.action = CatAction::Stretch {
@@ -943,12 +1255,9 @@ pub struct CatRenderSnap {
     pub time_sec: f32,
     pub facing: f32,
     pub walk_cycle: f32,
-    pub squash_x: f32,
-    pub squash_y: f32,
-    pub pet_t: f32,
     pub music_energy: f32,
     pub in_roulette: bool,
-    pub action: CatAction,
+    pub rig: CatRig,
     pub hearts: Vec<CatHeart>,
     pub accent: Hsla,
 }
@@ -1215,9 +1524,11 @@ fn paint_head_and_eyes(
     }
 }
 
-/// Renders the living cat silhouette inside its floating `124×104` overlay box.
+/// Renders the living cat silhouette using ONE continuous 240 Hz morphed `CatRig`
+/// (zero discrete pose switches, silky smooth transitions between every single state!).
 pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
-    let is_sleeping = matches!(snap.action, CatAction::Sleep);
+    let is_sleeping = snap.rig.sleep_t > 0.55;
+    let sleep_op = snap.rig.sleep_t.clamp(0.0, 1.0);
     let t_z = snap.time_sec;
     let hearts = snap.hearts.clone();
     let accent = snap.accent;
@@ -1231,491 +1542,139 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                 |_, _, _| {},
                 move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
                     let origin = bounds.origin;
+                    let r = snap.rig;
                     let t = snap.time_sec;
-                    let f = snap.facing; // 1.0 right, -1.0 left
-                    let cx = 62.0;
+                    let f = snap.facing;
                     let foot_y = 96.0;
                     let cat_black: Hsla = rgb(0x050609).into();
                     let music = snap.music_energy.clamp(0.0, 1.0);
-                    let pet = snap.pet_t.clamp(0.0, 1.0);
-                    let panic = if matches!(snap.action, CatAction::Panic { .. }) {
-                        1.0
-                    } else {
-                        0.0
-                    };
-                    let yawn = match snap.action {
-                        CatAction::Yawn { t: yt, duration } => {
-                            (yt / duration * std::f32::consts::PI).sin()
-                        }
-                        _ => 0.0,
-                    };
 
-                    let music_bob = music * (t * 10.5).sin() * 2.8;
-                    let breath = (t * 2.2).sin() * 1.2 + music_bob;
+                    // 1. Continuous smooth pinch-free Bezier tail
+                    paint_smooth_tail(
+                        window,
+                        origin,
+                        (r.tail_x0, r.tail_y0),
+                        (r.tail_c1x, r.tail_c1y),
+                        (r.tail_c2x, r.tail_c2y),
+                        (r.tail_tx, r.tail_ty),
+                        r.tail_thick,
+                        cat_black,
+                    );
 
-                    match snap.action {
-                        // ── SLEEPING LOAF (#14) ──
-                        CatAction::Sleep => {
-                            let s_breath = (t * 1.4).sin() * 1.1;
-                            // Curled tail tucked neatly in front
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (cx - f * 18.0, foot_y - 6.0),
-                                (cx - f * 24.0, foot_y + 2.0),
-                                (cx + f * 6.0, foot_y + 4.0),
-                                (cx + f * 18.0, foot_y - 2.0),
-                                4.5,
-                                cat_black,
-                            );
-                            // Cozy curled oval body
-                            fill_ellipse_rot(
-                                window,
-                                origin,
-                                cx,
-                                foot_y - 13.0 + s_breath * 0.4,
-                                24.0,
-                                13.5 - s_breath * 0.3,
-                                1.0,
-                                0.0,
-                                cat_black,
-                            );
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx + f * 11.0,
-                                foot_y - 19.0 + s_breath * 0.5,
-                                0.99,
-                                f * 0.14,
-                                t,
-                                0.0,
-                                0.0,
-                                0.0,
-                                0.0,
-                                true,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── PEEKING OUT (#4) ──
-                        CatAction::Peek { t: pt_t, duration } => {
-                            let u = (pt_t / duration * std::f32::consts::PI).sin().min(1.0);
-                            let rise = u * 26.0;
-                            let hy = foot_y - rise;
-                            paint_head_and_eyes(
-                                window, origin, cx, hy, 1.0, 0.0, t, pet, 0.0, music, 0.0, false,
-                                false, cat_black,
-                            );
-                            // Two tiny gripping paws
-                            fill_ellipse_rot(window, origin, cx - 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
-                            fill_ellipse_rot(window, origin, cx + 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
-                        }
-
-                        // ── PRE-JUMP CROUCH & BUTT-WIGGLE PREPARATION! ──
-                        CatAction::Jump { prep, progress, .. }
-                        | CatAction::PickGame { prep, progress, arrived: false, .. }
-                            if progress <= 0.001 =>
-                        {
-                            let wiggle = (prep * 28.0).sin() * 3.8;
-                            let rump_y = foot_y - 16.0;
-                            // Low twitching tail behind crouched cat
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (cx - f * 16.0 + wiggle * 0.5, rump_y + 2.0),
-                                (cx - f * 28.0 + wiggle, rump_y + 6.0),
-                                (cx - f * 34.0 - wiggle, rump_y - 4.0),
-                                (cx - f * 32.0 + wiggle * 1.4, rump_y - 14.0),
-                                4.3,
-                                cat_black,
-                            );
-                            // Crouched hind haunch (wiggling!) + low chest
-                            fill_ellipse_rot(
-                                window,
-                                origin,
-                                cx - f * 8.0 + wiggle * 0.4,
-                                rump_y,
-                                13.5,
-                                10.5,
-                                1.0,
-                                0.0,
-                                cat_black,
-                            );
-                            fill_ellipse_rot(
-                                window,
-                                origin,
-                                cx + f * 6.0,
-                                foot_y - 12.0,
-                                12.5,
-                                8.5,
-                                1.0,
-                                0.0,
-                                cat_black,
-                            );
-                            // Tucked ready front paws
-                            fill_ellipse_rot(window, origin, cx + f * 15.0, foot_y - 3.0, 5.0, 3.0, 1.0, 0.0, cat_black);
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx + f * 14.0,
-                                foot_y - 24.0,
-                                0.99,
-                                -f * 0.10, // looking slightly up at jump target!
-                                t,
-                                0.0,
-                                0.0,
-                                music,
-                                0.0,
-                                false,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── MID-AIR ATHLETIC LEAP (Jump & PickGame) ──
-                        CatAction::Jump { progress, .. }
-                        | CatAction::PickGame { progress, arrived: false, .. }
-                            if progress > 0.001 && progress < 1.0 =>
-                        {
-                            let pitch = f * ((0.5 - progress) * -0.55); // noses up on ascent, down on descent
-                            let (pc, ps) = (pitch.cos(), pitch.sin());
-                            let cy_air = foot_y - 26.0;
-                            // Streaming tail behind leap
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (cx - f * 18.0, cy_air + 4.0),
-                                (cx - f * 32.0, cy_air + 10.0),
-                                (cx - f * 40.0, cy_air + 4.0),
-                                (cx - f * 44.0, cy_air - 4.0),
-                                4.2,
-                                cat_black,
-                            );
-                            // Reaching front paws & trailing hind paws
-                            for (bx, by, tx, ty) in [
-                                (12.0, 2.0, 26.0, -4.0),
-                                (10.0, 5.0, 23.0, 2.0),
-                                (-12.0, 3.0, -25.0, 12.0),
-                                (-10.0, 6.0, -21.0, 15.0),
-                            ] {
-                                let mut leg = PathBuilder::stroke(px(4.0));
-                                leg.move_to(rpt(origin, cx, cy_air, f * bx, by, pc, ps));
-                                leg.line_to(rpt(origin, cx, cy_air, f * tx, ty, pc, ps));
-                                if let Ok(p) = leg.build() {
-                                    window.paint_path(p, cat_black);
-                                }
-                            }
-                            fill_ellipse_rot(window, origin, cx, cy_air, 20.0, 8.2, pc, ps, cat_black);
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx + f * 18.0 * pc,
-                                cy_air - 9.0 + f * 18.0 * ps,
-                                pc,
-                                ps,
-                                t,
-                                0.0,
-                                0.0,
-                                music,
-                                0.0,
-                                false,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── WALKING / STALKING (#1, #5) ──
-                        CatAction::Walk { .. } | CatAction::Stalk { .. } => {
-                            let stalk = matches!(snap.action, CatAction::Stalk { .. });
-                            let body_y = if stalk {
-                                foot_y - 19.0
-                            } else {
-                                foot_y - 25.0 + (snap.walk_cycle * 2.0).sin().abs() * 2.2
-                            };
-
-                            // Smooth high tail behind body
-                            let twag = (t * 4.5).sin() * 6.5;
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (cx - f * 17.0, body_y - 2.0),
-                                (cx - f * 29.0, body_y - 14.0),
-                                (cx - f * 26.0 + twag, body_y - 30.0),
-                                (cx - f * 20.0 + twag, body_y - 38.0),
-                                4.3,
-                                cat_black,
-                            );
-
-                            // 4 graceful stepping legs
-                            for (lx, phase) in [(-12.0_f32, 0.0_f32), (-7.0, 3.14), (8.0, 1.57), (13.0, 4.71)] {
-                                let swing = (snap.walk_cycle + phase).sin() * 7.0;
-                                let lift = (snap.walk_cycle + phase).cos().max(0.0) * 4.0;
-                                let mut leg = PathBuilder::stroke(px(4.2));
-                                leg.move_to(pt(origin, cx + f * lx, body_y + 4.0));
-                                leg.line_to(pt(origin, cx + f * lx + swing, foot_y - lift));
-                                if let Ok(p) = leg.build() {
-                                    window.paint_path(p, cat_black);
-                                }
-                            }
-
-                            // Sleek horizontal feline torso + neck bridge
-                            fill_ellipse_rot(
-                                window,
-                                origin,
-                                cx,
-                                body_y,
-                                19.5 * snap.squash_x,
-                                (if stalk { 8.0 } else { 9.5 }) * snap.squash_y,
-                                1.0,
-                                0.0,
-                                cat_black,
-                            );
-                            // Slender neck connecting torso to head
-                            let mut neck = PathBuilder::stroke(px(10.0));
-                            neck.move_to(pt(origin, cx + f * 13.0, body_y - 2.0));
-                            neck.line_to(pt(origin, cx + f * 18.0, body_y - if stalk { 8.0 } else { 14.0 }));
-                            if let Ok(p) = neck.build() {
+                    // 2. Smoothly extending/tucking legs (scaled by r.legs_weight 0..1)
+                    if r.legs_weight > 0.04 {
+                        let lw = r.legs_weight.clamp(0.0, 1.0);
+                        let (tc, ts) = (r.torso_ang.cos(), r.torso_ang.sin());
+                        for (lx, phase) in [(-12.0_f32, 0.0_f32), (-7.0, 3.14), (8.0, 1.57), (13.0, 4.71)] {
+                            let swing = (snap.walk_cycle + phase).sin() * 6.5 * lw;
+                            let lift = (snap.walk_cycle + phase).cos().max(0.0) * 3.8 * lw;
+                            let top_x = r.torso_x + (f * lx) * tc - 4.0 * ts;
+                            let top_y = r.torso_y + (f * lx) * ts + 4.0 * tc;
+                            let bot_x = lerp(top_x, top_x + swing, lw);
+                            let bot_y = lerp(top_y, foot_y - lift, lw);
+                            let mut leg = PathBuilder::stroke(px(4.2 * (0.5 + 0.5 * lw)));
+                            leg.move_to(pt(origin, top_x, top_y));
+                            leg.line_to(pt(origin, bot_x, bot_y));
+                            if let Ok(p) = leg.build() {
                                 window.paint_path(p, cat_black);
                             }
-
-                            let tilt = f * if stalk { 0.12 } else { 0.04 };
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx + f * 19.0,
-                                body_y - if stalk { 9.5 } else { 15.5 },
-                                tilt.cos(),
-                                tilt.sin(),
-                                t,
-                                pet,
-                                0.0,
-                                music,
-                                0.0,
-                                false,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── GRACEFUL FELINE BOW-STRETCH (#15) ──
-                        CatAction::Stretch { t: st, duration } => {
-                            let u = (st / duration * std::f32::consts::PI).sin();
-                            let hip_x = cx - f * 14.0;
-                            let hip_y = foot_y - 24.0 - u * 4.0;
-                            let chest_x = cx + f * (6.0 + u * 4.0);
-                            let chest_y = foot_y - 13.0 + u * 2.0;
-
-                            // Tall joyful tail straight up!
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (hip_x - f * 3.0, hip_y - 2.0),
-                                (hip_x - f * 12.0, hip_y - 18.0 - u * 6.0),
-                                (hip_x - f * 6.0, hip_y - 34.0 - u * 6.0),
-                                (hip_x - f * 2.0, hip_y - 40.0 - u * 4.0),
-                                4.3,
-                                cat_black,
-                            );
-                            // Hind legs planted firmly on floor
-                            let mut hind = PathBuilder::stroke(px(4.8));
-                            hind.move_to(pt(origin, hip_x, hip_y + 2.0));
-                            hind.line_to(pt(origin, hip_x - f * 2.0, foot_y - 1.0));
-                            if let Ok(p) = hind.build() {
-                                window.paint_path(p, cat_black);
-                            }
-                            // Long extended front paws reaching forward
-                            let mut front = PathBuilder::stroke(px(4.2));
-                            front.move_to(pt(origin, chest_x, chest_y + 2.0));
-                            front.line_to(pt(origin, chest_x + f * (18.0 + u * 8.0), foot_y - 2.0));
-                            if let Ok(p) = front.build() {
-                                window.paint_path(p, cat_black);
-                            }
-                            // Smooth curved S-spine silhouette from high hips down to stretched chest
-                            let mut spine = PathBuilder::stroke(px(14.0));
-                            spine.move_to(pt(origin, hip_x, hip_y));
-                            spine.cubic_bezier_to(
-                                pt(origin, chest_x, chest_y),
-                                pt(origin, lerp(hip_x, chest_x, 0.4), hip_y + 6.0),
-                                pt(origin, lerp(hip_x, chest_x, 0.7), chest_y + 3.0),
-                            );
-                            if let Ok(p) = spine.build() {
-                                window.paint_path(p, cat_black);
-                            }
-                            // Rounded hip cap
-                            fill_ellipse_rot(window, origin, hip_x, hip_y, 8.5, 8.5, 1.0, 0.0, cat_black);
-                            // Head lifted comfortably above stretched front paws with happy squint!
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                chest_x + f * 9.0,
-                                chest_y - 11.0,
-                                0.99,
-                                -f * 0.08,
-                                t,
-                                0.75 * u,
-                                0.0,
-                                music,
-                                0.0,
-                                false,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── GRABBED / DANGLING (#6) ──
-                        CatAction::Grabbed | CatAction::Falling => {
-                            let swing = (t * 8.0).sin() * 6.0;
-                            paint_smooth_tail(
-                                window,
-                                origin,
-                                (cx - f * 6.0, foot_y - 24.0),
-                                (cx - f * 14.0 + swing, foot_y - 10.0),
-                                (cx - f * 8.0 - swing, foot_y + 2.0),
-                                (cx - f * 12.0 + swing, foot_y + 6.0),
-                                4.4,
-                                cat_black,
-                            );
-                            // Elongated dangling body
-                            fill_ellipse_rot(window, origin, cx, foot_y - 38.0, 11.5, 22.0, 1.0, 0.0, cat_black);
-                            // Dangling hind legs
-                            for lx in [-6.0_f32, 6.0] {
-                                let mut leg = PathBuilder::stroke(px(4.0));
-                                leg.move_to(pt(origin, cx + lx, foot_y - 20.0));
-                                leg.line_to(pt(origin, cx + lx + swing * 0.6, foot_y - 6.0));
-                                if let Ok(p) = leg.build() {
-                                    window.paint_path(p, cat_black);
-                                }
-                            }
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx,
-                                foot_y - 64.0,
-                                1.0,
-                                0.0,
-                                t,
-                                0.0,
-                                0.25,
-                                0.0,
-                                0.0,
-                                false,
-                                false,
-                                cat_black,
-                            );
-                        }
-
-                        // ── SITTING / GROOM / YAWN / BAT / NUDGE / CELEBRATE / PANIC / JUMP ──
-                        _ => {
-                            let tail_freq = 2.6 + music * 2.5 + pet * 1.5;
-                            let twag = (t * tail_freq).sin();
-                            let tcurl = (t * tail_freq * 0.5 + 0.6).cos();
-                            let tail_thick = lerp(4.4, 8.8, panic);
-                            let tx0 = cx - f * 10.0;
-                            let ty0 = foot_y - 5.0;
-                            let (c1, c2, p3) = if panic > 0.2 {
-                                (
-                                    (cx - f * 24.0, foot_y - 26.0),
-                                    (cx - f * 26.0 + (t * 20.0).sin() * 2.0, foot_y - 56.0),
-                                    (cx - f * 20.0 + (t * 20.0).sin() * 2.5, foot_y - 74.0),
-                                )
-                            } else {
-                                (
-                                    (cx - f * (26.0 + twag * 6.0), foot_y - 4.0 + tcurl * 5.0),
-                                    (cx - f * (34.0 + twag * 10.0), foot_y - 20.0 - pet * 8.0 + tcurl * 6.0),
-                                    (cx - f * (28.0 + twag * 12.0), foot_y - 34.0 - pet * 10.0 - music * 8.0 + (t * tail_freq).cos() * 8.0),
-                                )
-                            };
-                            paint_smooth_tail(window, origin, (tx0, ty0), c1, c2, p3, tail_thick, cat_black);
-
-                            // Slender sitting body with squash & stretch
-                            let arch_lift = panic * 15.0;
-                            let bw = 15.5 * snap.squash_x;
-                            let bh = 44.0 * snap.squash_y;
-                            let neck_y = foot_y - bh + breath * 0.5;
-                            {
-                                let mut pb = PathBuilder::fill();
-                                pb.move_to(pt(origin, cx - 8.0, neck_y));
-                                pb.cubic_bezier_to(
-                                    pt(origin, cx - bw, foot_y),
-                                    pt(origin, cx - 12.0, neck_y + 18.0),
-                                    pt(origin, cx - bw - 1.5, foot_y - 12.0),
-                                );
-                                pb.cubic_bezier_to(
-                                    pt(origin, cx + bw, foot_y),
-                                    pt(origin, cx - 6.0, foot_y + 3.0 - arch_lift),
-                                    pt(origin, cx + 6.0, foot_y + 3.0 - arch_lift),
-                                );
-                                pb.cubic_bezier_to(
-                                    pt(origin, cx + 8.0, neck_y),
-                                    pt(origin, cx + bw + 2.0, foot_y - 14.0 - arch_lift * 0.6),
-                                    pt(origin, cx + 12.0, neck_y + 16.0 - arch_lift * 0.4),
-                                );
-                                pb.close();
-                                if let Ok(path) = pb.build() {
-                                    window.paint_path(path, cat_black);
-                                }
-                            }
-
-                            // Active paw gestures: Groom (#16), NudgeDownload (#10), BatParticle (#17), PickGame tap (#24)
-                            let raised_paw = match snap.action {
-                                CatAction::Groom { t: gt, .. } => Some((
-                                    cx + f * (10.0 + (gt * 9.0).sin() * 3.0),
-                                    neck_y - 6.0 + (gt * 9.0).cos() * 4.5,
-                                )),
-                                CatAction::NudgeDownload { t: nt } => Some((
-                                    cx + f * (20.0 + (nt * 10.0).sin().abs() * 10.0),
-                                    foot_y - 16.0 + (nt * 10.0).cos() * 4.0,
-                                )),
-                                CatAction::BatParticle { t: bt, .. } => Some((
-                                    cx + f * (18.0 + (bt * 16.0).sin() * 6.0),
-                                    neck_y - 18.0 + (bt * 16.0).cos() * 6.0,
-                                )),
-                                CatAction::PickGame { arrived: true, tap_t, .. } => Some((
-                                    cx + f * 18.0,
-                                    foot_y - 4.0 - (tap_t * 14.0).sin().abs() * 10.0,
-                                )),
-                                _ => None,
-                            };
-                            if let Some((px_p, py_p)) = raised_paw {
-                                let mut paw = PathBuilder::stroke(px(4.2));
-                                paw.move_to(pt(origin, cx + f * 7.0, neck_y + 12.0));
-                                paw.line_to(pt(origin, px_p, py_p));
-                                if let Ok(p) = paw.build() {
-                                    window.paint_path(p, cat_black);
-                                }
-                                fill_ellipse_rot(window, origin, px_p, py_p, 3.0, 2.5, 1.0, 0.0, cat_black);
-                            }
-
-                            // Head tilt (curious + music + pet)
-                            let curious_tilt = (t * 0.72).sin() * 0.11 + (t * 0.31 + 1.1).cos() * 0.05;
-                            let music_tilt = music * (t * 5.25).sin() * 0.14;
-                            let pet_tilt = pet * (t * 5.0).sin() * 0.16;
-                            let tilt = (curious_tilt + music_tilt + pet_tilt) * (1.0 - panic * 0.7);
-                            paint_head_and_eyes(
-                                window,
-                                origin,
-                                cx + f * 1.5,
-                                neck_y - 10.0 + breath * 0.4 + panic * 4.0,
-                                tilt.cos(),
-                                tilt.sin(),
-                                t,
-                                pet,
-                                panic,
-                                music,
-                                yawn,
-                                false,
-                                snap.in_roulette,
-                                cat_black,
-                            );
                         }
                     }
+
+                    // 3. Continuous unified torso (morphs smoothly between tall sitting teardrop,
+                    // horizontal walking torso, arched stretch, crouch, and curled sleeping loaf!)
+                    let (tc, ts) = (r.torso_ang.cos(), r.torso_ang.sin());
+                    fill_ellipse_rot(
+                        window,
+                        origin,
+                        r.torso_x,
+                        r.torso_y,
+                        r.torso_rx,
+                        r.torso_ry,
+                        tc,
+                        ts,
+                        cat_black,
+                    );
+                    // Rounded hip cap for graceful curve during stretch/crouch/sit
+                    fill_ellipse_rot(
+                        window,
+                        origin,
+                        r.hip_x,
+                        r.hip_y,
+                        8.5 + r.sit_weight * 5.0,
+                        8.5 + r.sit_weight * 3.0,
+                        1.0,
+                        0.0,
+                        cat_black,
+                    );
+                    // Sitting base flat-bottom blend when sitting
+                    if r.sit_weight > 0.05 {
+                        let sw = r.sit_weight.clamp(0.0, 1.0);
+                        let arch = r.panic_t * 14.0;
+                        let bw = 15.0 * sw;
+                        let mut base = PathBuilder::fill();
+                        base.move_to(pt(origin, r.torso_x - bw, foot_y));
+                        base.cubic_bezier_to(
+                            pt(origin, r.torso_x + bw, foot_y),
+                            pt(origin, r.torso_x - 6.0, foot_y + 3.0 - arch),
+                            pt(origin, r.torso_x + 6.0, foot_y + 3.0 - arch),
+                        );
+                        base.line_to(pt(origin, r.torso_x + bw * 0.75, r.torso_y));
+                        base.line_to(pt(origin, r.torso_x - bw * 0.75, r.torso_y));
+                        base.close();
+                        if let Ok(p) = base.build() {
+                            window.paint_path(p, cat_black);
+                        }
+                    }
+
+                    // Smooth neck bridge connecting torso to head (zero gaps at any angle!)
+                    let mut neck = PathBuilder::stroke(px(r.neck_thick));
+                    neck.move_to(pt(origin, r.torso_x + f * 4.0 * (1.0 - r.sit_weight), r.torso_y - 4.0));
+                    neck.line_to(pt(origin, r.head_x, r.head_y + 6.0));
+                    if let Ok(p) = neck.build() {
+                        window.paint_path(p, cat_black);
+                    }
+
+                    // 4. Smoothly extending gesture paw (groom, nudge download, bat particle, tap game, stretch)
+                    if r.paw_weight > 0.04 {
+                        let pw = r.paw_weight.clamp(0.0, 1.0);
+                        let sh_x = r.torso_x + f * 6.0;
+                        let sh_y = r.torso_y - 4.0;
+                        let ex = lerp(sh_x, r.paw_x, pw);
+                        let ey = lerp(sh_y, r.paw_y, pw);
+                        let mut paw = PathBuilder::stroke(px(4.2));
+                        paw.move_to(pt(origin, sh_x, sh_y));
+                        paw.line_to(pt(origin, ex, ey));
+                        if let Ok(p) = paw.build() {
+                            window.paint_path(p, cat_black);
+                        }
+                        fill_ellipse_rot(window, origin, ex, ey, 3.0 * pw, 2.4 * pw, 1.0, 0.0, cat_black);
+                    }
+
+                    // 5. Head, pointed ears, and expressive eyes
+                    let (hc, hs) = (r.head_ang.cos(), r.head_ang.sin());
+                    paint_head_and_eyes(
+                        window,
+                        origin,
+                        r.head_x,
+                        r.head_y,
+                        hc,
+                        hs,
+                        t,
+                        r.squint_t,
+                        r.panic_t,
+                        music,
+                        r.yawn_t,
+                        is_sleeping,
+                        snap.in_roulette,
+                        cat_black,
+                    );
                 },
             )
             .size_full(),
         )
         // Floating sleep z Z z (#14)
-        .when(is_sleeping, |el| {
+        .when(sleep_op > 0.05, |el| {
             let z1 = (t_z * 1.1) % 1.0;
             let z2 = (t_z * 1.1 + 0.5) % 1.0;
             el.child(
@@ -1723,7 +1682,7 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                     .absolute()
                     .left(px(76.0 + z1 * 12.0))
                     .top(px(48.0 - z1 * 34.0))
-                    .opacity((1.0 - z1) * 0.75)
+                    .opacity((1.0 - z1) * 0.75 * sleep_op)
                     .text_xs()
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(accent)
@@ -1734,7 +1693,7 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                     .absolute()
                     .left(px(84.0 + z2 * 14.0))
                     .top(px(42.0 - z2 * 38.0))
-                    .opacity((1.0 - z2) * 0.85)
+                    .opacity((1.0 - z2) * 0.85 * sleep_op)
                     .text_sm()
                     .font_weight(gpui::FontWeight::BOLD)
                     .text_color(accent)
