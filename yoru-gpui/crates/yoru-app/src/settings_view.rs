@@ -107,13 +107,7 @@ impl YoruApp {
                                             this.settings_focus = None;
                                             this.scroll_target_y = 0.0;
                                             this.scroll_current_y = 0.0;
-                                            if this.settings.ui_sounds_enabled {
-                                                audio_sfx::play_ui_sound(
-                                                    &this.settings.sound_pack,
-                                                    this.settings.ui_sounds_volume,
-                                                    false,
-                                                );
-                                            }
+                                            this.sfx(audio_sfx::SfxKind::Click);
                                             cx.notify();
                                         }
                                     }))

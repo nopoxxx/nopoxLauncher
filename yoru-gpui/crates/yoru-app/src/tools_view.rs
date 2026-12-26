@@ -172,6 +172,7 @@ impl YoruApp {
                                     this.active_tool_tab = id;
                                     this.subtab_anim_t = 0.0;
                                     this.mangohud_pos_open = false;
+                                    this.sfx(crate::audio_sfx::SfxKind::Click);
                                 }
                                 this.scroll_target_y = 0.0;
                                 this.scroll_current_y = 0.0;

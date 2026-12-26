@@ -405,6 +405,12 @@ impl YoruApp {
         }
     }
 
+    pub(crate) fn sfx(&self, kind: audio_sfx::SfxKind) {
+        if self.settings.ui_sounds_enabled {
+            audio_sfx::play_sfx(kind, &self.settings.sound_pack, self.settings.ui_sounds_volume);
+        }
+    }
+
     fn set_bubble(&mut self, msg: impl Into<SharedString>, secs: u64) {
         self.cat.say(msg, secs as f32);
     }
@@ -695,6 +701,13 @@ impl YoruApp {
             }
         }
 
+        // Keep menu ambient synth synced (auto-fades out smoothly during games)
+        audio_sfx::sync_ambient(
+            self.settings.ambient_music_enabled,
+            self.settings.ambient_music_volume,
+            !self.running_ids.is_empty(),
+        );
+
         // Schedule next vsync frame while animations/cat are live
         let view = cx.entity().downgrade();
         window.on_next_frame(move |_window, cx| {
@@ -830,6 +843,7 @@ impl YoruApp {
 
     fn close_modal(&mut self) {
         if let Some(m) = self.active_modal.take() {
+            self.sfx(audio_sfx::SfxKind::Back);
             self.closing_modal = Some((m, Instant::now()));
         }
     }
@@ -1219,6 +1233,7 @@ impl YoruApp {
     }
 
     fn open_game(&mut self, game: &Game, cx: &mut Context<Self>) {
+        self.sfx(audio_sfx::SfxKind::Click);
         self.selected_game_id = Some(game.id.clone());
         self.section = NavSection::Library;
         self.search_focused = false;
@@ -1355,6 +1370,7 @@ impl YoruApp {
         ) {
             Ok(_) => {
                 self.running_ids.insert(game.id.clone());
+                self.sfx(audio_sfx::SfxKind::Launch);
                 self.cat.trigger_celebrate("Удачной катки!");
                 self.toast(format!("Запуск {}...", game.title));
 
@@ -1392,7 +1408,8 @@ impl YoruApp {
                 .detach();
             }
             Err(e) => {
-                self.cat.trigger_panic();
+                self.sfx(audio_sfx::SfxKind::Panic);
+        self.cat.trigger_panic();
                 self.set_bubble("Ошибка запуска!", 5);
                 self.toast(e);
             }
@@ -1462,6 +1479,7 @@ impl YoruApp {
         let db = self.db.clone();
         let tracker = self.tracker.clone();
         self.running_ids.remove(&game_id);
+        self.sfx(audio_sfx::SfxKind::Panic);
         self.cat.trigger_panic();
         self.set_bubble("Ш-ш-ш! Panic Kill!", 4);
         self.toast("Panic Kill выполнен");
@@ -1595,6 +1613,7 @@ impl YoruApp {
             started_at: Instant::now(),
             duration_secs: 4.2,
         }));
+        self.sfx(audio_sfx::SfxKind::RouletteWin);
         self.cat.trigger_celebrate("Крутим барабан!");
         cx.notify();
     }
@@ -1681,6 +1700,7 @@ impl YoruApp {
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
                 if *hovered {
                     this.hovered_card_key = Some(hover_key.clone());
+                    this.sfx(audio_sfx::SfxKind::Hover);
                     this.update_ambient_for_game(Some(&game_hover));
                 } else if this.hovered_card_key.as_deref() == Some(hover_key.as_str()) {
                     this.hovered_card_key = None;
@@ -1917,13 +1937,7 @@ impl YoruApp {
                     this.selected_collection_id = None;
                     this.selected_game_id = None;
                     this.trigger_page_transition();
-                    if this.settings.ui_sounds_enabled {
-                        audio_sfx::play_ui_sound(
-                            &this.settings.sound_pack,
-                            this.settings.ui_sounds_volume,
-                            false,
-                        );
-                    }
+                    this.sfx(audio_sfx::SfxKind::Click);
                     if sec == NavSection::Downloads {
                         this.refresh_aria2(cx);
                     }
@@ -5212,6 +5226,7 @@ impl YoruApp {
                                             this.subtab_anim_t = 0.0;
                                             this.scroll_target_y = 0.0;
                                             this.scroll_current_y = 0.0;
+                                            this.sfx(audio_sfx::SfxKind::Click);
                                             if id == "queue" {
                                                 this.refresh_aria2(cx);
                                             }
