@@ -637,15 +637,23 @@ impl YoruApp {
                 .unwrap_or(false);
             let has_particles =
                 vibe::resolve_season(&self.settings.seasonal_effect) != vibe::SeasonKind::Off;
+            let vp_w = f32::from(vp.width);
+            let vp_h = f32::from(vp.height);
+            let in_lib = self.section == NavSection::Library && self.selected_game_id.is_none();
+            let card_perches = if in_lib {
+                self.compute_visible_card_perches(vp_w, vp_h)
+            } else {
+                Vec::new()
+            };
             let cat_ctx = CatFrameContext {
                 dt,
                 time_sec: self.started_at.elapsed().as_secs_f32(),
-                vp_w: f32::from(vp.width),
-                vp_h: f32::from(vp.height),
+                vp_w,
+                vp_h,
                 mouse_x: f32::from(mouse.x),
                 mouse_y: f32::from(mouse.y),
                 music_energy,
-                in_library: self.section == NavSection::Library && self.selected_game_id.is_none(),
+                in_library: in_lib,
                 in_downloads_active,
                 in_roulette,
                 dvd_pos,
@@ -653,6 +661,7 @@ impl YoruApp {
                 has_particles,
                 idle_secs: now.duration_since(self.last_activity_at).as_secs_f32(),
                 accent: self.theme.primary,
+                card_perches,
             };
             self.cat.step(cat_ctx);
             if let Some(pick_gid) = self.cat.pending_pick_open.take() {
@@ -1462,7 +1471,61 @@ impl YoruApp {
         cx.notify();
     }
 
-    fn pet_mascot(&mut self, vp_w: f32, cx: &mut Context<Self>) {
+    fn compute_visible_card_perches(&self, vp_w: f32, vp_h: f32) -> Vec<(String, String, f32, f32)> {
+        let games = self.filtered_games();
+        let mut out = Vec::new();
+        let grid_left = 272.0_f32;
+        let body_top = 96.0 - self.scroll_current_y;
+        let show_recent = self.search_query.is_empty()
+            && self.selected_collection_id.is_none()
+            && !self.smart_filter.is_active();
+        let recent_count = if show_recent {
+            games
+                .iter()
+                .filter(|g| g.is_pinned || g.last_played_at.is_some())
+                .take(8)
+                .count()
+        } else {
+            0
+        };
+        if recent_count > 0 {
+            let ry = body_top + 24.0;
+            if ry > 96.0 && ry < vp_h - 90.0 {
+                for (i, g) in games
+                    .iter()
+                    .filter(|g| g.is_pinned || g.last_played_at.is_some())
+                    .take(8)
+                    .enumerate()
+                {
+                    let cx = grid_left + i as f32 * 128.0 + 58.0;
+                    if cx < vp_w - 60.0 {
+                        out.push((g.id.clone(), g.title.clone(), cx, ry));
+                    }
+                }
+            }
+        }
+        let cw = self.card_width;
+        let ch = cw * 1.5;
+        let avail_w = (vp_w - 240.0 - 64.0).max(cw);
+        let cols = ((avail_w + 16.0) / (cw + 16.0)).floor().max(1.0) as usize;
+        let main_top = if recent_count > 0 {
+            body_top + 246.0
+        } else {
+            body_top + 24.0
+        };
+        for (i, g) in games.iter().enumerate() {
+            let col = i % cols;
+            let row = i / cols;
+            let cx = grid_left + col as f32 * (cw + 16.0) + cw * 0.5;
+            let ty = main_top + row as f32 * (ch + 16.0);
+            if ty > 96.0 && ty < vp_h - 90.0 && cx < vp_w - 60.0 {
+                out.push((g.id.clone(), g.title.clone(), cx, ty));
+            }
+        }
+        out
+    }
+
+    fn pet_mascot(&mut self, vp_w: f32, vp_h: f32, cx: &mut Context<Self>) {
         const LINES: &[&str] = &[
             "Мрр~",
             "Мяу 🌙",
@@ -1471,29 +1534,35 @@ impl YoruApp {
             "Ночное лобби",
         ];
         let now_s = self.started_at.elapsed().as_secs_f32();
-        if now_s - self.cat.last_click_t < 1.2 {
+        if now_s - self.cat.last_click_t < 1.3 {
             self.cat.click_streak = self.cat.click_streak.saturating_add(1);
         } else {
             self.cat.click_streak = 1;
         }
         self.cat.last_click_t = now_s;
         self.pet_count += 1;
-        self.cat.on_pet_rub(45.0);
 
-        // #24: Clicking the cat 3 times -> cat picks a random installed game & taps it!
+        // #24: Clicking the cat 3 times -> cat runs to an ACTUAL visible installed game card & taps it!
         if self.cat.click_streak >= 3 {
             self.cat.click_streak = 0;
-            let installed: Vec<_> = self
-                .games
-                .iter()
-                .filter(|g| g.targets.iter().any(|t| t.is_installed))
+            self.section = NavSection::Library;
+            self.selected_game_id = None;
+            let perches = self.compute_visible_card_perches(vp_w, vp_h);
+            let installed_perches: Vec<_> = perches
+                .into_iter()
+                .filter(|(gid, _, _, _)| {
+                    self.games
+                        .iter()
+                        .find(|g| &g.id == gid)
+                        .map(|g| g.targets.iter().any(|t| t.is_installed))
+                        .unwrap_or(false)
+                })
                 .collect();
-            if !installed.is_empty() {
-                let idx = (self.pet_count * 7 + (now_s * 100.0) as usize) % installed.len();
-                let picked = installed[idx];
-                self.section = NavSection::Library;
-                self.selected_game_id = None;
-                self.cat.trigger_pick_game(picked.id.clone(), picked.title.clone(), vp_w);
+            if !installed_perches.is_empty() {
+                let idx =
+                    (self.pet_count * 7 + (now_s * 100.0) as usize) % installed_perches.len();
+                let (gid, title, tx, ty) = installed_perches[idx].clone();
+                self.cat.trigger_pick_game(gid, title, tx, ty);
                 cx.notify();
                 return;
             }
@@ -9137,12 +9206,10 @@ impl Render for YoruApp {
                 .cursor_grab()
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                    cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                         let mx = f32::from(ev.position.x);
                         let my = f32::from(ev.position.y);
-                        this.cat.start_grab(mx, my);
-                        let vp_w = f32::from(window.viewport_size().width);
-                        this.pet_mascot(vp_w, cx);
+                        this.cat.start_press(mx, my);
                         cx.stop_propagation();
                     }),
                 )
@@ -9150,9 +9217,11 @@ impl Render for YoruApp {
                     if !this.cat.grabbed {
                         let mx = f32::from(ev.position.x);
                         let my = f32::from(ev.position.y);
-                        let spd = ((mx - this.cat.last_mx).powi(2) + (my - this.cat.last_my).powi(2)).sqrt();
-                        if spd > 1.5 {
-                            this.cat.on_pet_rub(spd * 2.5);
+                        let dist =
+                            ((mx - this.cat.last_mx).powi(2) + (my - this.cat.last_my).powi(2)).sqrt();
+                        if dist > 1.5 {
+                            let now_s = this.started_at.elapsed().as_secs_f32();
+                            this.cat.on_pet_rub(now_s, dist);
                             cx.notify();
                         }
                     }
@@ -9182,9 +9251,14 @@ impl Render for YoruApp {
                 .on_mouse_up(
                     MouseButton::Left,
                     cx.listener(|this, _, window, cx| {
-                        if this.cat.grabbed {
-                            let vp_h = f32::from(window.viewport_size().height);
-                            this.cat.end_grab(vp_h);
+                        if this.cat.press_origin.is_some() || this.cat.grabbed {
+                            let vp = window.viewport_size();
+                            let vp_w = f32::from(vp.width);
+                            let vp_h = f32::from(vp.height);
+                            let was_click = this.cat.end_press(vp_h);
+                            if was_click {
+                                this.pet_mascot(vp_w, vp_h, cx);
+                            }
                             cx.notify();
                         }
                     }),

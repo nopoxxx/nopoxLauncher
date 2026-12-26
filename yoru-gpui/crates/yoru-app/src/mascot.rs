@@ -4,7 +4,7 @@ use gpui::{
 };
 
 /// Context fed from YoruApp every 240 Hz frame so the cat reacts to everything in the launcher.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub struct CatFrameContext {
     pub dt: f32,
     pub time_sec: f32,
@@ -21,6 +21,8 @@ pub struct CatFrameContext {
     pub has_particles: bool,
     pub idle_secs: f32,
     pub accent: Hsla,
+    /// Real visible game card perches: (game_id, title, card_center_x, card_top_y)
+    pub card_perches: Vec<(String, String, f32, f32)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -122,7 +124,10 @@ pub struct CatWorldState {
     pub squash_x: f32,
     pub squash_y: f32,
     pub pet_t: f32,
-    pub pet_rub_energy: f32,
+    pub pet_rub_secs: f32,
+    pub last_rub_at: f32,
+    pub heart_cd: f32,
+    pub press_origin: Option<(f32, f32)>,
     pub grabbed: bool,
     pub grab_dx: f32,
     pub grab_dy: f32,
@@ -130,7 +135,9 @@ pub struct CatWorldState {
     pub last_click_t: f32,
     pub last_mx: f32,
     pub last_my: f32,
+    pub mouse_speed_ema: f32,
     pub slow_mouse_t: f32,
+    pub stalk_cd: f32,
     pub rng: u32,
     pub hearts: Vec<CatHeart>,
     pub bubble: Option<(SharedString, f32)>, // (text, remaining_secs)
@@ -153,7 +160,10 @@ impl Default for CatWorldState {
             squash_x: 1.0,
             squash_y: 1.0,
             pet_t: 0.0,
-            pet_rub_energy: 0.0,
+            pet_rub_secs: 0.0,
+            last_rub_at: -10.0,
+            heart_cd: 0.0,
+            press_origin: None,
             grabbed: false,
             grab_dx: 0.0,
             grab_dy: 0.0,
@@ -161,13 +171,33 @@ impl Default for CatWorldState {
             last_click_t: -10.0,
             last_mx: 0.0,
             last_my: 0.0,
+            mouse_speed_ema: 0.0,
             slow_mouse_t: 0.0,
+            stalk_cd: 0.0,
             rng: 0x5EED_CAFE,
             hearts: Vec::new(),
             bubble: None,
             pending_pick_open: None,
             initialized: false,
         }
+    }
+}
+
+fn action_priority(a: &CatAction) -> u8 {
+    match a {
+        CatAction::Grabbed | CatAction::Falling => 10,
+        CatAction::Panic { .. } => 9,
+        CatAction::PickGame { .. } => 8,
+        CatAction::Celebrate { .. } | CatAction::Jump { .. } => 7,
+        CatAction::Stalk { .. } | CatAction::NudgeDownload { .. } => 5,
+        CatAction::Walk { .. }
+        | CatAction::Peek { .. }
+        | CatAction::Stretch { .. }
+        | CatAction::Groom { .. }
+        | CatAction::Yawn { .. }
+        | CatAction::ChaseTail { .. }
+        | CatAction::BatParticle { .. } => 3,
+        CatAction::Sit | CatAction::Sleep => 1,
     }
 }
 
@@ -187,6 +217,7 @@ impl CatWorldState {
 
     pub fn trigger_panic(&mut self) {
         self.grabbed = false;
+        self.press_origin = None;
         self.perched = false;
         self.squash_x = 0.82;
         self.squash_y = 1.24;
@@ -198,7 +229,7 @@ impl CatWorldState {
     }
 
     pub fn trigger_celebrate(&mut self, msg: impl Into<SharedString>) {
-        if self.grabbed {
+        if action_priority(&self.action) >= 8 {
             return;
         }
         self.squash_x = 0.86;
@@ -210,62 +241,84 @@ impl CatWorldState {
         self.say(msg, 2.5);
     }
 
-    pub fn trigger_pick_game(&mut self, game_id: String, game_title: String, vp_w: f32) {
-        let tx = (340.0 + self.rand01() * (vp_w - 520.0).max(120.0)).clamp(290.0, vp_w - 140.0);
-        let ty = 285.0;
-        self.say(format!("Тык -> {game_title}!"), 3.2);
+    pub fn trigger_pick_game(
+        &mut self,
+        game_id: String,
+        game_title: String,
+        target_x: f32,
+        target_y: f32,
+    ) {
+        self.grabbed = false;
+        self.press_origin = None;
+        self.perched = false;
+        self.say(format!("Тык -> {game_title}!"), 3.5);
         self.action = CatAction::PickGame {
             game_id,
             game_title,
-            target_x: tx,
-            target_y: ty,
+            target_x,
+            target_y,
             arrived: false,
             tap_t: 0.0,
         };
     }
 
-    pub fn start_grab(&mut self, mx: f32, my: f32) {
-        self.grabbed = true;
-        self.perched = false;
+    /// Starts a press without immediately grabbing — only enters Grabbed once dragged > 8px!
+    pub fn start_press(&mut self, mx: f32, my: f32) {
+        self.press_origin = Some((mx, my));
         self.grab_dx = self.x - mx;
         self.grab_dy = self.y - my;
-        self.vx = 0.0;
-        self.vy = 0.0;
-        self.action = CatAction::Grabbed;
     }
 
-    pub fn end_grab(&mut self, vp_h: f32) {
-        if !self.grabbed {
+    /// Returns true if this release was a clean click (NOT a drag).
+    pub fn end_press(&mut self, vp_h: f32) -> bool {
+        let was_grabbed = self.grabbed;
+        self.press_origin = None;
+        if was_grabbed {
+            self.grabbed = false;
+            let floor_y = (vp_h - 14.0).max(160.0);
+            if self.y < floor_y - 12.0 {
+                self.action = CatAction::Falling;
+                self.vy = 20.0;
+            } else {
+                self.y = floor_y;
+                self.action = CatAction::Sit;
+                self.state_timer = 2.5;
+            }
+            return false;
+        }
+        true
+    }
+
+    pub fn on_pet_rub(&mut self, time_sec: f32, dist_moved: f32) {
+        if self.grabbed || action_priority(&self.action) >= 7 {
             return;
         }
-        self.grabbed = false;
-        let floor_y = (vp_h - 16.0).max(120.0);
-        if self.y < floor_y - 12.0 {
-            self.action = CatAction::Falling;
-            self.vy = 20.0;
+        if dist_moved < 1.5 {
+            return;
+        }
+        // Accumulate continuous rubbing time only when cursor actively moves across the cat
+        let gap = (time_sec - self.last_rub_at).clamp(0.0, 0.25);
+        if gap < 0.22 {
+            self.pet_rub_secs = (self.pet_rub_secs + gap).min(3.0);
         } else {
-            self.y = floor_y;
-            self.action = CatAction::Sit;
-            self.state_timer = 2.0;
+            self.pet_rub_secs = 0.05;
         }
-    }
+        self.last_rub_at = time_sec;
 
-    pub fn on_pet_rub(&mut self, speed: f32) {
-        if self.grabbed {
-            return;
-        }
-        self.pet_rub_energy = (self.pet_rub_energy + speed * 0.014).min(1.6);
-        if self.pet_rub_energy > 0.35 && self.hearts.len() < 7 && self.rand01() > 0.72 {
-            let rx = (self.rand01() - 0.5) * 38.0;
+        // Require >= 1.15s of intentional rubbing before purring ^ ^ and spawning staggered hearts!
+        if self.pet_rub_secs >= 1.15 && self.heart_cd <= 0.0 && self.hearts.len() < 5 {
+            self.heart_cd = 0.38;
+            let rx = (self.rand01() - 0.5) * 32.0;
+            let ry = -54.0 - self.rand01() * 14.0;
             self.hearts.push(CatHeart {
                 dx: rx,
-                dy: -62.0,
+                dy: ry,
                 life: 1.0,
             });
-        }
-        if matches!(self.action, CatAction::Sleep) {
-            self.action = CatAction::Sit;
-            self.state_timer = 3.0;
+            if matches!(self.action, CatAction::Sleep) {
+                self.action = CatAction::Sit;
+                self.state_timer = 3.0;
+            }
         }
     }
 
@@ -292,16 +345,34 @@ impl CatWorldState {
         self.squash_x += (1.0 - self.squash_x) * sq_a;
         self.squash_y += (1.0 - self.squash_y) * sq_a;
 
-        // Pet rub decay & pet_t spring
-        self.pet_rub_energy = (self.pet_rub_energy - dt * 0.55).max(0.0);
-        let want_pet = if self.pet_rub_energy > 0.15 { 1.0 } else { 0.0 };
+        // Upgrade press -> Grabbed once mouse drags > 8px while held!
+        if let Some((px0, py0)) = self.press_origin {
+            if !self.grabbed {
+                let d_drag = ((ctx.mouse_x - px0).powi(2) + (ctx.mouse_y - py0).powi(2)).sqrt();
+                if d_drag > 8.0 {
+                    self.grabbed = true;
+                    self.perched = false;
+                    self.vx = 0.0;
+                    self.vy = 0.0;
+                    self.action = CatAction::Grabbed;
+                }
+            }
+        }
+
+        // Pet rub timer decay (requires >= 1.15s continuous rubbing!)
+        self.heart_cd = (self.heart_cd - dt).max(0.0);
+        self.stalk_cd = (self.stalk_cd - dt).max(0.0);
+        if ctx.time_sec - self.last_rub_at > 0.35 {
+            self.pet_rub_secs = (self.pet_rub_secs - dt * 1.8).max(0.0);
+        }
+        let want_pet = if self.pet_rub_secs >= 1.15 { 1.0 } else { 0.0 };
         self.pet_t += (want_pet - self.pet_t) * (1.0 - (-dt * 9.0).exp());
 
         // Floating hearts physics
         for h in &mut self.hearts {
-            h.dy -= dt * 28.0;
-            h.dx += (ctx.time_sec * 4.0 + h.dy * 0.1).sin() * dt * 10.0;
-            h.life -= dt * 0.85;
+            h.dy -= dt * 32.0;
+            h.dx += (ctx.time_sec * 3.5 + h.dy * 0.08).sin() * dt * 12.0;
+            h.life -= dt * 0.78;
         }
         self.hearts.retain(|h| h.life > 0.0);
 
@@ -313,17 +384,32 @@ impl CatWorldState {
             }
         }
 
-        // Track slow cursor nearby for stalking (#5)
+        // Smooth 240Hz EMA mouse speed for reliable stalking (#5)
         let mdx = ctx.mouse_x - self.last_mx;
         let mdy = ctx.mouse_y - self.last_my;
-        let mspd = (mdx * mdx + mdy * mdy).sqrt() / dt;
+        let inst_spd = (mdx * mdx + mdy * mdy).sqrt() / dt;
+        self.mouse_speed_ema += (inst_spd - self.mouse_speed_ema) * (1.0 - (-dt * 6.0).exp());
         self.last_mx = ctx.mouse_x;
         self.last_my = ctx.mouse_y;
-        let dist_to_mouse = ((ctx.mouse_x - self.x).powi(2) + (ctx.mouse_y - (self.y - 36.0)).powi(2)).sqrt();
-        if mspd > 18.0 && mspd < 380.0 && dist_to_mouse > 75.0 && dist_to_mouse < 240.0 {
+        let dist_to_mouse =
+            ((ctx.mouse_x - self.x).powi(2) + (ctx.mouse_y - (self.y - 36.0)).powi(2)).sqrt();
+        if self.stalk_cd <= 0.0
+            && self.mouse_speed_ema > 15.0
+            && self.mouse_speed_ema < 520.0
+            && dist_to_mouse > 65.0
+            && dist_to_mouse < 290.0
+        {
             self.slow_mouse_t += dt;
         } else {
-            self.slow_mouse_t = (self.slow_mouse_t - dt * 1.5).max(0.0);
+            self.slow_mouse_t = (self.slow_mouse_t - dt * 1.2).max(0.0);
+        }
+
+        // If perched in Library and user navigated away from Library, softly drop back to floor!
+        if self.perched && !ctx.in_library && action_priority(&self.action) <= 5 {
+            self.perched = false;
+            self.action = CatAction::Falling;
+            self.vy = 10.0;
+            return;
         }
 
         // Grabbed dragging (#6)
@@ -388,16 +474,23 @@ impl CatWorldState {
                 self.y += self.vy * dt;
                 self.x = (self.x + self.vx * 0.25 * dt).clamp(min_x, max_x);
                 self.vx *= 1.0 - (dt * 3.0).min(0.5);
-                // Check soft landing on top of cards if in library and dropped above them
-                let card_y = 285.0;
-                if ctx.in_library && self.x > 270.0 && self.vy > 0.0 && (self.y - card_y).abs() < 16.0 {
+                // Land on a real visible game card if dropped right above it!
+                let landed_card = if ctx.in_library && self.vy > 0.0 {
+                    ctx.card_perches
+                        .iter()
+                        .find(|(_, _, cx_c, cy_c)| (self.x - *cx_c).abs() < 70.0 && (self.y - *cy_c).abs() < 18.0)
+                        .map(|(_, _, _, cy_c)| *cy_c)
+                } else {
+                    None
+                };
+                if let Some(card_y) = landed_card {
                     self.y = card_y;
                     self.vy = 0.0;
                     self.perched = true;
                     self.squash_x = 1.20;
                     self.squash_y = 0.82;
                     self.action = CatAction::Sit;
-                    self.state_timer = 4.0;
+                    self.state_timer = 4.5;
                 } else if self.y >= floor_y {
                     self.y = floor_y;
                     self.vy = 0.0;
@@ -520,6 +613,7 @@ impl CatWorldState {
                     self.y = floor_y;
                     self.squash_x = 1.18;
                     self.squash_y = 0.84;
+                    self.stalk_cd = 6.0;
                     self.action = CatAction::Sit;
                     self.state_timer = 2.5;
                 }
@@ -683,7 +777,7 @@ impl CatWorldState {
 
             CatAction::Sit => {
                 // If user moves mouse slowly nearby on floor, start stalking (#5)!
-                if !self.perched && self.slow_mouse_t > 0.65 && self.pet_t < 0.2 {
+                if !self.perched && self.slow_mouse_t > 0.45 && self.pet_t < 0.2 {
                     self.slow_mouse_t = 0.0;
                     self.action = CatAction::Stalk { pounce_t: 0.0 };
                     return;
@@ -742,22 +836,22 @@ impl CatWorldState {
                 speed: 88.0 + self.rand01() * 44.0,
                 after,
             };
-        } else if r < 0.42 && ctx.in_library && ctx.vp_w > 600.0 {
-            // #2 Jump onto a game card top edge!
-            let tx = (310.0 + self.rand01() * (ctx.vp_w - 460.0).max(100.0)).clamp(300.0, max_x - 80.0);
-            let ty: f32 = if self.rand01() < 0.5 { 184.0 } else { 496.0 };
+        } else if r < 0.44 && ctx.in_library && !ctx.card_perches.is_empty() {
+            // #2 Jump onto an ACTUAL visible game card top edge (never empty air!)
+            let idx = (self.rand01() * ctx.card_perches.len() as f32) as usize % ctx.card_perches.len();
+            let (_, _, tx, ty) = ctx.card_perches[idx];
             self.action = CatAction::Jump {
                 start_x: self.x,
                 start_y: self.y,
-                target_x: tx,
-                target_y: ty.min(floor_y - 120.0),
+                target_x: tx.clamp(min_x, max_x),
+                target_y: ty.clamp(90.0, floor_y - 60.0),
                 prep: 0.0,
                 progress: 0.0,
                 perched: true,
             };
         } else if r < 0.52 && ctx.in_library && ctx.vp_w > 600.0 {
-            // #3 Climb/jump onto the top search bar!
-            let tx = (330.0 + self.rand01() * 260.0).clamp(310.0, max_x - 100.0);
+            // #3 Climb/jump onto the top search bar (real search bar X: 300..660)!
+            let tx = (310.0 + self.rand01() * 340.0).clamp(300.0, max_x - 100.0);
             self.action = CatAction::Jump {
                 start_x: self.x,
                 start_y: self.y,
