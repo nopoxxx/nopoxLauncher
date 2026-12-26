@@ -45,6 +45,14 @@ impl AssetSource for YoruAssets {
             "icons/check.svg" => Some(include_bytes!("../../../assets/icons/check.svg")),
             "icons/box.svg" => Some(include_bytes!("../../../assets/icons/box.svg")),
             "icons/x.svg" => Some(include_bytes!("../../../assets/icons/x.svg")),
+            "icons/award.svg" => Some(include_bytes!("../../../assets/icons/award.svg")),
+            "icons/flame.svg" => Some(include_bytes!("../../../assets/icons/flame.svg")),
+            "icons/cpu.svg" => Some(include_bytes!("../../../assets/icons/cpu.svg")),
+            "icons/gauge.svg" => Some(include_bytes!("../../../assets/icons/gauge.svg")),
+            "icons/pie-chart.svg" => Some(include_bytes!("../../../assets/icons/pie-chart.svg")),
+            "icons/folder-input.svg" => Some(include_bytes!("../../../assets/icons/folder-input.svg")),
+            "icons/palette.svg" => Some(include_bytes!("../../../assets/icons/palette.svg")),
+            "icons/save.svg" => Some(include_bytes!("../../../assets/icons/save.svg")),
             _ => None,
         };
         Ok(bytes.map(Cow::Borrowed))

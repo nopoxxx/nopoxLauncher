@@ -32,8 +32,9 @@ use yoru_core::importers::{external, prism, steam};
 use yoru_core::mangohud;
 use yoru_core::models::{
     AchievementItem, AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource,
-    ExternalLauncherGame, Game, GitSyncStatus, HydraDownloadEntry, InirPalette, MangoHudConfig,
-    PlaySession, PrismInstance, SaveBackupEntry, ShaderCacheEntry, SteamNewsItem, StorageBreakdown,
+    ExternalLauncherGame, Game, GitSyncStatus, GlobalStats, HydraDownloadEntry, InirPalette,
+    MangoHudConfig, PlaySession, PrismInstance, SaveBackupEntry, ShaderCacheEntry, SteamNewsItem,
+    StorageBreakdown,
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{
@@ -158,6 +159,8 @@ struct YoruApp {
     status_toast: Option<(SharedString, Instant)>,
 
     // Stage 3: Tools & Settings Parity
+    active_tool_tab: &'static str,
+    global_stats: Option<GlobalStats>,
     mangohud_cfg: MangoHudConfig,
     storage_breakdown: Option<StorageBreakdown>,
     git_status: GitSyncStatus,
@@ -195,6 +198,7 @@ impl YoruApp {
             events.clone(),
         );
         let disks_info = disks::list_library_disks(&settings.library_disks);
+        let global_stats = db.get_global_stats().ok();
         let mangohud_cfg = mangohud::load_mangohud_config();
         let git_status = git_sync::git_sync_status(&settings.git_sync_repo_url);
         let shader_caches = prefix_tools::list_shader_caches(&db, &settings).unwrap_or_default();
@@ -330,6 +334,8 @@ impl YoruApp {
             pet_count: 0,
             audio_bands: vec![0.0; 24],
             status_toast: None,
+            active_tool_tab: "proton",
+            global_stats,
             mangohud_cfg,
             storage_breakdown: None,
             git_status,
@@ -537,6 +543,7 @@ impl YoruApp {
         self.games = self.db.list_games().unwrap_or_default();
         self.collections = self.db.list_collections().unwrap_or_default();
         self.running_ids = self.tracker.list_running().into_iter().collect();
+        self.global_stats = self.db.get_global_stats().ok();
     }
 
     fn toast(&mut self, msg: impl Into<SharedString>) {
@@ -4140,107 +4147,602 @@ impl YoruApp {
 
     fn render_stats(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let total_sec: i64 = self.games.iter().map(|g| g.total_playtime_sec).sum();
-        let installed = self
+        let stats = self.global_stats.as_ref();
+        let total_sec = stats
+            .map(|s| s.total_playtime_sec)
+            .unwrap_or_else(|| self.games.iter().map(|g| g.total_playtime_sec).sum());
+        let total_games = stats.map(|s| s.total_games).unwrap_or(self.games.len());
+        let total_sessions = stats.map(|s| s.total_sessions).unwrap_or(0);
+        let ach_unlocked = stats.map(|s| s.total_achievements_unlocked).unwrap_or(0);
+        let ach_possible = stats.map(|s| s.total_achievements_possible).unwrap_or(0);
+        let platinums = stats.map(|s| s.platinum_games).unwrap_or(0);
+
+        // Build 26-week GitHub-style Activity Heatmap from play sessions
+        let now_ts = chrono::Utc::now().timestamp();
+        let day_sec = 86_400_i64;
+        let today_day = now_ts / day_sec;
+        let mut day_mins: HashMap<i64, i64> = HashMap::new();
+        if let Some(st) = stats {
+            for s in &st.sessions {
+                let d = s.started_at / day_sec;
+                let mins = ((s.ended_at - s.started_at).max(60)) / 60;
+                *day_mins.entry(d).or_insert(0) += mins;
+            }
+        }
+        let heat_color = |lvl: u8| -> gpui::Hsla {
+            match lvl {
+                0 => rgba(0xffffff10).into(),
+                1 => t.primary_alpha(0.28),
+                2 => t.primary_alpha(0.50),
+                3 => t.primary_alpha(0.75),
+                _ => t.primary,
+            }
+        };
+
+        let total_days = 26 * 7;
+        let start_day = today_day - (total_days - 1);
+        let mut weeks_row = div().flex().gap_1p5();
+        for w in 0..26_i64 {
+            let mut col = div().flex().flex_col().gap_1p5();
+            for d_off in 0..7_i64 {
+                let day_idx = start_day + w * 7 + d_off;
+                let mins = day_mins.get(&day_idx).copied().unwrap_or(0);
+                let lvl = if mins == 0 {
+                    0
+                } else if mins < 30 {
+                    1
+                } else if mins < 90 {
+                    2
+                } else if mins < 180 {
+                    3
+                } else {
+                    4
+                };
+                col = col.child(
+                    div()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .rounded(px(4.0))
+                        .bg(heat_color(lvl)),
+                );
+            }
+            weeks_row = weeks_row.child(col);
+        }
+
+        // Top games by playtime
+        let mut top: Vec<&Game> = self
             .games
             .iter()
-            .filter(|g| g.targets.iter().any(|tg| tg.is_installed))
-            .count();
-
-        let mut top: Vec<&Game> = self.games.iter().collect();
+            .filter(|g| g.total_playtime_sec > 0)
+            .collect();
         top.sort_by(|a, b| b.total_playtime_sec.cmp(&a.total_playtime_sec));
         let max_sec = top.first().map(|g| g.total_playtime_sec.max(1)).unwrap_or(1);
 
-        let mut list = div().flex().flex_col().gap_2();
-        for g in top.into_iter().take(12) {
-            let pct = (g.total_playtime_sec as f32 / max_sec as f32).clamp(0.02, 1.0);
-            list = list.child(
+        let mut top_list = div().flex().flex_col().gap_3();
+        if top.is_empty() {
+            top_list = top_list.child(
                 div()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(t.surface_container)
-                    .border_1()
+                    .py_6()
+                    .text_xs()
+                    .text_color(t.text_secondary)
+                    .child("Пока нет данных о времени игры."),
+            );
+        } else {
+            for g in top.into_iter().take(10) {
+                let pct = (g.total_playtime_sec as f32 / max_sec as f32).clamp(0.04, 1.0);
+                let g_open = g.clone();
+                top_list = top_list.child(
+                    div()
+                        .id(SharedString::from(format!("stats-top-{}", g.id)))
+                        .cursor_pointer()
+                        .flex()
+                        .flex_col()
+                        .gap_1p5()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.section = NavSection::Library;
+                            this.open_game(&g_open, cx);
+                        }))
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .text_xs()
+                                .child(
+                                    div()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.text_primary)
+                                        .truncate()
+                                        .pr_3()
+                                        .child(g.title.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(t.text_secondary)
+                                        .child(format_playtime(g.total_playtime_sec)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(8.0))
+                                .rounded_full()
+                                .bg(rgba(0x00000059))
+                                .overflow_hidden()
+                                .child(div().h_full().w(relative(pct)).rounded_full().bg(
+                                    linear_gradient(
+                                        90.0,
+                                        linear_color_stop(t.primary, 0.0),
+                                        linear_color_stop(t.secondary, 1.0),
+                                    ),
+                                )),
+                        ),
+                );
+            }
+        }
+
+        // Recent Achievements feed
+        let mut recent_ach_list = div().flex().flex_col().gap_2p5();
+        let recents = stats
+            .map(|s| s.recent_achievements.as_slice())
+            .unwrap_or(&[]);
+        if recents.is_empty() {
+            recent_ach_list = recent_ach_list.child(
+                div()
+                    .py_6()
+                    .text_xs()
+                    .text_color(t.text_secondary)
+                    .child("Открытых достижений пока нет — синхронизируй Steam или открой игру!"),
+            );
+        } else {
+            for item in recents.iter().take(8) {
+                let gid_open = item.game_id.clone();
+                let pct_badge = item.global_percent.map(|p| format!("{p:.1}%"));
+                recent_ach_list = recent_ach_list.child(
+                    div()
+                        .id(SharedString::from(format!(
+                            "stats-ach-{}-{}",
+                            item.game_id, item.api_name
+                        )))
+                        .p_2p5()
+                        .rounded_xl()
+                        .cursor_pointer()
+                        .bg(rgba(0x00000040))
+                        .border_1()
+                        .border_color(rgba(0xffffff0d))
+                        .hover(|s| s.bg(rgba(0x00000066)))
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(g) = this.games.iter().find(|x| x.id == gid_open).cloned()
+                            {
+                                this.section = NavSection::Library;
+                                this.open_game(&g, cx);
+                            }
+                        }))
+                        .child(
+                            div()
+                                .w(px(38.0))
+                                .h(px(38.0))
+                                .rounded_xl()
+                                .bg(rgba(0x00000066))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path("icons/trophy.svg")
+                                        .size(px(16.0))
+                                        .text_color(t.primary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .text_color(t.text_primary)
+                                        .truncate()
+                                        .child(item.display_name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(t.text_secondary)
+                                        .truncate()
+                                        .child(format!(
+                                            "{} • {}",
+                                            item.game_title,
+                                            format_relative_ts(Some(item.unlocked_at))
+                                        )),
+                                ),
+                        )
+                        .when_some(pct_badge, |el, pb| {
+                            el.child(
+                                div()
+                                    .px_2()
+                                    .py(px(2.0))
+                                    .rounded_md()
+                                    .bg(rgba(0xffffff1a))
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(pb),
+                            )
+                        }),
+                );
+            }
+        }
+
+        // Sticky Header + max-w-6xl Centered Scrollable Body (1:1 with StatsView.svelte)
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .px_8()
+                    .pt_6()
+                    .pb_5()
+                    .border_b_1()
                     .border_color(t.border_subtle)
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
                     .child(
                         div()
                             .flex()
-                            .justify_between()
-                            .text_sm()
-                            .child(div().text_color(t.text_primary).child(g.title.clone()))
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                svg()
+                                    .path("icons/bar-chart-3.svg")
+                                    .size(px(22.0))
+                                    .text_color(t.primary),
+                            )
                             .child(
                                 div()
-                                    .text_color(t.text_secondary)
-                                    .child(format_playtime(g.total_playtime_sec)),
+                                    .text_2xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Статистика и активность"),
                             ),
-                    )
+                    ),
+            )
+            .child(
+                div()
+                    .id("stats-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .on_scroll(cx.listener(Self::handle_library_wheel))
+                    .px_8()
+                    .py_6()
                     .child(
                         div()
                             .w_full()
-                            .h(px(6.0))
-                            .rounded_full()
-                            .bg(t.surface_high)
-                            .child(div().h_full().w(relative(pct)).rounded_full().bg(t.primary)),
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    .max_w(px(1152.0))
+                                    .flex()
+                                    .flex_col()
+                                    .gap_6()
+                                    .pb_10()
+                                    // 4 KPI Cards Row
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_4()
+                                            .child(detail_meta_card(
+                                                t,
+                                                "icons/clock.svg",
+                                                "ВСЕГО НАИГРАНО",
+                                                format_playtime(total_sec),
+                                            ))
+                                            .child(detail_meta_card(
+                                                t,
+                                                "icons/gamepad-2.svg",
+                                                "ИГР / СЕССИЙ",
+                                                format!("{total_games} / {total_sessions}"),
+                                            ))
+                                            .child(detail_meta_card(
+                                                t,
+                                                "icons/trophy.svg",
+                                                "ОТКРЫТО АЧИВОК",
+                                                if ach_possible > 0 {
+                                                    format!("{ach_unlocked} / {ach_possible}")
+                                                } else {
+                                                    ach_unlocked.to_string()
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .p_4()
+                                                    .rounded_2xl()
+                                                    .bg(t.surface_container)
+                                                    .border_1()
+                                                    .border_color(t.border_subtle)
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap_3p5()
+                                                    .child(
+                                                        div()
+                                                            .p_2p5()
+                                                            .rounded_xl()
+                                                            .bg(rgba(0x22d3ee26))
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/award.svg")
+                                                                    .size(px(19.0))
+                                                                    .text_color(rgb(0x67e8f9)),
+                                                            ),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_0p5()
+                                                            .child(
+                                                                div()
+                                                                    .text_xs()
+                                                                    .text_color(t.text_secondary)
+                                                                    .child("ИГР НА 100%"),
+                                                            )
+                                                            .child(
+                                                                div()
+                                                                    .text_base()
+                                                                    .font_weight(
+                                                                        gpui::FontWeight::EXTRA_BOLD,
+                                                                    )
+                                                                    .text_color(rgb(0xa5f3fc))
+                                                                    .child(platinums.to_string()),
+                                                            ),
+                                                    ),
+                                            ),
+                                    )
+                                    // GitHub-style 6-Month Activity Heatmap
+                                    .child(
+                                        div()
+                                            .p_6()
+                                            .rounded_2xl()
+                                            .bg(t.surface_container)
+                                            .border_1()
+                                            .border_color(t.border_subtle)
+                                            .flex()
+                                            .flex_col()
+                                            .gap_4()
+                                            .child(
+                                                div()
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .text_sm()
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(t.text_primary)
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/flame.svg")
+                                                                    .size(px(16.0))
+                                                                    .text_color(t.primary),
+                                                            )
+                                                            .child("Календарь игровой активности (последние 6 месяцев)"),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_1p5()
+                                                            .text_xs()
+                                                            .text_color(t.text_secondary)
+                                                            .child("Меньше")
+                                                            .children((0..5_u8).map(|lv| {
+                                                                div()
+                                                                    .w(px(12.0))
+                                                                    .h(px(12.0))
+                                                                    .rounded(px(3.0))
+                                                                    .bg(heat_color(lv))
+                                                            }))
+                                                            .child("Больше"),
+                                                    ),
+                                            )
+                                            .child(weeks_row),
+                                    )
+                                    // Bottom 50/50 Grid: Top Games + Recent Achievements
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .gap_6()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .p_6()
+                                                    .rounded_2xl()
+                                                    .bg(t.surface_container)
+                                                    .border_1()
+                                                    .border_color(t.border_subtle)
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_4()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(t.text_primary)
+                                                            .child("Топ игр по времени"),
+                                                    )
+                                                    .child(top_list),
+                                            )
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .p_6()
+                                                    .rounded_2xl()
+                                                    .bg(t.surface_container)
+                                                    .border_1()
+                                                    .border_color(t.border_subtle)
+                                                    .flex()
+                                                    .flex_col()
+                                                    .gap_4()
+                                                    .child(
+                                                        div()
+                                                            .flex()
+                                                            .items_center()
+                                                            .gap_2()
+                                                            .text_sm()
+                                                            .font_weight(gpui::FontWeight::BOLD)
+                                                            .text_color(t.text_primary)
+                                                            .child(
+                                                                svg()
+                                                                    .path("icons/trophy.svg")
+                                                                    .size(px(16.0))
+                                                                    .text_color(t.primary),
+                                                            )
+                                                            .child("Последние достижения"),
+                                                    )
+                                                    .child(recent_ach_list),
+                                            ),
+                                    ),
+                            ),
                     ),
-            );
-        }
-
-        div()
-            .id("stats-scroll")
-            .flex_1()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .on_scroll(cx.listener(Self::handle_library_wheel))
-            .p_8()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .child(
-                div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.text_primary)
-                    .child("Статистика"),
             )
-            .child(
-                div()
-                    .flex()
-                    .gap_4()
-                    .child(stat_card(t, "ВСЕГО ВРЕМЕНИ", format!("{} ч", total_sec / 3600)))
-                    .child(stat_card(
-                        t,
-                        "УСТАНОВЛЕНО",
-                        format!("{installed} / {}", self.games.len()),
-                    )),
-            )
-            .child(list)
     }
 
     fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let mut page = div()
-            .id("tools-scroll")
-            .flex_1()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .on_scroll(cx.listener(Self::handle_library_wheel))
-            .p_8()
+        let tabs: [(&'static str, &'static str, &'static str); 5] = [
+            ("proton", "Proton", "icons/cpu.svg"),
+            ("mangohud", "MangoHud", "icons/gauge.svg"),
+            ("shaders", "Шейдеры", "icons/flame.svg"),
+            ("storage", "Место на диске", "icons/pie-chart.svg"),
+            ("import", "Синхр. и импорт", "icons/folder-input.svg"),
+        ];
+
+        let header = div()
+            .px_8()
+            .pt_6()
+            .pb_4()
+            .border_b_1()
+            .border_color(t.border_subtle)
             .flex()
-            .flex_col()
-            .gap_5()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap_4()
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.text_primary)
-                    .child("Инструменты"),
+                    .flex()
+                    .items_center()
+                    .gap_2p5()
+                    .child(
+                        svg()
+                            .path("icons/wrench.svg")
+                            .size(px(22.0))
+                            .text_color(t.primary),
+                    )
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.text_primary)
+                            .child("Инструменты Linux"),
+                    ),
+            )
+            .child(
+                div()
+                    .p_1()
+                    .rounded_2xl()
+                    .bg(rgba(0x12141ecc))
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_1()
+                    .children(tabs.into_iter().map(|(id, lbl, icon)| {
+                        let active = self.active_tool_tab == id;
+                        div()
+                            .id(SharedString::from(format!("tool-tab-{id}")))
+                            .px_3p5()
+                            .py_2()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .bg(if active {
+                                t.primary_alpha(0.25)
+                            } else {
+                                rgba(0x00000000).into()
+                            })
+                            .text_color(if active {
+                                t.text_primary
+                            } else {
+                                t.text_secondary
+                            })
+                            .hover(|s| s.text_color(t.text_primary))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.active_tool_tab = id;
+                                this.scroll_target_y = 0.0;
+                                this.scroll_current_y = 0.0;
+                                if id == "storage" && this.storage_breakdown.is_none() {
+                                    let db = this.db.clone();
+                                    let bg = cx.background_executor().clone();
+                                    cx.spawn(async move |view, cx| {
+                                        let res = bg
+                                            .spawn(async move { disks::analyze_storage(&db).ok() })
+                                            .await;
+                                        let _ = view.update(cx, |app, cx| {
+                                            app.storage_breakdown = res;
+                                            cx.notify();
+                                        });
+                                    })
+                                    .detach();
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path(icon)
+                                    .size(px(14.0))
+                                    .text_color(if active { t.primary } else { t.text_secondary }),
+                            )
+                            .child(lbl)
+                    })),
             );
 
+        let mut page = div()
+            .w_full()
+            .max_w(px(if self.active_tool_tab == "mangohud" {
+                1152.0
+            } else {
+                1024.0
+            }))
+            .flex()
+            .flex_col()
+            .gap_6()
+            .pb_10();
+
         // 1. Steam Sync + External Launchers (Lutris / Heroic)
+        if self.active_tool_tab == "import" {
         page = page.child(
             div()
                 .p_5()
@@ -4365,8 +4867,10 @@ impl YoruApp {
                 }),
         );
 
-        // 2. Disks Breakdown
-        if !self.disks_info.is_empty() {
+        }
+
+        // 2. Disks Breakdown (shown on "storage" tab)
+        if self.active_tool_tab == "storage" && !self.disks_info.is_empty() {
             let mut dlist = div().flex().flex_col().gap_2();
             for d in &self.disks_info {
                 let used = d.total_bytes.saturating_sub(d.free_bytes);
@@ -4426,7 +4930,8 @@ impl YoruApp {
             );
         }
 
-        // 3. Shader Caches
+        // 3. Shader Caches (shown on "shaders" tab)
+        if self.active_tool_tab == "shaders" {
         let mut slist = div().flex().flex_col().gap_2();
         for sc in self.shader_caches.iter().take(12) {
             let gid = sc.game_id.clone();
@@ -4500,7 +5005,8 @@ impl YoruApp {
         );
 
         // 4. Proton Manager (installed GE-Proton, proton-cachyos-slr, Steam Protons)
-        {
+        }
+        if self.active_tool_tab == "proton" {
             let mut plist = div().flex().flex_wrap().gap_2();
             for p in &self.installed_protons {
                 plist = plist.child(
@@ -4585,9 +5091,97 @@ impl YoruApp {
             );
         }
 
-        // 5. Visual MangoHud Config Editor (~/.config/MangoHud/MangoHud.conf)
-        {
+        // 5. Visual MangoHud Config Editor + Live HUD Preview (shown on "mangohud" tab)
+        if self.active_tool_tab == "mangohud" {
             let m = &self.mangohud_cfg;
+            let mut hud_lines: Vec<String> = Vec::new();
+            if m.gpu_stats || m.gpu_temp {
+                hud_lines.push(format!(
+                    "GPU  {}{}{}",
+                    if m.gpu_stats { "78% " } else { "" },
+                    if m.gpu_temp { "64°C " } else { "" },
+                    if m.vram { "6.2GB" } else { "" }
+                ));
+            }
+            if m.cpu_stats || m.cpu_temp {
+                hud_lines.push(format!(
+                    "CPU  {}{}",
+                    if m.cpu_stats { "34% " } else { "" },
+                    if m.cpu_temp { "58°C" } else { "" }
+                ));
+            }
+            if m.ram {
+                hud_lines.push("RAM  11.4GB".to_string());
+            }
+            if m.fps {
+                hud_lines.push(format!(
+                    "FPS  144{}",
+                    if m.frametime { "  6.9ms" } else { "" }
+                ));
+            }
+            if m.gamemode {
+                hud_lines.push("GAMEMODE ON".to_string());
+            }
+            if hud_lines.is_empty() {
+                hud_lines.push("HUD пуст".to_string());
+            }
+            let hud_overlay = div()
+                .px_3()
+                .py_2()
+                .rounded_xl()
+                .bg(rgba(0x000000b8))
+                .border_1()
+                .border_color(rgba(0xffffff1f))
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .children(hud_lines.into_iter().map(|line| {
+                    div()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.emerald)
+                        .child(line)
+                }));
+            let preview_card = div()
+                .w(px(340.0))
+                .flex_shrink_0()
+                .p_5()
+                .rounded_2xl()
+                .bg(t.surface_container)
+                .border_1()
+                .border_color(t.border_subtle)
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(t.text_primary)
+                        .child("Превью оверлея"),
+                )
+                .child({
+                    let mut screen = div()
+                        .w_full()
+                        .h(px(210.0))
+                        .p_3()
+                        .rounded_xl()
+                        .bg(linear_gradient(
+                            135.0,
+                            linear_color_stop(rgb(0x141a2b), 0.0),
+                            linear_color_stop(rgb(0x0c0e17), 1.0),
+                        ))
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex();
+                    screen = match m.position.as_str() {
+                        "top-right" => screen.items_start().justify_end(),
+                        "bottom-left" => screen.items_end().justify_start(),
+                        "bottom-right" => screen.items_end().justify_end(),
+                        _ => screen.items_start().justify_start(),
+                    };
+                    screen.child(hud_overlay)
+                });
             let toggles: [(&str, &str, bool); 11] = [
                 ("fps", "FPS", m.fps),
                 ("frametime", "Frametime", m.frametime),
@@ -4604,8 +5198,8 @@ impl YoruApp {
             let positions = ["top-left", "top-right", "bottom-left", "bottom-right"];
             let fps_lims = [0_u32, 60, 120, 144, 165, 240];
 
-            page = page.child(
-                div()
+            let mh_controls = div()
+                    .flex_1()
                     .p_5()
                     .rounded_2xl()
                     .bg(t.surface_container)
@@ -4767,12 +5361,12 @@ impl YoruApp {
                                             })
                                     })),
                             ),
-                    ),
-            );
+                    );
+            page = page.child(div().flex().gap_6().child(mh_controls).child(preview_card));
         }
 
-        // 6. Storage Breakdown & Orphaned Wine Prefixes Cleaner
-        {
+        // 6. Storage Breakdown & Orphaned Wine Prefixes Cleaner (shown on "storage" tab)
+        if self.active_tool_tab == "storage" {
             let mut st_box = div()
                 .p_5()
                 .rounded_2xl()
@@ -4894,7 +5488,24 @@ impl YoruApp {
             page = page.child(st_box);
         }
 
-        page
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(
+                div()
+                    .id("tools-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .on_scroll(cx.listener(Self::handle_library_wheel))
+                    .px_8()
+                    .py_6()
+                    .child(div().w_full().flex().justify_center().child(page)),
+            )
     }
 
     fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -5240,21 +5851,67 @@ impl YoruApp {
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        div()
-            .id("settings-scroll")
-            .flex_1()
-            .h_full()
-            .overflow_y_scroll()
-            .p_8()
+        let inner = div()
+            .w_full()
+            .max_w(px(768.0))
             .flex()
             .flex_col()
-            .gap_5()
+            .gap_6()
+            .pb_10()
             .child(
                 div()
-                    .text_2xl()
-                    .font_weight(gpui::FontWeight::EXTRA_BOLD)
-                    .text_color(t.text_primary)
-                    .child("Настройки Yoru"),
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .child(
+                                svg()
+                                    .path("icons/settings.svg")
+                                    .size(px(22.0))
+                                    .text_color(t.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_2xl()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.text_primary)
+                                    .child("Настройки"),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("set-top-save")
+                            .px_5()
+                            .py_2p5()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .bg(t.primary)
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .text_xs()
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .text_color(t.on_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.settings_focus = None;
+                                match this.db.save_settings(&this.settings) {
+                                    Ok(_) => this.toast("Настройки сохранены!"),
+                                    Err(e) => this.toast(e),
+                                }
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/save.svg")
+                                    .size(px(15.0))
+                                    .text_color(t.on_primary),
+                            )
+                            .child("Сохранить настройки"),
+                    ),
             )
             .child({
                 const CARD_STOPS: [f32; 11] = [
@@ -6190,7 +6847,17 @@ impl YoruApp {
                                     .child("Подтянуть сейвы"),
                             ),
                     ),
-            )
+            );
+        div()
+            .id("settings-scroll")
+            .flex_1()
+            .h_full()
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll_handle)
+            .on_scroll(cx.listener(Self::handle_library_wheel))
+            .px_8()
+            .py_6()
+            .child(div().w_full().flex().justify_center().child(inner))
     }
 
     fn render_audio_wave(&self) -> impl IntoElement {
