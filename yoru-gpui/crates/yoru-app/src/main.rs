@@ -138,6 +138,8 @@ struct YoruApp {
     dl_query: String,
     dl_search_focused: bool,
     dl_results: Vec<HydraDownloadEntry>,
+    dl_tab: &'static str,
+    dl_source_filter: Option<String>,
 
     // Tools & Game Detail Data
     disks_info: Vec<DiskLibraryInfo>,
@@ -330,6 +332,8 @@ impl YoruApp {
             dl_query: String::new(),
             dl_search_focused: false,
             dl_results: Vec::new(),
+            dl_tab: "queue",
+            dl_source_filter: None,
             disks_info,
             shader_caches,
             external_games: Vec::new(),
@@ -643,13 +647,18 @@ impl YoruApp {
             match modal {
                 ActiveModal::AddGame(form) => {
                     if key == "tab" {
-                        form.focused_field = (form.focused_field + 1) % 3;
+                        if form.runner_type == "download" {
+                            form.focused_field = 3;
+                        } else {
+                            form.focused_field = (form.focused_field + 1) % 3;
+                        }
                         cx.notify();
                         return;
                     }
                     let target_str = match form.focused_field {
                         0 => &mut form.title,
                         1 => &mut form.exe_path,
+                        3 => &mut form.download_uri,
                         _ => &mut form.wine_prefix,
                     };
                     if let Some(p) = paste_str {
@@ -869,6 +878,51 @@ impl YoruApp {
         let Some(ActiveModal::AddGame(form)) = self.active_modal.clone() else {
             return;
         };
+        if form.runner_type == "download" {
+            let uri = form.download_uri.trim().to_string();
+            if uri.is_empty() {
+                self.toast("Вставьте magnet-ссылку, URL или выберите .torrent файл");
+                cx.notify();
+                return;
+            }
+            let dl = self.downloads.clone();
+            let dest = self.settings.default_download_dir.clone();
+            let down = self.settings.download_max_down_kbps;
+            let up = self.settings.download_max_up_kbps;
+            let is_torrent = uri.to_lowercase().ends_with(".torrent") && std::path::Path::new(&uri).is_file();
+            self.close_modal();
+            self.selected_game_id = None;
+            self.section = NavSection::Downloads;
+            self.dl_tab = "queue";
+            self.trigger_page_transition();
+            self.toast("Загрузка добавлена в очередь");
+            let bg = cx.background_executor().clone();
+            cx.spawn(async move |view, cx| {
+                let res = bg
+                    .spawn(async move {
+                        let rt = tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())?;
+                        if is_torrent {
+                            rt.block_on(dl.add_torrent_file_selected(&uri, &dest, &[], down, up))
+                        } else {
+                            rt.block_on(dl.add_uri(&uri, &dest, down, up))
+                        }
+                    })
+                    .await;
+                let _ = view.update(cx, |app, cx| {
+                    if let Err(e) = res {
+                        app.toast(format!("Не удалось начать загрузку: {e}"));
+                    }
+                    app.refresh_aria2(cx);
+                    cx.notify();
+                });
+            })
+            .detach();
+            cx.notify();
+            return;
+        }
         if form.title.trim().is_empty() || form.exe_path.trim().is_empty() {
             self.toast("Укажите название и путь к файлу игры");
             cx.notify();
@@ -4797,29 +4851,135 @@ impl YoruApp {
 
     fn render_downloads(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let total_indexed: usize = self.dl_sources.iter().map(|s| s.item_count).sum();
-        let mut page = div()
-            .id("downloads-scroll")
-            .flex_1()
-            .h_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll_handle)
-            .on_scroll(cx.listener(Self::handle_library_wheel))
-            .p_8()
+        let glass_pill_bg = rgba(0x161926cc);
+
+        let all_tasks = self
+            .aria2_status
+            .as_ref()
+            .map(|s| s.downloads.as_slice())
+            .unwrap_or(&[]);
+        let active_count = all_tasks
+            .iter()
+            .filter(|d| d.status == "active" || d.status == "waiting")
+            .count();
+
+        let dl_tabs: [(&str, &str, &str); 2] = [
+            ("queue", "Очередь", "icons/download.svg"),
+            ("catalog", "Каталоги", "icons/search.svg"),
+        ];
+
+        // Sticky Header (matches Stats & Tools)
+        let header = div()
+            .px_8()
+            .pt_6()
+            .pb_5()
+            .border_b_1()
+            .border_color(t.border_subtle)
             .flex()
-            .flex_col()
-            .gap_5()
+            .items_center()
+            .justify_between()
+            .gap_4()
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .justify_between()
+                    .gap_2p5()
+                    .child(
+                        svg()
+                            .path("icons/download.svg")
+                            .size(px(22.0))
+                            .text_color(t.primary),
+                    )
                     .child(
                         div()
                             .text_2xl()
-                            .font_weight(gpui::FontWeight::EXTRA_BOLD)
+                            .font_weight(gpui::FontWeight::BOLD)
                             .text_color(t.text_primary)
-                            .child("Загрузки (aria2c + SQLite FTS5)"),
+                            .child("Загрузки"),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .p_1()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .children(dl_tabs.into_iter().map(|(id, lbl, icon)| {
+                                let active = self.dl_tab == id;
+                                let badge = if id == "queue" && active_count > 0 {
+                                    Some(active_count.to_string())
+                                } else {
+                                    None
+                                };
+                                div()
+                                    .id(SharedString::from(format!("dl-tab-{id}")))
+                                    .px_3p5()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .text_xs()
+                                    .font_weight(if active {
+                                        gpui::FontWeight::BOLD
+                                    } else {
+                                        gpui::FontWeight::MEDIUM
+                                    })
+                                    .bg(if active {
+                                        t.primary_alpha(0.25)
+                                    } else {
+                                        rgba(0x00000000).into()
+                                    })
+                                    .text_color(if active {
+                                        t.text_primary
+                                    } else {
+                                        t.text_secondary
+                                    })
+                                    .hover(|s| s.text_color(t.text_primary))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.dl_tab = id;
+                                        this.scroll_target_y = 0.0;
+                                        this.scroll_current_y = 0.0;
+                                        if id == "queue" {
+                                            this.refresh_aria2(cx);
+                                        }
+                                        cx.notify();
+                                    }))
+                                    .child(
+                                        svg()
+                                            .path(icon)
+                                            .size(px(14.0))
+                                            .text_color(if active {
+                                                t.primary
+                                            } else {
+                                                t.text_secondary
+                                            }),
+                                    )
+                                    .child(lbl)
+                                    .when_some(badge, |el, b| {
+                                        el.child(
+                                            div()
+                                                .px_1p5()
+                                                .py(px(1.0))
+                                                .rounded_full()
+                                                .bg(t.primary)
+                                                .text_color(t.on_primary)
+                                                .text_xs()
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .child(b),
+                                        )
+                                    })
+                            })),
                     )
                     .child(
                         div()
@@ -4828,296 +4988,204 @@ impl YoruApp {
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
-                            .text_xs()
-                            .bg(t.surface_container)
+                            .bg(glass_pill_bg)
                             .border_1()
                             .border_color(t.border_subtle)
+                            .hover(|s| s.border_color(t.primary))
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .text_xs()
                             .text_color(t.text_primary)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.refresh_aria2(cx);
-                                this.toast("Очередь aria2c обновлена");
+                                this.toast("Список загрузок обновлён");
                                 cx.notify();
                             }))
-                            .child("Обновить очередь"),
+                            .child(
+                                svg()
+                                    .path("icons/refresh-cw.svg")
+                                    .size(px(13.0))
+                                    .text_color(t.text_primary),
+                            )
+                            .child("Обновить"),
                     ),
             );
 
-        // Active / Completed aria2c Queue
-        let mut q_box = div()
-            .p_5()
-            .rounded_2xl()
-            .bg(t.surface_container)
-            .border_1()
-            .border_color(t.border_subtle)
+        let mut content = div()
+            .w_full()
+            .max_w(px(1024.0))
             .flex()
             .flex_col()
-            .gap_3();
+            .gap_5()
+            .pb_10();
 
-        if let Some(ref st) = self.aria2_status {
-            let down_spd: u64 = st.downloads.iter().map(|d| d.download_speed).sum();
-            let up_spd: u64 = st.downloads.iter().map(|d| d.upload_speed).sum();
-            q_box = q_box.child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .text_xs()
-                    .child(
-                        div()
-                            .font_weight(gpui::FontWeight::BOLD)
-                            .text_color(t.text_primary)
-                            .child(format!("Очередь aria2c ({})", st.downloads.len())),
-                    )
-                    .child(
-                        div()
-                            .text_color(t.text_secondary)
-                            .child(format!(
-                                "↓ {}/s • ↑ {}/s",
-                                format_bytes(down_spd as i64),
-                                format_bytes(up_spd as i64)
-                            )),
-                    ),
-            );
-            if st.downloads.is_empty() {
-                q_box = q_box.child(
+        if self.dl_tab == "queue" {
+            let down_spd: u64 = all_tasks.iter().map(|d| d.download_speed).sum();
+            let up_spd: u64 = all_tasks.iter().map(|d| d.upload_speed).sum();
+
+            if all_tasks.is_empty() {
+                content = content.child(
                     div()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("Активных загрузок нет — воспользуйся поиском ниже"),
+                        .p_10()
+                        .rounded_2xl()
+                        .bg(t.surface_container)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(52.0))
+                                .h(px(52.0))
+                                .rounded_2xl()
+                                .bg(t.primary_alpha(0.16))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    svg()
+                                        .path("icons/download.svg")
+                                        .size(px(24.0))
+                                        .text_color(t.primary),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child("Загрузок пока нет"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Найди игру во вкладке «Каталоги» или добавь Magnet / .torrent через «+ Добавить игру»"),
+                        )
+                        .child(
+                            div()
+                                .id("dl-empty-go-catalog")
+                                .mt_2()
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.primary)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.on_primary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.dl_tab = "catalog";
+                                    this.dl_search_focused = true;
+                                    window.focus(&this.focus_handle, cx);
+                                    cx.notify();
+                                }))
+                                .child("Открыть каталоги"),
+                        ),
                 );
             } else {
-                for task in &st.downloads {
-                    let pct = if task.total_length > 0 {
-                        (task.completed_length as f32 / task.total_length as f32).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    let gid_rm = task.gid.clone();
-                    q_box = q_box.child(
+                // Compact speed summary bar
+                if down_spd > 0 || up_spd > 0 {
+                    content = content.child(
                         div()
-                            .p_3()
-                            .rounded_xl()
-                            .bg(t.surface_high)
+                            .px_5()
+                            .py_3()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_subtle)
                             .flex()
-                            .flex_col()
-                            .gap_2()
+                            .items_center()
+                            .justify_between()
                             .child(
                                 div()
-                                    .flex()
-                                    .justify_between()
-                                    .items_center()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(t.text_primary)
-                                            .child(format!(
-                                                "{} ({})",
-                                                task.name,
-                                                task.status.to_uppercase()
-                                            )),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(SharedString::from(format!("rm-dl-{}", task.gid)))
-                                            .px_2()
-                                            .py(px(2.0))
-                                            .rounded_lg()
-                                            .cursor_pointer()
-                                            .text_xs()
-                                            .bg(t.error_alpha(0.2))
-                                            .text_color(t.error)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let dl = this.downloads.clone();
-                                                let g = gid_rm.clone();
-                                                let bg = cx.background_executor().clone();
-                                                cx.spawn(async move |view, cx| {
-                                                    bg.spawn(async move {
-                                                        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                                                            .enable_all()
-                                                            .build()
-                                                        {
-                                                            let _ = rt.block_on(dl.remove(&g));
-                                                        }
-                                                    })
-                                                    .await;
-                                                    let _ = view.update(cx, |app, cx| {
-                                                        app.refresh_aria2(cx);
-                                                    });
-                                                })
-                                                .detach();
-                                            }))
-                                            .child("Удалить"),
-                                    ),
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(format!("Задач в очереди: {}", all_tasks.len())),
                             )
                             .child(
                                 div()
-                                    .w_full()
-                                    .h(px(5.0))
-                                    .rounded_full()
-                                    .bg(t.surface_dim)
+                                    .flex()
+                                    .items_center()
+                                    .gap_4()
+                                    .text_xs()
                                     .child(
                                         div()
-                                            .h_full()
-                                            .w(relative(pct))
-                                            .rounded_full()
-                                            .bg(if task.status == "complete" {
-                                                t.emerald
-                                            } else {
-                                                t.primary
-                                            }),
+                                            .text_color(t.primary)
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .child(format!("↓ {}/с", format_bytes(down_spd as i64))),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(t.text_secondary)
+                                            .child(format!("↑ {}/с", format_bytes(up_spd as i64))),
                                     ),
                             ),
                     );
                 }
-            }
-        } else {
-            q_box = q_box.child(
-                div()
-                    .text_xs()
-                    .text_color(t.text_secondary)
-                    .child("Подключение к aria2c..."),
-            );
-        }
-        page = page.child(q_box);
 
-        // SQLite FTS5 Instant Search Box
-        let mut fts_box = div()
-            .p_5()
-            .rounded_2xl()
-            .bg(t.surface_container)
-            .border_1()
-            .border_color(t.border_subtle)
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(
-                div()
-                    .text_sm()
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(t.text_primary)
-                    .child(format!(
-                        "Поиск по подключённым каталогам ({} источников • {} записей FTS5)",
-                        self.dl_sources.len(),
-                        total_indexed
-                    )),
-            )
-            .child(
-                div()
-                    .id("dl-fts-input")
-                    .px_3()
-                    .py_2()
-                    .rounded_xl()
-                    .cursor_text()
-                    .bg(rgba(0x00000045))
-                    .border_1()
-                    .border_color(if self.dl_search_focused {
-                        t.primary
+                for task in all_tasks {
+                    let pct = if task.total_length > 0 {
+                        (task.completed_length as f32 / task.total_length as f32).clamp(0.0, 1.0)
+                    } else if task.status == "complete" {
+                        1.0
                     } else {
-                        t.border_subtle
-                    })
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.dl_search_focused = true;
-                        window.focus(&this.focus_handle, cx);
-                        cx.notify();
-                    }))
-                    .child(
-                        svg()
-                            .path("icons/search.svg")
-                            .size(px(14.0))
-                            .text_color(t.text_secondary),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(if self.dl_query.is_empty() {
-                                t.text_secondary
-                            } else {
-                                t.text_primary
-                            })
-                            .child(if self.dl_query.is_empty() {
-                                if self.dl_search_focused {
-                                    "Введи название игры (мгновенный FTS5 поиск)...|".to_string()
-                                } else {
-                                    "Введи название игры (мгновенный FTS5 поиск)...".to_string()
-                                }
-                            } else if self.dl_search_focused {
-                                format!("{}|", self.dl_query)
-                            } else {
-                                self.dl_query.clone()
-                            }),
-                    ),
-            );
+                        0.0
+                    };
+                    let (st_lbl, st_col, st_bg) = match task.status.as_str() {
+                        "active" => ("Загрузка", t.primary, t.primary_alpha(0.18)),
+                        "paused" => ("Пауза", rgb(0xfbbf24).into(), rgba(0xfbbf2422).into()),
+                        "complete" => ("Готово", t.emerald, t.emerald_alpha(0.18)),
+                        "waiting" => ("Ожидание", t.text_secondary, rgba(0xffffff12).into()),
+                        "error" => ("Ошибка", t.error, t.error_alpha(0.18)),
+                        _ => ("В очереди", t.text_secondary, rgba(0xffffff12).into()),
+                    };
 
-        for (idx, item) in self.dl_results.iter().enumerate() {
-            let first_uri = item.uris.first().cloned().unwrap_or_default();
-            let title_dl = item.title.clone();
-            let is_direct = first_uri.starts_with("magnet:") || first_uri.ends_with(".torrent");
-            fts_box = fts_box.child(
-                div()
-                    .p_3()
-                    .rounded_xl()
-                    .bg(t.surface_high)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .overflow_hidden()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(t.text_primary)
-                                    .truncate()
-                                    .child(item.title.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(t.text_secondary)
-                                    .child(format!(
-                                        "{} • {}",
-                                        item.source_name,
-                                        item.file_size.as_deref().unwrap_or("—")
-                                    )),
-                            ),
-                    )
-                    .when(is_direct, |el| {
-                        el.child(
+                    let gid_toggle = task.gid.clone();
+                    let gid_rm = task.gid.clone();
+                    let dir_open = task.dir.clone();
+                    let dir_inst = task.dir.clone();
+                    let name_inst = task.name.clone();
+                    let is_active = task.status == "active";
+                    let is_paused = task.status == "paused";
+                    let is_complete = task.status == "complete";
+
+                    let mut actions = div().flex().items_center().gap_1p5();
+                    if is_active || is_paused {
+                        actions = actions.child(
                             div()
-                                .id(SharedString::from(format!("fts-dl-{idx}")))
+                                .id(SharedString::from(format!("dl-pr-{}", task.gid)))
                                 .px_3()
-                                .py_1()
-                                .rounded_lg()
+                                .py_1p5()
+                                .rounded_xl()
                                 .cursor_pointer()
+                                .bg(glass_pill_bg)
+                                .border_1()
+                                .border_color(t.border_subtle)
+                                .hover(|s| s.border_color(t.primary))
                                 .text_xs()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .bg(t.primary)
-                                .text_color(t.on_primary)
+                                .text_color(t.text_primary)
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let dl = this.downloads.clone();
-                                    let dest = this.settings.default_download_dir.clone();
-                                    let down = this.settings.download_max_down_kbps;
-                                    let up = this.settings.download_max_up_kbps;
-                                    let u = first_uri.clone();
-                                    let tt = title_dl.clone();
+                                    let g = gid_toggle.clone();
                                     let bg = cx.background_executor().clone();
-                                    this.toast(format!("Добавлено в aria2c: {tt}"));
-                                    cx.notify();
                                     cx.spawn(async move |view, cx| {
                                         bg.spawn(async move {
-                                            if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
-                                                .enable_all()
-                                                .build()
+                                            if let Ok(rt) =
+                                                tokio::runtime::Builder::new_current_thread()
+                                                    .enable_all()
+                                                    .build()
                                             {
-                                                let _ = rt.block_on(dl.add_uri(&u, &dest, down, up));
+                                                if is_active {
+                                                    let _ = rt.block_on(dl.pause(&g));
+                                                } else {
+                                                    let _ = rt.block_on(dl.resume(&g));
+                                                }
                                             }
                                         })
                                         .await;
@@ -5127,13 +5195,529 @@ impl YoruApp {
                                     })
                                     .detach();
                                 }))
-                                .child("Скачать"),
+                                .child(if is_active { "Пауза" } else { "Продолжить" }),
+                        );
+                    }
+                    if is_complete {
+                        actions = actions
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("dl-inst-{}", task.gid)))
+                                    .px_3()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(t.primary)
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::BOLD)
+                                    .text_color(t.on_primary)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        let staging = dir_inst.clone();
+                                        let title = name_inst.clone();
+                                        let title_done = name_inst.clone();
+                                        let games_root = this.settings.default_download_dir.clone();
+                                        let protected = vec![
+                                            this.settings.default_download_dir.clone(),
+                                        ];
+                                        let bg = cx.background_executor().clone();
+                                        this.toast(format!("Подготовка и добавление «{title}»..."));
+                                        cx.notify();
+                                        cx.spawn(async move |view, cx| {
+                                            let res = bg
+                                                .spawn(async move {
+                                                    let _ = yoru_core::downloads::extract_archives_in_dir(&staging);
+                                                    let scan = yoru_core::downloads::scan_download_dir(&staging);
+                                                    let exe = scan
+                                                        .executables
+                                                        .first()
+                                                        .or_else(|| scan.installers.first())
+                                                        .cloned()
+                                                        .ok_or_else(|| "Исполняемый файл игры не найден".to_string())?;
+                                                    yoru_core::downloads::finalize_downloaded_game(
+                                                        &staging,
+                                                        &exe,
+                                                        &title,
+                                                        &games_root,
+                                                        &protected,
+                                                    )
+                                                })
+                                                .await;
+                                            let _ = view.update(cx, |app, cx| {
+                                                match res {
+                                                    Ok(fin) => {
+                                                        let inp = yoru_core::models::AddLocalGameInput {
+                                                            title: title_done.clone(),
+                                                            steam_app_id: None,
+                                                            runner_type: "umu".to_string(),
+                                                            exe_path: fin.exe_path.clone(),
+                                                            install_dir: Some(fin.install_dir.clone()),
+                                                            wine_prefix: None,
+                                                            proton_version: None,
+                                                            use_gamemode: true,
+                                                            label: None,
+                                                            cover_path: None,
+                                                            hero_path: None,
+                                                        };
+                                                        if let Ok(new_id) = app.db.add_local_game(&inp) {
+                                                            app.refresh_data();
+                                                            if let Some(g) = app.games.iter().find(|x| x.id == new_id).cloned() {
+                                                                art_cache::prefetch_missing_covers(
+                                                                    vec![g.clone()],
+                                                                    app.settings.steamgriddb_api_key.clone(),
+                                                                    app.events.clone(),
+                                                                );
+                                                                app.open_game(&g, cx);
+                                                            }
+                                                            app.toast(format!("«{}» добавлена в библиотеку!", title_done));
+                                                        }
+                                                    }
+                                                    Err(e) => app.toast(e),
+                                                }
+                                                cx.notify();
+                                            });
+                                        })
+                                        .detach();
+                                    }))
+                                    .child("В библиотеку"),
+                            )
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("dl-dir-{}", task.gid)))
+                                    .px_2p5()
+                                    .py_1p5()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .bg(glass_pill_bg)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.primary))
+                                    .text_xs()
+                                    .text_color(t.text_primary)
+                                    .on_click(cx.listener(move |_, _, _, _| {
+                                        let _ = std::process::Command::new("xdg-open")
+                                            .arg(&dir_open)
+                                            .spawn();
+                                    }))
+                                    .child("Папка"),
+                            );
+                    }
+                    actions = actions.child(
+                        div()
+                            .id(SharedString::from(format!("rm-dl-{}", task.gid)))
+                            .p_1p5()
+                            .rounded_xl()
+                            .cursor_pointer()
+                            .bg(t.error_alpha(0.16))
+                            .hover(|s| s.bg(t.error_alpha(0.28)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let dl = this.downloads.clone();
+                                let g = gid_rm.clone();
+                                let bg = cx.background_executor().clone();
+                                cx.spawn(async move |view, cx| {
+                                    bg.spawn(async move {
+                                        if let Ok(rt) =
+                                            tokio::runtime::Builder::new_current_thread()
+                                                .enable_all()
+                                                .build()
+                                        {
+                                            let _ = rt.block_on(dl.remove(&g));
+                                        }
+                                    })
+                                    .await;
+                                    let _ = view.update(cx, |app, cx| {
+                                        app.refresh_aria2(cx);
+                                    });
+                                })
+                                .detach();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/trash-2.svg")
+                                    .size(px(14.0))
+                                    .text_color(t.error),
+                            ),
+                    );
+
+                    content = content.child(
+                        div()
+                            .p_4()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.border_subtle)
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2p5()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.text_primary)
+                                                    .truncate()
+                                                    .child(task.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .px_2()
+                                                    .py(px(2.0))
+                                                    .rounded_lg()
+                                                    .bg(st_bg)
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                    .text_color(st_col)
+                                                    .child(st_lbl),
+                                            ),
+                                    )
+                                    .child(actions),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(6.0))
+                                    .rounded_full()
+                                    .bg(rgba(0xffffff14))
+                                    .overflow_hidden()
+                                    .child(
+                                        div()
+                                            .h_full()
+                                            .w(relative(pct))
+                                            .rounded_full()
+                                            .bg(if is_complete { t.emerald } else { t.primary }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .text_xs()
+                                    .text_color(t.text_secondary)
+                                    .child(format!(
+                                        "{} / {}  ({:.0}%)",
+                                        format_bytes(task.completed_length as i64),
+                                        format_bytes(task.total_length as i64),
+                                        pct * 100.0
+                                    ))
+                                    .when(task.download_speed > 0, |el| {
+                                        el.child(
+                                            div()
+                                                .text_color(t.primary)
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .child(format!(
+                                                    "↓ {}/с",
+                                                    format_bytes(task.download_speed as i64)
+                                                )),
+                                        )
+                                    }),
+                            ),
+                    );
+                }
+            }
+        } else {
+            // Tab 2: Catalog Search (zero technical jargon)
+            if self.dl_sources.is_empty() {
+                content = content.child(
+                    div()
+                        .p_10()
+                        .rounded_2xl()
+                        .bg(t.surface_container)
+                        .border_1()
+                        .border_color(t.border_subtle)
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.text_primary)
+                                .child("Каталоги не подключены"),
                         )
-                    }),
-            );
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("Добавь источники каталогов в Настройках, чтобы искать и скачивать игры прямо отсюда"),
+                        )
+                        .child(
+                            div()
+                                .id("dl-go-settings")
+                                .mt_2()
+                                .px_4()
+                                .py_2()
+                                .rounded_xl()
+                                .cursor_pointer()
+                                .bg(t.primary)
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.on_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.section = NavSection::Settings;
+                                    this.trigger_page_transition();
+                                    cx.notify();
+                                }))
+                                .child("Открыть настройки"),
+                        ),
+                );
+            } else {
+                let mut search_card = div()
+                    .p_5()
+                    .rounded_2xl()
+                    .bg(t.surface_container)
+                    .border_1()
+                    .border_color(t.border_subtle)
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .id("dl-fts-input")
+                            .px_3p5()
+                            .py_2p5()
+                            .rounded_xl()
+                            .cursor_text()
+                            .bg(rgba(0x00000045))
+                            .border_1()
+                            .border_color(if self.dl_search_focused {
+                                t.primary
+                            } else {
+                                t.border_subtle
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_2p5()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.dl_search_focused = true;
+                                window.focus(&this.focus_handle, cx);
+                                cx.notify();
+                            }))
+                            .child(
+                                svg()
+                                    .path("icons/search.svg")
+                                    .size(px(15.0))
+                                    .text_color(t.text_secondary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(if self.dl_query.is_empty() {
+                                        t.text_secondary
+                                    } else {
+                                        t.text_primary
+                                    })
+                                    .child(if self.dl_query.is_empty() {
+                                        if self.dl_search_focused {
+                                            "Поиск игр в каталогах...|".to_string()
+                                        } else {
+                                            "Поиск игр в каталогах...".to_string()
+                                        }
+                                    } else if self.dl_search_focused {
+                                        format!("{}|", self.dl_query)
+                                    } else {
+                                        self.dl_query.clone()
+                                    }),
+                            ),
+                    );
+
+                if self.dl_sources.len() > 1 {
+                    let mut src_row = div().flex().flex_wrap().gap_1p5();
+                    let all_active = self.dl_source_filter.is_none();
+                    src_row = src_row.child(
+                        div()
+                            .id("dl-src-all")
+                            .px_3()
+                            .py_1()
+                            .rounded_lg()
+                            .cursor_pointer()
+                            .text_xs()
+                            .bg(if all_active {
+                                t.primary_alpha(0.24)
+                            } else {
+                                rgba(0x00000040).into()
+                            })
+                            .border_1()
+                            .border_color(if all_active {
+                                t.primary
+                            } else {
+                                rgba(0xffffff18).into()
+                            })
+                            .text_color(t.text_primary)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.dl_source_filter = None;
+                                cx.notify();
+                            }))
+                            .child("Все каталоги"),
+                    );
+                    for s in &self.dl_sources {
+                        let sname = s.name.clone();
+                        let active = self.dl_source_filter.as_deref() == Some(s.name.as_str());
+                        src_row = src_row.child(
+                            div()
+                                .id(SharedString::from(format!("dl-src-{}", s.id)))
+                                .px_3()
+                                .py_1()
+                                .rounded_lg()
+                                .cursor_pointer()
+                                .text_xs()
+                                .bg(if active {
+                                    t.primary_alpha(0.24)
+                                } else {
+                                    rgba(0x00000040).into()
+                                })
+                                .border_1()
+                                .border_color(if active {
+                                    t.primary
+                                } else {
+                                    rgba(0xffffff18).into()
+                                })
+                                .text_color(t.text_primary)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.dl_source_filter = Some(sname.clone());
+                                    cx.notify();
+                                }))
+                                .child(s.name.clone()),
+                        );
+                    }
+                    search_card = search_card.child(src_row);
+                }
+
+                let filtered: Vec<_> = self
+                    .dl_results
+                    .iter()
+                    .filter(|item| {
+                        self.dl_source_filter
+                            .as_deref()
+                            .map(|f| item.source_name == f)
+                            .unwrap_or(true)
+                    })
+                    .collect();
+
+                for (idx, item) in filtered.into_iter().enumerate() {
+                    let first_uri = item.uris.first().cloned().unwrap_or_default();
+                    let title_dl = item.title.clone();
+                    let is_direct =
+                        first_uri.starts_with("magnet:") || first_uri.ends_with(".torrent");
+                    search_card = search_card.child(
+                        div()
+                            .p_3p5()
+                            .rounded_xl()
+                            .bg(rgba(0x00000040))
+                            .border_1()
+                            .border_color(rgba(0xffffff12))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.text_primary)
+                                            .truncate()
+                                            .child(item.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .child(format!(
+                                                "{}  •  {}",
+                                                item.source_name,
+                                                item.file_size.as_deref().unwrap_or("—")
+                                            )),
+                                    ),
+                            )
+                            .when(is_direct, |el| {
+                                el.child(
+                                    div()
+                                        .id(SharedString::from(format!("fts-dl-{idx}")))
+                                        .px_3p5()
+                                        .py_1p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .bg(t.primary)
+                                        .text_color(t.on_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            let dl = this.downloads.clone();
+                                            let dest = this.settings.default_download_dir.clone();
+                                            let down = this.settings.download_max_down_kbps;
+                                            let up = this.settings.download_max_up_kbps;
+                                            let u = first_uri.clone();
+                                            let tt = title_dl.clone();
+                                            let bg = cx.background_executor().clone();
+                                            this.dl_tab = "queue";
+                                            this.toast(format!("Загрузка начата: {tt}"));
+                                            cx.notify();
+                                            cx.spawn(async move |view, cx| {
+                                                bg.spawn(async move {
+                                                    if let Ok(rt) =
+                                                        tokio::runtime::Builder::new_current_thread()
+                                                            .enable_all()
+                                                            .build()
+                                                    {
+                                                        let _ = rt.block_on(
+                                                            dl.add_uri(&u, &dest, down, up),
+                                                        );
+                                                    }
+                                                })
+                                                .await;
+                                                let _ = view.update(cx, |app, cx| {
+                                                    app.refresh_aria2(cx);
+                                                });
+                                            })
+                                            .detach();
+                                        }))
+                                        .child("Скачать"),
+                                )
+                            }),
+                    );
+                }
+
+                content = content.child(search_card);
+            }
         }
 
-        page.child(fts_box)
+        div()
+            .flex_1()
+            .h_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(header)
+            .child(
+                div()
+                    .id("downloads-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.scroll_handle)
+                    .on_scroll(cx.listener(Self::handle_library_wheel))
+                    .px_8()
+                    .py_6()
+                    .child(div().w_full().flex().justify_center().child(content)),
+            )
     }
 
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -6429,97 +7013,20 @@ impl YoruApp {
                             .text_base()
                             .font_weight(gpui::FontWeight::BOLD)
                             .text_color(t.text_primary)
-                            .child("Добавить локальную игру"),
-                    )
-                    .child(modal_input_row(
-                        t,
-                        "add-f-title",
-                        "Название игры",
-                        &form.title,
-                        "Введите название игры...",
-                        form.focused_field == 0,
-                        cx.listener(|this, _, _, cx| {
-                            if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
-                                f.focused_field = 0;
-                            }
-                            cx.notify();
-                        }),
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_end()
-                            .gap_2()
-                            .child(div().flex_1().child(modal_input_row(
-                                t,
-                                "add-f-exe",
-                                "Путь к .exe или бинарнику (Ctrl+V или выбрать)",
-                                &form.exe_path,
-                                "/mnt/Games/Game/game.exe",
-                                form.focused_field == 1,
-                                cx.listener(|this, _, _, cx| {
-                                    if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
-                                        f.focused_field = 1;
-                                    }
-                                    cx.notify();
-                                }),
-                            )))
-                            .child(
-                                div()
-                                    .id("add-pick-exe")
-                                    .px_3()
-                                    .py_2p5()
-                                    .rounded_xl()
-                                    .cursor_pointer()
-                                    .bg(t.surface_high)
-                                    .border_1()
-                                    .border_color(t.border_subtle)
-                                    .hover(|s| s.border_color(t.primary))
-                                    .text_xs()
-                                    .text_color(t.text_primary)
-                                    .on_click(cx.listener(|_, _, _, cx| {
-                                        let bg = cx.background_executor().clone();
-                                        cx.spawn(async move |view, cx| {
-                                            let picked = bg
-                                                .spawn(async {
-                                                    modals::pick_file_native(
-                                                        "Выберите исполняемый файл игры",
-                                                    )
-                                                })
-                                                .await;
-                                            if let Some(path) = picked {
-                                                let _ = view.update(cx, |app, cx| {
-                                                    if let Some(ActiveModal::AddGame(ref mut f)) =
-                                                        app.active_modal
-                                                    {
-                                                        f.exe_path = path.clone();
-                                                        if f.title.trim().is_empty() {
-                                                            if let Some(stem) =
-                                                                std::path::Path::new(&path)
-                                                                    .file_stem()
-                                                                    .and_then(|s| s.to_str())
-                                                            {
-                                                                f.title = stem.to_string();
-                                                            }
-                                                        }
-                                                    }
-                                                    cx.notify();
-                                                });
-                                            }
-                                        })
-                                        .detach();
-                                    }))
-                                    .child("Обзор..."),
-                            ),
+                            .child("Добавить игру"),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().text_xs().text_color(t.text_secondary).child("Раннер:"))
-                            .children([("umu", "Proton (umu)"), ("native", "Linux Native")].map(
-                                |(rid, lbl)| {
+                            .children(
+                                [
+                                    ("umu", "Proton"),
+                                    ("native", "Linux Native"),
+                                    ("download", "Magnet / .torrent"),
+                                ]
+                                .map(|(rid, lbl)| {
                                     let active = form.runner_type == rid;
                                     div()
                                         .id(SharedString::from(format!("add-run-{rid}")))
@@ -6528,6 +7035,11 @@ impl YoruApp {
                                         .rounded_xl()
                                         .cursor_pointer()
                                         .text_xs()
+                                        .font_weight(if active {
+                                            gpui::FontWeight::BOLD
+                                        } else {
+                                            gpui::FontWeight::MEDIUM
+                                        })
                                         .bg(if active {
                                             t.primary_alpha(0.25)
                                         } else {
@@ -6545,48 +7057,211 @@ impl YoruApp {
                                                 this.active_modal
                                             {
                                                 f.runner_type = rid.to_string();
+                                                if rid == "download" {
+                                                    f.focused_field = 3;
+                                                } else if f.focused_field == 3 {
+                                                    f.focused_field = 0;
+                                                }
                                             }
                                             cx.notify();
                                         }))
                                         .child(lbl)
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .id("add-gamemode")
-                                    .ml_auto()
-                                    .px_3()
-                                    .py_1p5()
-                                    .rounded_xl()
-                                    .cursor_pointer()
-                                    .text_xs()
-                                    .bg(if form.use_gamemode {
-                                        t.emerald_alpha(0.2)
-                                    } else {
-                                        t.surface_high
-                                    })
-                                    .border_1()
-                                    .border_color(if form.use_gamemode {
-                                        t.emerald
-                                    } else {
-                                        t.border_subtle
-                                    })
-                                    .text_color(t.text_primary)
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                }),
+                            )
+                            .when(form.runner_type != "download", |el| {
+                                el.child(
+                                    div()
+                                        .id("add-gamemode")
+                                        .ml_auto()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .bg(if form.use_gamemode {
+                                            t.emerald_alpha(0.2)
+                                        } else {
+                                            t.surface_high
+                                        })
+                                        .border_1()
+                                        .border_color(if form.use_gamemode {
+                                            t.emerald
+                                        } else {
+                                            t.border_subtle
+                                        })
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if let Some(ActiveModal::AddGame(ref mut f)) =
+                                                this.active_modal
+                                            {
+                                                f.use_gamemode = !f.use_gamemode;
+                                            }
+                                            cx.notify();
+                                        }))
+                                        .child(if form.use_gamemode {
+                                            "✓ GameMode"
+                                        } else {
+                                            "GameMode"
+                                        }),
+                                )
+                            }),
+                    )
+                    .when(form.runner_type == "download", |el| {
+                        el.child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap_2()
+                                .child(div().flex_1().child(modal_input_row(
+                                    t,
+                                    "add-f-dl-uri",
+                                    "Magnet-ссылка, URL или .torrent (Ctrl+V)",
+                                    &form.download_uri,
+                                    "magnet:?xt=urn:btih:... или путь к .torrent",
+                                    form.focused_field == 3,
+                                    cx.listener(|this, _, _, cx| {
                                         if let Some(ActiveModal::AddGame(ref mut f)) =
                                             this.active_modal
                                         {
-                                            f.use_gamemode = !f.use_gamemode;
+                                            f.focused_field = 3;
                                         }
                                         cx.notify();
-                                    }))
-                                    .child(if form.use_gamemode {
-                                        "✓ GameMode"
-                                    } else {
-                                        "GameMode"
                                     }),
-                            ),
-                    )
+                                )))
+                                .child(
+                                    div()
+                                        .id("add-pick-torrent")
+                                        .px_3()
+                                        .py_2p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .bg(t.surface_high)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            let bg = cx.background_executor().clone();
+                                            cx.spawn(async move |view, cx| {
+                                                let picked = bg
+                                                    .spawn(async {
+                                                        modals::pick_file_native(
+                                                            "Выберите .torrent файл",
+                                                        )
+                                                    })
+                                                    .await;
+                                                if let Some(path) = picked {
+                                                    let _ = view.update(cx, |app, cx| {
+                                                        if let Some(ActiveModal::AddGame(
+                                                            ref mut f,
+                                                        )) = app.active_modal
+                                                        {
+                                                            f.download_uri = path;
+                                                            f.focused_field = 3;
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                        }))
+                                        .child("Выбрать .torrent"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(t.text_secondary)
+                                .child("После запуска загрузки откроется вкладка «Загрузки»."),
+                        )
+                    })
+                    .when(form.runner_type != "download", |el| {
+                        el.child(modal_input_row(
+                            t,
+                            "add-f-title",
+                            "Название игры",
+                            &form.title,
+                            "Введите название игры...",
+                            form.focused_field == 0,
+                            cx.listener(|this, _, _, cx| {
+                                if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
+                                    f.focused_field = 0;
+                                }
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .items_end()
+                                .gap_2()
+                                .child(div().flex_1().child(modal_input_row(
+                                    t,
+                                    "add-f-exe",
+                                    "Путь к .exe или бинарнику (Ctrl+V или выбрать)",
+                                    &form.exe_path,
+                                    "/mnt/Games/Game/game.exe",
+                                    form.focused_field == 1,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::AddGame(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.focused_field = 1;
+                                        }
+                                        cx.notify();
+                                    }),
+                                )))
+                                .child(
+                                    div()
+                                        .id("add-pick-exe")
+                                        .px_3()
+                                        .py_2p5()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .bg(t.surface_high)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .text_xs()
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(|_, _, _, cx| {
+                                            let bg = cx.background_executor().clone();
+                                            cx.spawn(async move |view, cx| {
+                                                let picked = bg
+                                                    .spawn(async {
+                                                        modals::pick_file_native(
+                                                            "Выберите исполняемый файл игры",
+                                                        )
+                                                    })
+                                                    .await;
+                                                if let Some(path) = picked {
+                                                    let _ = view.update(cx, |app, cx| {
+                                                        if let Some(ActiveModal::AddGame(
+                                                            ref mut f,
+                                                        )) = app.active_modal
+                                                        {
+                                                            f.exe_path = path.clone();
+                                                            if f.title.trim().is_empty() {
+                                                                if let Some(stem) =
+                                                                    std::path::Path::new(&path)
+                                                                        .file_stem()
+                                                                        .and_then(|s| s.to_str())
+                                                                {
+                                                                    f.title = stem.to_string();
+                                                                }
+                                                            }
+                                                        }
+                                                        cx.notify();
+                                                    });
+                                                }
+                                            })
+                                            .detach();
+                                        }))
+                                        .child("Обзор..."),
+                                ),
+                        )
+                    })
                     .when(form.runner_type == "umu", |el| {
                         el.child(
                             div()
@@ -6651,7 +7326,11 @@ impl YoruApp {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.submit_add_game(cx);
                                     }))
-                                    .child("Добавить игру"),
+                                    .child(if form.runner_type == "download" {
+                                        "Начать загрузку"
+                                    } else {
+                                        "Добавить игру"
+                                    }),
                             ),
                     )
             }

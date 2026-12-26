@@ -57,11 +57,12 @@ impl SmartFilter {
 pub struct AddGameForm {
     pub title: String,
     pub exe_path: String,
-    pub runner_type: String, // "umu" | "native"
+    pub runner_type: String, // "umu" | "native" | "download"
     pub proton_version: Option<String>,
     pub wine_prefix: String,
+    pub download_uri: String,
     pub use_gamemode: bool,
-    pub focused_field: usize, // 0=title, 1=exe_path, 2=wine_prefix
+    pub focused_field: usize, // 0=title, 1=exe_path, 2=wine_prefix, 3=download_uri
 }
 
 impl Default for AddGameForm {
@@ -72,6 +73,7 @@ impl Default for AddGameForm {
             runner_type: "umu".to_string(),
             proton_version: None,
             wine_prefix: String::new(),
+            download_uri: String::new(),
             use_gamemode: true,
             focused_field: 0,
         }
