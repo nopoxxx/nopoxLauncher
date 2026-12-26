@@ -218,16 +218,22 @@ fn paint_fireflies(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32, t: f32
     }
 }
 
-/// Smooth 240Hz GPU Cubic Bezier PipeWire Music Wave with spatial smoothing
-pub fn render_bezier_audio_wave(bands: Vec<f32>, theme: &YoruTheme) -> impl IntoElement {
+/// Stylized 240Hz Nocturnal Aurora Audio Wave:
+/// Center-mirrored spectrum + 3 harmonic silk Bezier ribbons + glowing neon crest ridge + musical sparks
+pub fn render_bezier_audio_wave(
+    bands: Vec<f32>,
+    time_sec: f32,
+    theme: &YoruTheme,
+) -> impl IntoElement {
     let primary = theme.primary;
     let secondary = theme.secondary;
+    let tertiary = theme.tertiary;
     div()
         .absolute()
         .bottom_0()
         .left_0()
         .right_0()
-        .h(px(64.0))
+        .h(px(76.0))
         .child(
             canvas(
                 |_, _, _| {},
@@ -241,30 +247,72 @@ pub fn render_bezier_audio_wave(bands: Vec<f32>, theme: &YoruTheme) -> impl Into
                     let oy: f32 = bounds.origin.y.into();
                     let bottom = oy + h;
 
-                    // 3-tap spatial smoothing for liquid-smooth ribbon contour
-                    let n = bands.len();
-                    let mut smooth = vec![0.0_f32; n];
+                    // Mirror spectrum symmetrically from center outward so bass blooms in the middle
+                    let raw_n = bands.len();
+                    let n = 28usize;
+                    let mut sym = vec![0.0_f32; n];
                     for i in 0..n {
-                        let prev = bands[i.saturating_sub(1)];
-                        let cur = bands[i];
-                        let next = bands[(i + 1).min(n - 1)];
-                        smooth[i] = (prev * 0.24 + cur * 0.52 + next * 0.24).clamp(0.0, 1.0);
+                        let u = (i as f32 / (n - 1) as f32) * 2.0 - 1.0; // -1..1
+                        let dist = u.abs(); // 0 at center, 1 at edges
+                        let src_idx = ((dist * (raw_n - 1) as f32).round() as usize).min(raw_n - 1);
+                        // Gentle Hann-like edge taper so wave melts cleanly into window corners
+                        let edge_env = (1.0 - dist * dist * 0.65).clamp(0.22, 1.0);
+                        sym[i] = (bands[src_idx] * edge_env).clamp(0.0, 1.0);
                     }
 
-                    let paint_ribbon =
-                        |window: &mut Window, scale: f32, shift: usize, color: Hsla| {
-                            let step = w / (n - 1) as f32;
-                            let mut pts: Vec<(f32, f32)> = Vec::with_capacity(n);
-                            for i in 0..n {
-                                let val = smooth[(i + shift) % n];
+                    // 2-pass spatial smoothing for ultra-liquid silk curves
+                    let mut smooth = sym;
+                    for _ in 0..2 {
+                        let prev_buf = smooth.clone();
+                        for i in 0..n {
+                            let a = prev_buf[i.saturating_sub(1)];
+                            let b = prev_buf[i];
+                            let c = prev_buf[(i + 1).min(n - 1)];
+                            smooth[i] = (a * 0.25 + b * 0.50 + c * 0.25).clamp(0.0, 1.0);
+                        }
+                    }
+
+                    let build_pts = |scale: f32, phase: f32, freq: f32, lift: f32| -> Vec<(f32, f32)> {
+                        let step = w / (n - 1) as f32;
+                        (0..n)
+                            .map(|i| {
+                                let u = i as f32 / (n - 1) as f32;
+                                let breath =
+                                    ((u * freq + time_sec * phase).sin() * 0.5 + 0.5) * lift;
+                                let amp = (smooth[i] * scale + breath).min(0.95);
                                 let px_x = ox + i as f32 * step;
-                                let px_y = bottom - (val * h * scale).max(2.5);
-                                pts.push((px_x, px_y));
-                            }
-                            let mut pb = PathBuilder::fill();
-                            pb.move_to(point(px(ox), px(bottom)));
-                            pb.line_to(point(px(pts[0].0), px(pts[0].1)));
-                            for i in 0..(n - 1) {
+                                let px_y = bottom - (amp * h).max(3.0);
+                                (px_x, px_y)
+                            })
+                            .collect()
+                    };
+
+                    let paint_fill_wave = |window: &mut Window, pts: &[(f32, f32)], color: Hsla| {
+                        let mut pb = PathBuilder::fill();
+                        pb.move_to(point(px(ox), px(bottom)));
+                        pb.line_to(point(px(pts[0].0), px(pts[0].1)));
+                        for i in 0..(pts.len() - 1) {
+                            let (x0, y0) = pts[i];
+                            let (x1, y1) = pts[i + 1];
+                            let mx = (x0 + x1) * 0.5;
+                            pb.cubic_bezier_to(
+                                point(px(x1), px(y1)),
+                                point(px(mx), px(y0)),
+                                point(px(mx), px(y1)),
+                            );
+                        }
+                        pb.line_to(point(px(ox + w), px(bottom)));
+                        pb.close();
+                        if let Ok(path) = pb.build() {
+                            window.paint_path(path, color);
+                        }
+                    };
+
+                    let paint_ridge_stroke =
+                        |window: &mut Window, pts: &[(f32, f32)], width_px: f32, color: Hsla| {
+                            let mut pb = PathBuilder::stroke(px(width_px));
+                            pb.move_to(point(px(pts[0].0), px(pts[0].1)));
+                            for i in 0..(pts.len() - 1) {
                                 let (x0, y0) = pts[i];
                                 let (x1, y1) = pts[i + 1];
                                 let mx = (x0 + x1) * 0.5;
@@ -274,15 +322,43 @@ pub fn render_bezier_audio_wave(bands: Vec<f32>, theme: &YoruTheme) -> impl Into
                                     point(px(mx), px(y1)),
                                 );
                             }
-                            pb.line_to(point(px(ox + w), px(bottom)));
-                            pb.close();
                             if let Ok(path) = pb.build() {
                                 window.paint_path(path, color);
                             }
                         };
 
-                    paint_ribbon(window, 0.88, 1, Hsla { a: 0.16, ..secondary });
-                    paint_ribbon(window, 0.72, 0, Hsla { a: 0.28, ..primary });
+                    let pts_back = build_pts(0.92, -1.1, 7.5, 0.06);
+                    let pts_mid = build_pts(0.78, 1.5, 9.0, 0.05);
+                    let pts_front = build_pts(0.64, -2.0, 11.0, 0.04);
+
+                    // 3 layered nocturnal aurora ribbons
+                    paint_fill_wave(window, &pts_back, Hsla { a: 0.11, ..tertiary });
+                    paint_fill_wave(window, &pts_mid, Hsla { a: 0.18, ..secondary });
+                    paint_fill_wave(window, &pts_front, Hsla { a: 0.25, ..primary });
+
+                    // Soft outer glow + crisp luminous silk crest ridge
+                    paint_ridge_stroke(window, &pts_mid, 3.0, Hsla { a: 0.22, ..secondary });
+                    paint_ridge_stroke(window, &pts_front, 5.5, Hsla { a: 0.18, ..primary });
+                    paint_ridge_stroke(window, &pts_front, 1.8, Hsla { a: 0.78, ..primary });
+
+                    // Delicate starlight sparks rising off energetic wave crests
+                    for i in (2..n - 2).step_by(3) {
+                        let e = smooth[i];
+                        if e > 0.22 {
+                            let (px_x, px_y) = pts_front[i];
+                            let float_y = ((time_sec * 1.8 + i as f32 * 0.9).sin() * 0.5 + 0.5)
+                                * 14.0
+                                * e;
+                            let spark_a = ((e - 0.18) * 1.1).clamp(0.0, 0.75);
+                            paint_disc(
+                                window,
+                                px_x,
+                                px_y - 5.0 - float_y,
+                                1.7 + e * 1.4,
+                                Hsla { a: spark_a, ..primary },
+                            );
+                        }
+                    }
                 },
             )
             .size_full(),

@@ -7819,6 +7819,7 @@ impl Render for YoruApp {
                         |el| {
                             el.child(vibe::render_bezier_audio_wave(
                                 self.audio_bands.clone(),
+                                self.started_at.elapsed().as_secs_f32(),
                                 &self.theme,
                             ))
                         },
