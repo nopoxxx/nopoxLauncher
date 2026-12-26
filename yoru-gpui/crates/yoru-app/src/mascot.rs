@@ -1,26 +1,840 @@
-use gpui::{canvas, point, px, rgb, rgba, Bounds, Hsla, PathBuilder, Pixels, Point, Styled, Window};
+use gpui::{
+    canvas, div, point, prelude::*, px, rgb, rgba, Bounds, Hsla, PathBuilder, Pixels, Point,
+    SharedString, Window,
+};
 
-/// Pure mathematical GPU-painted black silhouette cat mascot (ZERO sprites, ZERO outline, ZERO backdrop).
-/// Sleek slender proportions with lively 240 Hz autonomous choreography:
-/// curious head tilts, independent ear flicks, sweeping S-curve tail, stretches, music groove,
-/// real-time cursor tracking + curious glances, double-blinks, purring & panic reactions.
+/// Context fed from YoruApp every 240 Hz frame so the cat reacts to everything in the launcher.
 #[derive(Clone, Copy)]
-pub struct CatAnimState {
+pub struct CatFrameContext {
+    pub dt: f32,
     pub time_sec: f32,
-    pub pet_t: f32,   // 0.0 -> 1.0 happy squint, bounce & purr
-    pub panic_t: f32, // 0.0 -> 1.0 arched back, puffy tail, wide yellow eyes
+    pub vp_w: f32,
+    pub vp_h: f32,
+    pub mouse_x: f32,
+    pub mouse_y: f32,
     pub music_energy: f32,
+    pub in_library: bool,
+    pub in_downloads_active: bool,
+    pub in_roulette: bool,
+    pub dvd_pos: Option<(f32, f32, bool)>, // (x, y, corner_hit_flash)
+    pub has_toast: bool,
+    pub has_particles: bool,
+    pub idle_secs: f32,
     pub accent: Hsla,
 }
 
-fn pt(origin: Point<Pixels>, sx: f32, sy: f32, x: f32, y: f32) -> Point<Pixels> {
-    point(origin.x + px(x * sx), origin.y + px(y * sy))
+#[derive(Clone, Debug, PartialEq)]
+pub enum CatAction {
+    Sit,
+    Walk {
+        target_x: f32,
+        target_y: f32,
+        speed: f32,
+        after: PostWalk,
+    },
+    Jump {
+        start_x: f32,
+        start_y: f32,
+        target_x: f32,
+        target_y: f32,
+        prep: f32,
+        progress: f32,
+        perched: bool,
+    },
+    Peek {
+        t: f32,
+        duration: f32,
+    },
+    Stalk {
+        pounce_t: f32,
+    },
+    Grabbed,
+    Falling,
+    Sleep,
+    Stretch {
+        t: f32,
+        duration: f32,
+    },
+    Groom {
+        t: f32,
+        duration: f32,
+    },
+    Yawn {
+        t: f32,
+        duration: f32,
+    },
+    ChaseTail {
+        t: f32,
+        duration: f32,
+    },
+    BatParticle {
+        t: f32,
+        duration: f32,
+    },
+    NudgeDownload {
+        t: f32,
+    },
+    Celebrate {
+        t: f32,
+        duration: f32,
+    },
+    Panic {
+        t: f32,
+        duration: f32,
+    },
+    PickGame {
+        game_id: String,
+        game_title: String,
+        target_x: f32,
+        target_y: f32,
+        arrived: bool,
+        tap_t: f32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PostWalk {
+    Sit,
+    Groom,
+    Stretch,
+    Yawn,
+    Peek,
+    NudgeDownload,
+}
+
+#[derive(Clone, Debug)]
+pub struct CatHeart {
+    pub dx: f32,
+    pub dy: f32,
+    pub life: f32,
+}
+
+pub struct CatWorldState {
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub facing: f32, // 1.0 = right, -1.0 = left
+    pub perched: bool,
+    pub action: CatAction,
+    pub state_timer: f32,
+    pub walk_cycle: f32,
+    pub squash_x: f32,
+    pub squash_y: f32,
+    pub pet_t: f32,
+    pub pet_rub_energy: f32,
+    pub grabbed: bool,
+    pub grab_dx: f32,
+    pub grab_dy: f32,
+    pub click_streak: u8,
+    pub last_click_t: f32,
+    pub last_mx: f32,
+    pub last_my: f32,
+    pub slow_mouse_t: f32,
+    pub rng: u32,
+    pub hearts: Vec<CatHeart>,
+    pub bubble: Option<(SharedString, f32)>, // (text, remaining_secs)
+    pub pending_pick_open: Option<String>,   // game_id to open when cat taps it!
+    initialized: bool,
+}
+
+impl Default for CatWorldState {
+    fn default() -> Self {
+        Self {
+            x: 118.0,
+            y: 860.0,
+            vx: 0.0,
+            vy: 0.0,
+            facing: 1.0,
+            perched: false,
+            action: CatAction::Sit,
+            state_timer: 2.5,
+            walk_cycle: 0.0,
+            squash_x: 1.0,
+            squash_y: 1.0,
+            pet_t: 0.0,
+            pet_rub_energy: 0.0,
+            grabbed: false,
+            grab_dx: 0.0,
+            grab_dy: 0.0,
+            click_streak: 0,
+            last_click_t: -10.0,
+            last_mx: 0.0,
+            last_my: 0.0,
+            slow_mouse_t: 0.0,
+            rng: 0x5EED_CAFE,
+            hearts: Vec::new(),
+            bubble: None,
+            pending_pick_open: None,
+            initialized: false,
+        }
+    }
+}
+
+impl CatWorldState {
+    fn rand01(&mut self) -> f32 {
+        let mut x = self.rng;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        self.rng = x;
+        (x & 0xffff) as f32 / 65535.0
+    }
+
+    pub fn say(&mut self, msg: impl Into<SharedString>, secs: f32) {
+        self.bubble = Some((msg.into(), secs));
+    }
+
+    pub fn trigger_panic(&mut self) {
+        self.grabbed = false;
+        self.perched = false;
+        self.squash_x = 0.82;
+        self.squash_y = 1.24;
+        self.action = CatAction::Panic {
+            t: 0.0,
+            duration: 2.2,
+        };
+        self.say("Фррр!!", 2.4);
+    }
+
+    pub fn trigger_celebrate(&mut self, msg: impl Into<SharedString>) {
+        if self.grabbed {
+            return;
+        }
+        self.squash_x = 0.86;
+        self.squash_y = 1.18;
+        self.action = CatAction::Celebrate {
+            t: 0.0,
+            duration: 2.0,
+        };
+        self.say(msg, 2.5);
+    }
+
+    pub fn trigger_pick_game(&mut self, game_id: String, game_title: String, vp_w: f32) {
+        let tx = (340.0 + self.rand01() * (vp_w - 520.0).max(120.0)).clamp(290.0, vp_w - 140.0);
+        let ty = 285.0;
+        self.say(format!("Тык -> {game_title}!"), 3.2);
+        self.action = CatAction::PickGame {
+            game_id,
+            game_title,
+            target_x: tx,
+            target_y: ty,
+            arrived: false,
+            tap_t: 0.0,
+        };
+    }
+
+    pub fn start_grab(&mut self, mx: f32, my: f32) {
+        self.grabbed = true;
+        self.perched = false;
+        self.grab_dx = self.x - mx;
+        self.grab_dy = self.y - my;
+        self.vx = 0.0;
+        self.vy = 0.0;
+        self.action = CatAction::Grabbed;
+    }
+
+    pub fn end_grab(&mut self, vp_h: f32) {
+        if !self.grabbed {
+            return;
+        }
+        self.grabbed = false;
+        let floor_y = (vp_h - 16.0).max(120.0);
+        if self.y < floor_y - 12.0 {
+            self.action = CatAction::Falling;
+            self.vy = 20.0;
+        } else {
+            self.y = floor_y;
+            self.action = CatAction::Sit;
+            self.state_timer = 2.0;
+        }
+    }
+
+    pub fn on_pet_rub(&mut self, speed: f32) {
+        if self.grabbed {
+            return;
+        }
+        self.pet_rub_energy = (self.pet_rub_energy + speed * 0.014).min(1.6);
+        if self.pet_rub_energy > 0.35 && self.hearts.len() < 7 && self.rand01() > 0.72 {
+            let rx = (self.rand01() - 0.5) * 38.0;
+            self.hearts.push(CatHeart {
+                dx: rx,
+                dy: -62.0,
+                life: 1.0,
+            });
+        }
+        if matches!(self.action, CatAction::Sleep) {
+            self.action = CatAction::Sit;
+            self.state_timer = 3.0;
+        }
+    }
+
+    pub fn step(&mut self, ctx: CatFrameContext) {
+        let dt = ctx.dt.clamp(0.001, 0.05);
+        let floor_y = (ctx.vp_h - 14.0).max(160.0);
+        let min_x = 56.0;
+        let max_x = (ctx.vp_w - 64.0).max(200.0);
+
+        if !self.initialized {
+            self.initialized = true;
+            self.x = 116.0;
+            self.y = floor_y;
+        }
+
+        // Keep cat inside resized window
+        self.x = self.x.clamp(min_x, max_x);
+        if !self.grabbed && !self.perched && !matches!(self.action, CatAction::Jump { .. } | CatAction::Falling | CatAction::PickGame { .. }) {
+            self.y += (floor_y - self.y) * (1.0 - (-dt * 10.0).exp());
+        }
+
+        // Recover squash & stretch smoothly
+        let sq_a = 1.0 - (-dt * 12.0).exp();
+        self.squash_x += (1.0 - self.squash_x) * sq_a;
+        self.squash_y += (1.0 - self.squash_y) * sq_a;
+
+        // Pet rub decay & pet_t spring
+        self.pet_rub_energy = (self.pet_rub_energy - dt * 0.55).max(0.0);
+        let want_pet = if self.pet_rub_energy > 0.15 { 1.0 } else { 0.0 };
+        self.pet_t += (want_pet - self.pet_t) * (1.0 - (-dt * 9.0).exp());
+
+        // Floating hearts physics
+        for h in &mut self.hearts {
+            h.dy -= dt * 28.0;
+            h.dx += (ctx.time_sec * 4.0 + h.dy * 0.1).sin() * dt * 10.0;
+            h.life -= dt * 0.85;
+        }
+        self.hearts.retain(|h| h.life > 0.0);
+
+        // Bubble timer
+        if let Some((_, ref mut rem)) = self.bubble {
+            *rem -= dt;
+            if *rem <= 0.0 {
+                self.bubble = None;
+            }
+        }
+
+        // Track slow cursor nearby for stalking (#5)
+        let mdx = ctx.mouse_x - self.last_mx;
+        let mdy = ctx.mouse_y - self.last_my;
+        let mspd = (mdx * mdx + mdy * mdy).sqrt() / dt;
+        self.last_mx = ctx.mouse_x;
+        self.last_my = ctx.mouse_y;
+        let dist_to_mouse = ((ctx.mouse_x - self.x).powi(2) + (ctx.mouse_y - (self.y - 36.0)).powi(2)).sqrt();
+        if mspd > 18.0 && mspd < 380.0 && dist_to_mouse > 75.0 && dist_to_mouse < 240.0 {
+            self.slow_mouse_t += dt;
+        } else {
+            self.slow_mouse_t = (self.slow_mouse_t - dt * 1.5).max(0.0);
+        }
+
+        // Grabbed dragging (#6)
+        if self.grabbed {
+            let nx = (ctx.mouse_x + self.grab_dx).clamp(min_x, max_x);
+            let ny = (ctx.mouse_y + self.grab_dy).clamp(70.0, floor_y);
+            self.vx = (nx - self.x) / dt;
+            self.vy = (ny - self.y) / dt;
+            self.x = nx;
+            self.y = ny;
+            return;
+        }
+
+        // DVD Screensaver interaction (#13): chase bouncing poster along bottom & celebrate corner hits!
+        if let Some((dx_pos, _dy_pos, corner_hit)) = ctx.dvd_pos {
+            self.perched = false;
+            self.y += (floor_y - self.y) * (1.0 - (-dt * 10.0).exp());
+            if corner_hit && !matches!(self.action, CatAction::Celebrate { .. }) {
+                self.trigger_celebrate("УГОЛ!! ✨");
+                return;
+            }
+            if !matches!(self.action, CatAction::Celebrate { .. }) {
+                let target_x = dx_pos.clamp(min_x, max_x);
+                let diff = target_x - self.x;
+                if diff.abs() > 16.0 {
+                    self.facing = diff.signum();
+                    let step = diff.signum() * (190.0 * dt).min(diff.abs());
+                    self.x += step;
+                    self.walk_cycle += dt * 11.0;
+                    self.action = CatAction::Walk {
+                        target_x,
+                        target_y: floor_y,
+                        speed: 190.0,
+                        after: PostWalk::Sit,
+                    };
+                } else {
+                    self.action = CatAction::Sit;
+                }
+                return;
+            }
+        }
+
+        // Active sleep trigger after 120s idle (#14)
+        if ctx.idle_secs > 110.0 && !matches!(self.action, CatAction::Sleep | CatAction::Panic { .. } | CatAction::Celebrate { .. }) {
+            self.action = CatAction::Sleep;
+            return;
+        }
+        if matches!(self.action, CatAction::Sleep) && ctx.idle_secs < 2.0 {
+            self.action = CatAction::Stretch { t: 0.0, duration: 1.8 };
+            return;
+        }
+
+        // Toast curiosity (#21): turn to look toward toast area (bottom-right)
+        if ctx.has_toast && matches!(self.action, CatAction::Sit) {
+            self.facing = if self.x < ctx.vp_w - 220.0 { 1.0 } else { -1.0 };
+        }
+
+        // Step active state machine
+        match self.action.clone() {
+            CatAction::Falling => {
+                self.vy += 1250.0 * dt;
+                self.y += self.vy * dt;
+                self.x = (self.x + self.vx * 0.25 * dt).clamp(min_x, max_x);
+                self.vx *= 1.0 - (dt * 3.0).min(0.5);
+                // Check soft landing on top of cards if in library and dropped above them
+                let card_y = 285.0;
+                if ctx.in_library && self.x > 270.0 && self.vy > 0.0 && (self.y - card_y).abs() < 16.0 {
+                    self.y = card_y;
+                    self.vy = 0.0;
+                    self.perched = true;
+                    self.squash_x = 1.20;
+                    self.squash_y = 0.82;
+                    self.action = CatAction::Sit;
+                    self.state_timer = 4.0;
+                } else if self.y >= floor_y {
+                    self.y = floor_y;
+                    self.vy = 0.0;
+                    self.perched = false;
+                    self.squash_x = 1.24;
+                    self.squash_y = 0.78;
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.5;
+                }
+            }
+
+            CatAction::Walk { target_x, target_y, speed, after } => {
+                let dx = target_x - self.x;
+                let dy = target_y - self.y;
+                let dist = (dx * dx + dy * dy).sqrt();
+                if dist <= 6.0 {
+                    self.x = target_x;
+                    self.y = target_y;
+                    self.action = match after {
+                        PostWalk::Sit => CatAction::Sit,
+                        PostWalk::Groom => CatAction::Groom { t: 0.0, duration: 2.8 },
+                        PostWalk::Stretch => CatAction::Stretch { t: 0.0, duration: 2.2 },
+                        PostWalk::Yawn => CatAction::Yawn { t: 0.0, duration: 1.7 },
+                        PostWalk::Peek => CatAction::Peek { t: 0.0, duration: 3.4 },
+                        PostWalk::NudgeDownload => CatAction::NudgeDownload { t: 0.0 },
+                    };
+                    self.state_timer = 2.8 + self.rand01() * 3.5;
+                } else {
+                    self.facing = if dx.abs() > 1.0 { dx.signum() } else { self.facing };
+                    let step = (speed * dt).min(dist);
+                    self.x += (dx / dist) * step;
+                    self.y += (dy / dist) * step;
+                    self.walk_cycle += dt * (speed * 0.09);
+                }
+            }
+
+            CatAction::Jump {
+                start_x,
+                start_y,
+                target_x,
+                target_y,
+                mut prep,
+                mut progress,
+                perched,
+            } => {
+                self.facing = if (target_x - start_x).abs() > 2.0 {
+                    (target_x - start_x).signum()
+                } else {
+                    self.facing
+                };
+                if prep < 0.36 {
+                    prep += dt;
+                    self.squash_x = 1.14;
+                    self.squash_y = 0.86;
+                    self.action = CatAction::Jump {
+                        start_x,
+                        start_y,
+                        target_x,
+                        target_y,
+                        prep,
+                        progress,
+                        perched,
+                    };
+                } else {
+                    progress += dt * 1.55;
+                    if progress >= 1.0 {
+                        self.x = target_x;
+                        self.y = target_y;
+                        self.perched = perched;
+                        self.squash_x = 1.22;
+                        self.squash_y = 0.80;
+                        self.action = CatAction::Sit;
+                        self.state_timer = 4.2 + self.rand01() * 4.0;
+                    } else {
+                        let u = progress;
+                        let arc = (u * std::f32::consts::PI).sin() * 92.0;
+                        self.x = lerp(start_x, target_x, u);
+                        self.y = lerp(start_y, target_y, u) - arc;
+                        self.squash_x = 0.90;
+                        self.squash_y = 1.12;
+                        self.action = CatAction::Jump {
+                            start_x,
+                            start_y,
+                            target_x,
+                            target_y,
+                            prep,
+                            progress,
+                            perched,
+                        };
+                    }
+                }
+            }
+
+            CatAction::Peek { mut t, duration } => {
+                t += dt;
+                if t >= duration {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.0;
+                } else {
+                    self.action = CatAction::Peek { t, duration };
+                }
+            }
+
+            CatAction::Stalk { mut pounce_t } => {
+                let dx = ctx.mouse_x - self.x;
+                self.facing = if dx.abs() > 2.0 { dx.signum() } else { self.facing };
+                pounce_t += dt;
+                if pounce_t < 1.1 {
+                    let step = dx.signum() * (52.0 * dt).min(dx.abs());
+                    self.x = (self.x + step).clamp(min_x, max_x);
+                    self.walk_cycle += dt * 5.0;
+                    self.action = CatAction::Stalk { pounce_t };
+                } else if pounce_t < 1.55 {
+                    // Playful mini-pounce!
+                    let u = (pounce_t - 1.1) / 0.45;
+                    self.x = (self.x + self.facing * 120.0 * dt).clamp(min_x, max_x);
+                    self.y = floor_y - (u * std::f32::consts::PI).sin() * 28.0;
+                    self.action = CatAction::Stalk { pounce_t };
+                } else {
+                    self.y = floor_y;
+                    self.squash_x = 1.18;
+                    self.squash_y = 0.84;
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.5;
+                }
+            }
+
+            CatAction::Stretch { mut t, duration } => {
+                t += dt;
+                if t >= duration {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.4 + self.rand01() * 2.5;
+                } else {
+                    self.action = CatAction::Stretch { t, duration };
+                }
+            }
+
+            CatAction::Groom { mut t, duration } => {
+                t += dt;
+                if t >= duration {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.2 + self.rand01() * 3.0;
+                } else {
+                    self.action = CatAction::Groom { t, duration };
+                }
+            }
+
+            CatAction::Yawn { mut t, duration } => {
+                t += dt;
+                if t >= duration {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.5 + self.rand01() * 3.0;
+                } else {
+                    self.action = CatAction::Yawn { t, duration };
+                }
+            }
+
+            CatAction::ChaseTail { mut t, duration } => {
+                t += dt;
+                self.facing = if ((t * 5.5) as i32) % 2 == 0 { 1.0 } else { -1.0 };
+                if t >= duration {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.5;
+                } else {
+                    self.action = CatAction::ChaseTail { t, duration };
+                }
+            }
+
+            CatAction::BatParticle { mut t, duration } => {
+                t += dt;
+                let base_y = if self.perched { self.y } else { floor_y };
+                let hop = (t / duration * std::f32::consts::PI).sin() * 26.0;
+                if !self.perched {
+                    self.y = base_y - hop;
+                }
+                if t >= duration {
+                    if !self.perched {
+                        self.y = floor_y;
+                    }
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.2 + self.rand01() * 2.5;
+                } else {
+                    self.action = CatAction::BatParticle { t, duration };
+                }
+            }
+
+            CatAction::NudgeDownload { mut t } => {
+                t += dt;
+                if !ctx.in_downloads_active || t > 5.0 {
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.2;
+                } else {
+                    self.action = CatAction::NudgeDownload { t };
+                }
+            }
+
+            CatAction::Celebrate { mut t, duration } => {
+                t += dt;
+                if !self.perched {
+                    let hop = (t * 8.0).sin().abs() * 22.0;
+                    self.y = floor_y - hop;
+                }
+                if t >= duration {
+                    if !self.perched {
+                        self.y = floor_y;
+                    }
+                    self.action = CatAction::Sit;
+                    self.state_timer = 2.5;
+                } else {
+                    self.action = CatAction::Celebrate { t, duration };
+                }
+            }
+
+            CatAction::Panic { mut t, duration } => {
+                t += dt;
+                let hop = if t < 0.35 {
+                    (t / 0.35 * std::f32::consts::PI).sin() * 34.0
+                } else {
+                    0.0
+                };
+                self.y = floor_y - hop;
+                if t >= duration {
+                    self.y = floor_y;
+                    self.action = CatAction::Groom { t: 0.0, duration: 2.0 };
+                } else {
+                    self.action = CatAction::Panic { t, duration };
+                }
+            }
+
+            CatAction::PickGame {
+                game_id,
+                game_title,
+                target_x,
+                target_y,
+                mut arrived,
+                mut tap_t,
+            } => {
+                if !arrived {
+                    let dx = target_x - self.x;
+                    let dy = target_y - self.y;
+                    let dist = (dx * dx + dy * dy).sqrt();
+                    if dist <= 10.0 {
+                        self.x = target_x;
+                        self.y = target_y;
+                        self.perched = true;
+                        arrived = true;
+                    } else {
+                        self.facing = if dx.abs() > 1.0 { dx.signum() } else { self.facing };
+                        let spd = 320.0;
+                        let step = (spd * dt).min(dist);
+                        self.x += (dx / dist) * step;
+                        self.y += (dy / dist) * step;
+                        self.walk_cycle += dt * 16.0;
+                    }
+                    self.action = CatAction::PickGame {
+                        game_id,
+                        game_title,
+                        target_x,
+                        target_y,
+                        arrived,
+                        tap_t,
+                    };
+                } else {
+                    tap_t += dt;
+                    if tap_t >= 1.2 {
+                        self.pending_pick_open = Some(game_id);
+                        self.action = CatAction::Celebrate { t: 0.0, duration: 1.5 };
+                    } else {
+                        self.action = CatAction::PickGame {
+                            game_id,
+                            game_title,
+                            target_x,
+                            target_y,
+                            arrived,
+                            tap_t,
+                        };
+                    }
+                }
+            }
+
+            CatAction::Sleep => {}
+            CatAction::Grabbed => {}
+
+            CatAction::Sit => {
+                // If user moves mouse slowly nearby on floor, start stalking (#5)!
+                if !self.perched && self.slow_mouse_t > 0.65 && self.pet_t < 0.2 {
+                    self.slow_mouse_t = 0.0;
+                    self.action = CatAction::Stalk { pounce_t: 0.0 };
+                    return;
+                }
+
+                // If in Downloads with active download, walk near progress bar & nudge it (#10)!
+                if ctx.in_downloads_active && self.state_timer <= 0.5 && self.rand01() < 0.55 {
+                    self.perched = false;
+                    let tx = (360.0 + self.rand01() * 240.0).clamp(min_x, max_x);
+                    self.action = CatAction::Walk {
+                        target_x: tx,
+                        target_y: floor_y,
+                        speed: 115.0,
+                        after: PostWalk::NudgeDownload,
+                    };
+                    return;
+                }
+
+                self.state_timer -= dt;
+                if self.state_timer <= 0.0 && self.pet_t < 0.2 {
+                    self.pick_next_behavior(ctx, min_x, max_x, floor_y);
+                }
+            }
+        }
+    }
+
+    fn pick_next_behavior(&mut self, ctx: CatFrameContext, min_x: f32, max_x: f32, floor_y: f32) {
+        // If currently perched high (on a card or topbar), 50% chance to jump smoothly back down!
+        if self.perched && self.rand01() < 0.55 {
+            let tx = (self.x + (self.rand01() - 0.5) * 260.0).clamp(min_x, max_x);
+            self.action = CatAction::Jump {
+                start_x: self.x,
+                start_y: self.y,
+                target_x: tx,
+                target_y: floor_y,
+                prep: 0.0,
+                progress: 0.0,
+                perched: false,
+            };
+            return;
+        }
+
+        let r = self.rand01();
+        if r < 0.26 {
+            // #1 Free walk along bottom edge
+            let tx = (min_x + self.rand01() * (max_x - min_x)).clamp(min_x, max_x);
+            let after = match (self.rand01() * 5.0) as u32 {
+                0 => PostWalk::Groom,
+                1 => PostWalk::Stretch,
+                2 => PostWalk::Yawn,
+                _ => PostWalk::Sit,
+            };
+            self.action = CatAction::Walk {
+                target_x: tx,
+                target_y: floor_y,
+                speed: 88.0 + self.rand01() * 44.0,
+                after,
+            };
+        } else if r < 0.42 && ctx.in_library && ctx.vp_w > 600.0 {
+            // #2 Jump onto a game card top edge!
+            let tx = (310.0 + self.rand01() * (ctx.vp_w - 460.0).max(100.0)).clamp(300.0, max_x - 80.0);
+            let ty: f32 = if self.rand01() < 0.5 { 184.0 } else { 496.0 };
+            self.action = CatAction::Jump {
+                start_x: self.x,
+                start_y: self.y,
+                target_x: tx,
+                target_y: ty.min(floor_y - 120.0),
+                prep: 0.0,
+                progress: 0.0,
+                perched: true,
+            };
+        } else if r < 0.52 && ctx.in_library && ctx.vp_w > 600.0 {
+            // #3 Climb/jump onto the top search bar!
+            let tx = (330.0 + self.rand01() * 260.0).clamp(310.0, max_x - 100.0);
+            self.action = CatAction::Jump {
+                start_x: self.x,
+                start_y: self.y,
+                target_x: tx,
+                target_y: 66.0,
+                prep: 0.0,
+                progress: 0.0,
+                perched: true,
+            };
+        } else if r < 0.62 {
+            // #4 Walk to sidebar edge and peek!
+            self.action = CatAction::Walk {
+                target_x: 244.0,
+                target_y: floor_y,
+                speed: 96.0,
+                after: PostWalk::Peek,
+            };
+        } else if r < 0.72 {
+            // #15 Cat stretch!
+            self.action = CatAction::Stretch {
+                t: 0.0,
+                duration: 2.3,
+            };
+        } else if r < 0.82 {
+            // #16 Groom face with paw!
+            self.action = CatAction::Groom {
+                t: 0.0,
+                duration: 2.8,
+            };
+        } else if r < 0.89 && ctx.has_particles {
+            // #17 Jump and bat at seasonal snowflake / petal / firefly / leaf!
+            self.action = CatAction::BatParticle {
+                t: 0.0,
+                duration: 0.85,
+            };
+        } else if r < 0.95 {
+            // #19 Cute yawn!
+            self.action = CatAction::Yawn {
+                t: 0.0,
+                duration: 1.7,
+            };
+        } else {
+            // #18 Chase own tail!
+            self.action = CatAction::ChaseTail {
+                t: 0.0,
+                duration: 2.1,
+            };
+        }
+    }
+}
+
+/// Snapshot passed to the pure GPU canvas painter each frame.
+#[derive(Clone)]
+pub struct CatRenderSnap {
+    pub time_sec: f32,
+    pub facing: f32,
+    pub walk_cycle: f32,
+    pub squash_x: f32,
+    pub squash_y: f32,
+    pub pet_t: f32,
+    pub music_energy: f32,
+    pub in_roulette: bool,
+    pub action: CatAction,
+    pub hearts: Vec<CatHeart>,
+    pub accent: Hsla,
+}
+
+fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+fn pt(origin: Point<Pixels>, x: f32, y: f32) -> Point<Pixels> {
+    point(origin.x + px(x), origin.y + px(y))
 }
 
 fn rpt(
     origin: Point<Pixels>,
-    sx: f32,
-    sy: f32,
     cx: f32,
     cy: f32,
     lx: f32,
@@ -28,25 +842,12 @@ fn rpt(
     ca: f32,
     sa: f32,
 ) -> Point<Pixels> {
-    let x = cx + lx * ca - ly * sa;
-    let y = cy + lx * sa + ly * ca;
-    pt(origin, sx, sy, x, y)
-}
-
-fn lerp(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let u = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
-    u * u * (3.0 - 2.0 * u)
+    pt(origin, cx + lx * ca - ly * sa, cy + lx * sa + ly * ca)
 }
 
 fn fill_ellipse_rot(
     window: &mut Window,
     origin: Point<Pixels>,
-    sx: f32,
-    sy: f32,
     cx: f32,
     cy: f32,
     rx: f32,
@@ -60,26 +861,26 @@ fn fill_ellipse_rot(
     }
     let k = 0.55228475;
     let mut pb = PathBuilder::fill();
-    pb.move_to(rpt(origin, sx, sy, cx, cy, 0.0, -ry, ca, sa));
+    pb.move_to(rpt(origin, cx, cy, 0.0, -ry, ca, sa));
     pb.cubic_bezier_to(
-        rpt(origin, sx, sy, cx, cy, rx, 0.0, ca, sa),
-        rpt(origin, sx, sy, cx, cy, rx * k, -ry, ca, sa),
-        rpt(origin, sx, sy, cx, cy, rx, -ry * k, ca, sa),
+        rpt(origin, cx, cy, rx, 0.0, ca, sa),
+        rpt(origin, cx, cy, rx * k, -ry, ca, sa),
+        rpt(origin, cx, cy, rx, -ry * k, ca, sa),
     );
     pb.cubic_bezier_to(
-        rpt(origin, sx, sy, cx, cy, 0.0, ry, ca, sa),
-        rpt(origin, sx, sy, cx, cy, rx, ry * k, ca, sa),
-        rpt(origin, sx, sy, cx, cy, rx * k, ry, ca, sa),
+        rpt(origin, cx, cy, 0.0, ry, ca, sa),
+        rpt(origin, cx, cy, rx, ry * k, ca, sa),
+        rpt(origin, cx, cy, rx * k, ry, ca, sa),
     );
     pb.cubic_bezier_to(
-        rpt(origin, sx, sy, cx, cy, -rx, 0.0, ca, sa),
-        rpt(origin, sx, sy, cx, cy, -rx * k, ry, ca, sa),
-        rpt(origin, sx, sy, cx, cy, -rx, ry * k, ca, sa),
+        rpt(origin, cx, cy, -rx, 0.0, ca, sa),
+        rpt(origin, cx, cy, -rx * k, ry, ca, sa),
+        rpt(origin, cx, cy, -rx, ry * k, ca, sa),
     );
     pb.cubic_bezier_to(
-        rpt(origin, sx, sy, cx, cy, 0.0, -ry, ca, sa),
-        rpt(origin, sx, sy, cx, cy, -rx, -ry * k, ca, sa),
-        rpt(origin, sx, sy, cx, cy, -rx * k, -ry, ca, sa),
+        rpt(origin, cx, cy, 0.0, -ry, ca, sa),
+        rpt(origin, cx, cy, -rx, -ry * k, ca, sa),
+        rpt(origin, cx, cy, -rx * k, -ry, ca, sa),
     );
     pb.close();
     if let Ok(path) = pb.build() {
@@ -87,301 +888,612 @@ fn fill_ellipse_rot(
     }
 }
 
-pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
-    let _ = state.accent; // Pure black silhouette with zero background aura
-    canvas(
-        move |_bounds, _window, _cx| {},
-        move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
-            let origin = bounds.origin;
-            let sx = f32::from(bounds.size.width) / 180.0;
-            let sy = f32::from(bounds.size.height) / 140.0;
+/// Smooth, pinch-free single-stroke Bezier tail with rounded tip cap!
+fn paint_smooth_tail(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    p0: (f32, f32),
+    c1: (f32, f32),
+    c2: (f32, f32),
+    p3: (f32, f32),
+    thick: f32,
+    color: Hsla,
+) {
+    let mut sb = PathBuilder::stroke(px(thick));
+    sb.move_to(pt(origin, p0.0, p0.1));
+    sb.cubic_bezier_to(
+        pt(origin, p3.0, p3.1),
+        pt(origin, c1.0, c1.1),
+        pt(origin, c2.0, c2.1),
+    );
+    if let Ok(path) = sb.build() {
+        window.paint_path(path, color);
+    }
+    // Rounded tail tip cap
+    fill_ellipse_rot(window, origin, p3.0, p3.1, thick * 0.5, thick * 0.5, 1.0, 0.0, color);
+}
 
-            let t = state.time_sec;
-            let panic = state.panic_t.clamp(0.0, 1.0);
-            let pet = state.pet_t.clamp(0.0, 1.0);
-            let music = state.music_energy.clamp(0.0, 1.0);
+fn paint_head_and_eyes(
+    window: &mut Window,
+    origin: Point<Pixels>,
+    hx: f32,
+    hy: f32,
+    ca: f32,
+    sa: f32,
+    t: f32,
+    pet: f32,
+    panic: f32,
+    music: f32,
+    yawn: f32,
+    sleeping: bool,
+    in_roulette: bool,
+    cat_black: Hsla,
+) {
+    // Asynchronous independent ear flicks
+    let l_ep = t % 4.9;
+    let l_flick = if l_ep > 4.70 {
+        ((l_ep - 4.70) / 0.20 * std::f32::consts::PI).sin() * 4.5
+    } else {
+        0.0
+    };
+    let r_ep = t % 3.3;
+    let r_flick = if r_ep > 3.12 {
+        ((r_ep - 3.12) / 0.18 * std::f32::consts::PI).sin() * 4.8
+    } else {
+        0.0
+    };
+    let ear_flat = pet * 3.2 + panic * 2.5 + if sleeping { 3.5 } else { 0.0 };
 
-            // Lively autonomous behaviors:
-            // 1. Periodic curious perch/stretch upward (~every 8.4s for ~1.8s)
-            let stretch_p = t % 8.4;
-            let stretch = if stretch_p > 6.6 {
-                let u = (stretch_p - 6.6) / 1.8;
-                (u * std::f32::consts::PI).sin() * 5.2
-            } else {
-                0.0
-            };
+    // Sleek cat head + tall pointed ears (pure black lineless silhouette)
+    let mut pb = PathBuilder::fill();
+    pb.move_to(rpt(origin, hx, hy, -15.5, 1.5, ca, sa));
+    pb.cubic_bezier_to(
+        rpt(origin, hx, hy, -14.8 - ear_flat * 0.4 - l_flick * 0.3, -25.0 + ear_flat + l_flick, ca, sa),
+        rpt(origin, hx, hy, -17.5, -9.0, ca, sa),
+        rpt(origin, hx, hy, -17.0, -18.0, ca, sa),
+    );
+    pb.line_to(rpt(origin, hx, hy, -5.8, -12.0, ca, sa));
+    pb.curve_to(
+        rpt(origin, hx, hy, 5.8, -12.0, ca, sa),
+        rpt(origin, hx, hy, 0.0, -14.0, ca, sa),
+    );
+    pb.line_to(rpt(origin, hx, hy, 14.8 + ear_flat * 0.4 + r_flick * 0.3, -25.0 + ear_flat + r_flick, ca, sa));
+    pb.cubic_bezier_to(
+        rpt(origin, hx, hy, 15.5, 1.5, ca, sa),
+        rpt(origin, hx, hy, 17.0, -18.0, ca, sa),
+        rpt(origin, hx, hy, 17.5, -9.0, ca, sa),
+    );
+    pb.cubic_bezier_to(
+        rpt(origin, hx, hy, 0.0, 14.8, ca, sa),
+        rpt(origin, hx, hy, 14.5, 11.0, ca, sa),
+        rpt(origin, hx, hy, 8.0, 14.8, ca, sa),
+    );
+    pb.cubic_bezier_to(
+        rpt(origin, hx, hy, -15.5, 1.5, ca, sa),
+        rpt(origin, hx, hy, -8.0, 14.8, ca, sa),
+        rpt(origin, hx, hy, -14.5, 11.0, ca, sa),
+    );
+    pb.close();
+    if let Ok(path) = pb.build() {
+        window.paint_path(path, cat_black);
+    }
 
-            // 2. Rhythmic breathing + music head-bob + playful pet bounce
-            let music_bob = music * (t * 10.5).sin() * 3.8;
-            let pet_bounce = pet * (t * 7.5).sin().abs() * 3.2;
-            let breath = (t * 2.2).sin() * 1.8 + music_bob - stretch - pet_bounce;
+    // Eyes
+    let eye_lx = 7.2;
+    let eye_ly = 1.4;
+    let bp = t % 3.6;
+    let blink = if bp > 3.44 {
+        ((bp - 3.44) / 0.16 * std::f32::consts::PI).sin()
+    } else {
+        0.0
+    };
 
-            // 3. Expressive rotational head tilt (curious glances + music groove + pet nuzzle)
-            let curious_tilt = (t * 0.72).sin() * 0.11 + (t * 0.31 + 1.3).cos() * 0.06;
-            let music_tilt = music * (t * 5.25).sin() * 0.13;
-            let pet_tilt = pet * (t * 4.8).sin() * 0.16;
-            let tilt_rad = (curious_tilt + music_tilt + pet_tilt) * (1.0 - panic * 0.7);
-            let (ca, sa) = (tilt_rad.cos(), tilt_rad.sin());
-
-            // 4. Natural single + occasional double blink (~every 3.6s)
-            let bp = t % 3.6;
-            let blink1 = if bp > 3.44 {
-                ((bp - 3.44) / 0.16 * std::f32::consts::PI).sin()
-            } else {
-                0.0
-            };
-            let dp = t % 11.2;
-            let blink2 = if dp > 10.65 && dp < 10.81 {
-                ((dp - 10.65) / 0.16 * std::f32::consts::PI).sin()
-            } else {
-                0.0
-            };
-            let blink = blink1.max(blink2);
-
-            // 5. Asynchronous independent ear flicks (left every 4.9s, right every 3.3s)
-            let l_ep = t % 4.9;
-            let left_ear_flick = if l_ep > 4.70 {
-                ((l_ep - 4.70) / 0.20 * std::f32::consts::PI).sin() * 6.0
-            } else {
-                0.0
-            };
-            let r_ep = t % 3.3;
-            let right_ear_flick = if r_ep > 3.12 {
-                ((r_ep - 3.12) / 0.18 * std::f32::consts::PI).sin() * 6.5
-            } else {
-                0.0
-            };
-
-            let cat_black: Hsla = rgb(0x050609).into();
-
-            // ── 1. Sleek, active sweeping S-curve Bezier tail ──
-            let tail_freq = 2.6 + music * 2.4 + pet * 1.6;
-            let tail_wag = (t * tail_freq).sin();
-            let tail_curl = (t * tail_freq * 0.5 + 0.8).cos();
-            let base_x = 104.0;
-            let base_y = 123.0;
-            let mid_x = lerp(128.0 + tail_wag * 9.0, 126.0, panic);
-            let mid_y = lerp(112.0 - stretch * 0.5 + tail_curl * 8.0, 78.0, panic);
-            let tip_x = lerp(
-                145.0 + tail_wag * 15.0 + tail_curl * 6.0,
-                136.0 + (t * 18.0).sin() * 2.5,
-                panic,
+    if sleeping {
+        // Peaceful closed curved U-eyes
+        let sc: Hsla = rgba(0xc8cde0cc).into();
+        for side in [-1.0_f32, 1.0_f32] {
+            let ex = side * eye_lx;
+            let mut sb = PathBuilder::stroke(px(1.6));
+            sb.move_to(rpt(origin, hx, hy, ex - 3.5, eye_ly, ca, sa));
+            sb.curve_to(
+                rpt(origin, hx, hy, ex + 3.5, eye_ly, ca, sa),
+                rpt(origin, hx, hy, ex, eye_ly + 3.2, ca, sa),
             );
-            let tip_y = lerp(
-                84.0 - pet * 14.0 - music * 10.0 + (t * tail_freq).cos() * 14.0,
-                28.0,
-                panic,
+            if let Ok(path) = sb.build() {
+                window.paint_path(path, sc);
+            }
+        }
+    } else if (pet > 0.45 || yawn > 0.35) && panic < 0.2 {
+        // Happy ^ ^ curved squint eyes
+        let sc: Hsla = rgb(0xf0f2fa).into();
+        for side in [-1.0_f32, 1.0_f32] {
+            let ex = side * eye_lx;
+            let mut sb = PathBuilder::stroke(px(1.9));
+            sb.move_to(rpt(origin, hx, hy, ex - 4.0, eye_ly + 1.4, ca, sa));
+            sb.curve_to(
+                rpt(origin, hx, hy, ex + 4.0, eye_ly + 1.4, ca, sa),
+                rpt(origin, hx, hy, ex, eye_ly - 3.8, ca, sa),
             );
-            let thick = lerp(4.2, 9.5, panic);
-
-            {
-                let mut pb = PathBuilder::fill();
-                pb.move_to(pt(origin, sx, sy, base_x, base_y - 3.0));
-                pb.cubic_bezier_to(
-                    pt(origin, sx, sy, tip_x, tip_y),
-                    pt(origin, sx, sy, mid_x + 4.0, mid_y + 6.0),
-                    pt(origin, sx, sy, tip_x + 6.0, tip_y + 16.0),
-                );
-                pb.cubic_bezier_to(
-                    pt(origin, sx, sy, base_x - 2.0, base_y + 4.0),
-                    pt(origin, sx, sy, tip_x - thick, tip_y + 12.0),
-                    pt(origin, sx, sy, mid_x - thick, mid_y + 12.0),
-                );
-                pb.close();
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, cat_black);
-                }
+            if let Ok(path) = sb.build() {
+                window.paint_path(path, sc);
             }
+        }
+    } else {
+        let mouse = window.mouse_position();
+        let eye_center = pt(origin, hx, hy + eye_ly);
+        let dx = f32::from(mouse.x - eye_center.x);
+        let dy = f32::from(mouse.y - eye_center.y);
+        let dist = (dx * dx + dy * dy).sqrt().max(1.0);
+        let (look_x, look_y) = if in_roulette {
+            ((t * 14.0).sin() * 2.4, -1.0)
+        } else {
+            (
+                (dx / dist) * 2.1 * (dist / 85.0).min(1.0),
+                (dy / dist) * 1.5 * (dist / 85.0).min(1.0),
+            )
+        };
+        let eye_color: Hsla = if panic > 0.2 {
+            rgb(0xfde047).into()
+        } else {
+            rgb(0xf0f2fa).into()
+        };
+        let eye_rx = lerp(4.8, 5.5, panic);
+        let eye_ry = lerp(5.2, 6.0, panic) * (1.0 - blink * 0.92).max(0.08);
+        let pupil_rx = lerp(2.2 + music * 0.45, 1.4, panic);
+        let pupil_ry = (eye_ry * 0.70).max(0.4);
 
-            // ── 2. Slender, graceful sitting cat silhouette body ──
-            let arch_lift = panic * 22.0;
-            let body_sway = (t * 0.95).sin() * 1.4 + music * (t * 5.25).sin() * 1.6;
-            let neck_y = 66.0 + breath * 0.55;
-            {
-                let mut pb = PathBuilder::fill();
-                // Sleek left shoulder -> slim front chest -> delicate front paw
-                pb.move_to(pt(origin, sx, sy, 75.0 + body_sway * 0.6, neck_y));
-                pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 67.0, 128.0),
-                    pt(origin, sx, sy, 70.0 + body_sway * 0.4, 88.0),
-                    pt(origin, sx, sy, 65.0, 112.0),
-                );
-                // Neat base + subtle paws (arches up dramatically on Panic!)
-                pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 107.0, 128.0),
-                    pt(origin, sx, sy, 78.0, 132.0 - arch_lift),
-                    pt(origin, sx, sy, 97.0, 132.0 - arch_lift),
-                );
-                // Graceful haunch curve back up to slender right neck
-                pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 95.0 + body_sway * 0.6, neck_y),
-                    pt(origin, sx, sy, 114.0, 104.0 - arch_lift * 0.7),
-                    pt(origin, sx, sy, 102.0 + body_sway * 0.5, 80.0 - arch_lift * 0.5),
-                );
-                pb.close();
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, cat_black);
-                }
-            }
-
-            // ── 3. Sleek rotated head + tall alert pointed ears ──
-            let hx = 85.0 + body_sway - panic * 8.0;
-            let hy = 52.0 + breath * 0.85 + panic * 6.0;
-            let ear_flat = pet * 4.5 + panic * 3.0;
-            {
-                let mut pb = PathBuilder::fill();
-                // Left cheek -> tall sharp left ear -> crown -> tall sharp right ear -> right cheek -> chin
-                pb.move_to(rpt(origin, sx, sy, hx, hy, -20.5, 2.0, ca, sa));
-                pb.cubic_bezier_to(
-                    rpt(
-                        origin,
-                        sx,
-                        sy,
-                        hx,
-                        hy,
-                        -19.5 - ear_flat * 0.5 - left_ear_flick * 0.4,
-                        -33.0 + ear_flat + left_ear_flick,
-                        ca,
-                        sa,
-                    ),
-                    rpt(origin, sx, sy, hx, hy, -23.0, -12.0, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, -22.5, -24.0, ca, sa),
-                );
-                pb.line_to(rpt(origin, sx, sy, hx, hy, -7.5, -16.0, ca, sa));
-                pb.curve_to(
-                    rpt(origin, sx, sy, hx, hy, 7.5, -16.0, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, 0.0, -18.5, ca, sa),
-                );
-                pb.line_to(rpt(
+        for side in [-1.0_f32, 1.0_f32] {
+            let ex_w = hx + (side * eye_lx) * ca - eye_ly * sa;
+            let ey_w = hy + (side * eye_lx) * sa + eye_ly * ca;
+            fill_ellipse_rot(window, origin, ex_w, ey_w, eye_rx, eye_ry, ca, sa, eye_color);
+            if eye_ry > 1.7 {
+                let px_w = ex_w + look_x;
+                let py_w = ey_w + look_y;
+                fill_ellipse_rot(window, origin, px_w, py_w, pupil_rx, pupil_ry, ca, sa, cat_black);
+                fill_ellipse_rot(
+                    window,
                     origin,
-                    sx,
-                    sy,
-                    hx,
-                    hy,
-                    19.5 + ear_flat * 0.5 + right_ear_flick * 0.4,
-                    -33.0 + ear_flat + right_ear_flick,
-                    ca,
-                    sa,
-                ));
-                pb.cubic_bezier_to(
-                    rpt(origin, sx, sy, hx, hy, 20.5, 2.0, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, 22.5, -24.0, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, 23.0, -12.0, ca, sa),
+                    px_w - 0.85,
+                    py_w - 1.0,
+                    0.75,
+                    0.75,
+                    1.0,
+                    0.0,
+                    rgba(0xffffffe8).into(),
                 );
-                pb.cubic_bezier_to(
-                    rpt(origin, sx, sy, hx, hy, 0.0, 19.5, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, 19.0, 14.5, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, 10.5, 19.5, ca, sa),
-                );
-                pb.cubic_bezier_to(
-                    rpt(origin, sx, sy, hx, hy, -20.5, 2.0, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, -10.5, 19.5, ca, sa),
-                    rpt(origin, sx, sy, hx, hy, -19.0, 14.5, ca, sa),
-                );
-                pb.close();
-                if let Ok(path) = pb.build() {
-                    window.paint_path(path, cat_black);
-                }
             }
+        }
+    }
 
-            // ── 4. Expressive glowing eyes (cursor tracking + curious glances + catchlights) ──
-            let eye_lx = 9.5;
-            let eye_ly = 2.0;
+    // Yawn pink mouth or tiny subtle nose
+    if yawn > 0.15 {
+        let mx = hx - 8.5 * sa;
+        let my = hy + 8.5 * ca;
+        fill_ellipse_rot(
+            window,
+            origin,
+            mx,
+            my,
+            2.6 * yawn,
+            3.6 * yawn,
+            ca,
+            sa,
+            rgba(0xf472b6dd).into(),
+        );
+    } else {
+        let nx = hx - 7.0 * sa;
+        let ny = hy + 7.0 * ca;
+        fill_ellipse_rot(window, origin, nx, ny, 1.4, 0.9, ca, sa, rgba(0x98a0c2a8).into());
+    }
+}
 
-            if pet > 0.45 && panic < 0.2 {
-                // Happy ^ ^ curved purring eyes!
-                let stroke_c: Hsla = rgb(0xf0f2fa).into();
-                for side in [-1.0_f32, 1.0_f32] {
-                    let ex = side * eye_lx;
-                    let mut pb = PathBuilder::stroke(px(2.1 * sx));
-                    pb.move_to(rpt(origin, sx, sy, hx, hy, ex - 5.2, eye_ly + 1.8, ca, sa));
-                    pb.curve_to(
-                        rpt(origin, sx, sy, hx, hy, ex + 5.2, eye_ly + 1.8, ca, sa),
-                        rpt(origin, sx, sy, hx, hy, ex, eye_ly - 5.2, ca, sa),
-                    );
-                    if let Ok(path) = pb.build() {
-                        window.paint_path(path, stroke_c);
+/// Renders the living cat silhouette inside its floating `124×104` overlay box.
+pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
+    let is_sleeping = matches!(snap.action, CatAction::Sleep);
+    let t_z = snap.time_sec;
+    let hearts = snap.hearts.clone();
+    let accent = snap.accent;
+
+    div()
+        .relative()
+        .w(px(124.0))
+        .h(px(104.0))
+        .child(
+            canvas(
+                |_, _, _| {},
+                move |bounds: Bounds<Pixels>, _, window: &mut Window, _| {
+                    let origin = bounds.origin;
+                    let t = snap.time_sec;
+                    let f = snap.facing; // 1.0 right, -1.0 left
+                    let cx = 62.0;
+                    let foot_y = 96.0;
+                    let cat_black: Hsla = rgb(0x050609).into();
+                    let music = snap.music_energy.clamp(0.0, 1.0);
+                    let pet = snap.pet_t.clamp(0.0, 1.0);
+                    let panic = if matches!(snap.action, CatAction::Panic { .. }) {
+                        1.0
+                    } else {
+                        0.0
+                    };
+                    let yawn = match snap.action {
+                        CatAction::Yawn { t: yt, duration } => {
+                            (yt / duration * std::f32::consts::PI).sin()
+                        }
+                        _ => 0.0,
+                    };
+
+                    let music_bob = music * (t * 10.5).sin() * 2.8;
+                    let breath = (t * 2.2).sin() * 1.2 + music_bob;
+
+                    match snap.action {
+                        // ── SLEEPING LOAF (#14) ──
+                        CatAction::Sleep => {
+                            let s_breath = (t * 1.4).sin() * 1.1;
+                            // Curled tail tucked neatly in front
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 18.0, foot_y - 6.0),
+                                (cx - f * 24.0, foot_y + 2.0),
+                                (cx + f * 6.0, foot_y + 4.0),
+                                (cx + f * 18.0, foot_y - 2.0),
+                                4.5,
+                                cat_black,
+                            );
+                            // Cozy curled oval body
+                            fill_ellipse_rot(
+                                window,
+                                origin,
+                                cx,
+                                foot_y - 13.0 + s_breath * 0.4,
+                                24.0,
+                                13.5 - s_breath * 0.3,
+                                1.0,
+                                0.0,
+                                cat_black,
+                            );
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * 11.0,
+                                foot_y - 19.0 + s_breath * 0.5,
+                                0.99,
+                                f * 0.14,
+                                t,
+                                0.0,
+                                0.0,
+                                0.0,
+                                0.0,
+                                true,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── PEEKING OUT (#4) ──
+                        CatAction::Peek { t: pt_t, duration } => {
+                            let u = (pt_t / duration * std::f32::consts::PI).sin().min(1.0);
+                            let rise = u * 26.0;
+                            let hy = foot_y - rise;
+                            paint_head_and_eyes(
+                                window, origin, cx, hy, 1.0, 0.0, t, pet, 0.0, music, 0.0, false,
+                                false, cat_black,
+                            );
+                            // Two tiny gripping paws
+                            fill_ellipse_rot(window, origin, cx - 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
+                            fill_ellipse_rot(window, origin, cx + 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
+                        }
+
+                        // ── WALKING / STALKING / PICKING GAME (#1, #5, #24) ──
+                        CatAction::Walk { .. }
+                        | CatAction::Stalk { .. }
+                        | CatAction::PickGame { arrived: false, .. } => {
+                            let stalk = matches!(snap.action, CatAction::Stalk { .. });
+                            let body_y = if stalk { foot_y - 12.0 } else { foot_y - 18.0 + (snap.walk_cycle * 2.0).sin().abs() * 2.2 };
+
+                            // Smooth high tail behind body
+                            let twag = (t * 4.5).sin() * 7.0;
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 16.0, body_y - 2.0),
+                                (cx - f * 28.0, body_y - 14.0),
+                                (cx - f * 24.0 + twag, body_y - 30.0),
+                                (cx - f * 18.0 + twag, body_y - 36.0),
+                                4.4,
+                                cat_black,
+                            );
+
+                            // 4 animated stepping legs
+                            for (lx, phase) in [(-12.0_f32, 0.0_f32), (-7.0, 3.14), (8.0, 1.57), (13.0, 4.71)] {
+                                let swing = (snap.walk_cycle + phase).sin() * 6.5;
+                                let lift = (snap.walk_cycle + phase).cos().max(0.0) * 3.5;
+                                let mut leg = PathBuilder::stroke(px(4.2));
+                                leg.move_to(pt(origin, cx + f * lx, body_y + 4.0));
+                                leg.line_to(pt(origin, cx + f * lx + swing, foot_y - lift));
+                                if let Ok(p) = leg.build() {
+                                    window.paint_path(p, cat_black);
+                                }
+                            }
+
+                            // Sleek horizontal feline torso
+                            fill_ellipse_rot(
+                                window,
+                                origin,
+                                cx,
+                                body_y,
+                                19.5 * snap.squash_x,
+                                (if stalk { 7.5 } else { 9.2 }) * snap.squash_y,
+                                1.0,
+                                0.0,
+                                cat_black,
+                            );
+
+                            let tilt = f * if stalk { 0.14 } else { 0.05 };
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * 18.0,
+                                body_y - if stalk { 5.0 } else { 11.0 },
+                                tilt.cos(),
+                                tilt.sin(),
+                                t,
+                                pet,
+                                0.0,
+                                music,
+                                0.0,
+                                false,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── CAT STRETCH (#15) ──
+                        CatAction::Stretch { t: st, duration } => {
+                            let u = (st / duration * std::f32::consts::PI).sin();
+                            // Tail straight up!
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 16.0, foot_y - 18.0 - u * 6.0),
+                                (cx - f * 22.0, foot_y - 34.0 - u * 8.0),
+                                (cx - f * 16.0, foot_y - 48.0 - u * 6.0),
+                                (cx - f * 12.0, foot_y - 54.0 - u * 5.0),
+                                4.4,
+                                cat_black,
+                            );
+                            // Extended front paws on floor
+                            let mut front = PathBuilder::stroke(px(4.4));
+                            front.move_to(pt(origin, cx + f * 8.0, foot_y - 10.0 + u * 4.0));
+                            front.line_to(pt(origin, cx + f * (22.0 + u * 8.0), foot_y - 2.0));
+                            if let Ok(p) = front.build() {
+                                window.paint_path(p, cat_black);
+                            }
+                            // Hind legs tall
+                            let mut hind = PathBuilder::stroke(px(4.8));
+                            hind.move_to(pt(origin, cx - f * 14.0, foot_y - 18.0 - u * 6.0));
+                            hind.line_to(pt(origin, cx - f * 16.0, foot_y - 1.0));
+                            if let Ok(p) = hind.build() {
+                                window.paint_path(p, cat_black);
+                            }
+                            // Sloped stretched back
+                            let ang = f * (0.28 * u);
+                            fill_ellipse_rot(
+                                window,
+                                origin,
+                                cx - f * 2.0,
+                                foot_y - 14.0 - u * 2.0,
+                                20.0 + u * 4.0,
+                                8.2,
+                                ang.cos(),
+                                ang.sin(),
+                                cat_black,
+                            );
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * (16.0 + u * 4.0),
+                                foot_y - 18.0 + u * 5.0,
+                                1.0,
+                                0.0,
+                                t,
+                                0.7 * u,
+                                0.0,
+                                music,
+                                0.0,
+                                false,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── GRABBED / DANGLING (#6) ──
+                        CatAction::Grabbed | CatAction::Falling => {
+                            let swing = (t * 8.0).sin() * 6.0;
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 6.0, foot_y - 24.0),
+                                (cx - f * 14.0 + swing, foot_y - 10.0),
+                                (cx - f * 8.0 - swing, foot_y + 2.0),
+                                (cx - f * 12.0 + swing, foot_y + 6.0),
+                                4.4,
+                                cat_black,
+                            );
+                            // Elongated dangling body
+                            fill_ellipse_rot(window, origin, cx, foot_y - 38.0, 11.5, 22.0, 1.0, 0.0, cat_black);
+                            // Dangling hind legs
+                            for lx in [-6.0_f32, 6.0] {
+                                let mut leg = PathBuilder::stroke(px(4.0));
+                                leg.move_to(pt(origin, cx + lx, foot_y - 20.0));
+                                leg.line_to(pt(origin, cx + lx + swing * 0.6, foot_y - 6.0));
+                                if let Ok(p) = leg.build() {
+                                    window.paint_path(p, cat_black);
+                                }
+                            }
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx,
+                                foot_y - 64.0,
+                                1.0,
+                                0.0,
+                                t,
+                                0.0,
+                                0.25,
+                                0.0,
+                                0.0,
+                                false,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── SITTING / GROOM / YAWN / BAT / NUDGE / CELEBRATE / PANIC / JUMP ──
+                        _ => {
+                            let tail_freq = 2.6 + music * 2.5 + pet * 1.5;
+                            let twag = (t * tail_freq).sin();
+                            let tcurl = (t * tail_freq * 0.5 + 0.6).cos();
+                            let tail_thick = lerp(4.4, 8.8, panic);
+                            let tx0 = cx - f * 10.0;
+                            let ty0 = foot_y - 5.0;
+                            let (c1, c2, p3) = if panic > 0.2 {
+                                (
+                                    (cx - f * 24.0, foot_y - 26.0),
+                                    (cx - f * 26.0 + (t * 20.0).sin() * 2.0, foot_y - 56.0),
+                                    (cx - f * 20.0 + (t * 20.0).sin() * 2.5, foot_y - 74.0),
+                                )
+                            } else {
+                                (
+                                    (cx - f * (26.0 + twag * 6.0), foot_y - 4.0 + tcurl * 5.0),
+                                    (cx - f * (34.0 + twag * 10.0), foot_y - 20.0 - pet * 8.0 + tcurl * 6.0),
+                                    (cx - f * (28.0 + twag * 12.0), foot_y - 34.0 - pet * 10.0 - music * 8.0 + (t * tail_freq).cos() * 8.0),
+                                )
+                            };
+                            paint_smooth_tail(window, origin, (tx0, ty0), c1, c2, p3, tail_thick, cat_black);
+
+                            // Slender sitting body with squash & stretch
+                            let arch_lift = panic * 15.0;
+                            let bw = 15.5 * snap.squash_x;
+                            let bh = 44.0 * snap.squash_y;
+                            let neck_y = foot_y - bh + breath * 0.5;
+                            {
+                                let mut pb = PathBuilder::fill();
+                                pb.move_to(pt(origin, cx - 8.0, neck_y));
+                                pb.cubic_bezier_to(
+                                    pt(origin, cx - bw, foot_y),
+                                    pt(origin, cx - 12.0, neck_y + 18.0),
+                                    pt(origin, cx - bw - 1.5, foot_y - 12.0),
+                                );
+                                pb.cubic_bezier_to(
+                                    pt(origin, cx + bw, foot_y),
+                                    pt(origin, cx - 6.0, foot_y + 3.0 - arch_lift),
+                                    pt(origin, cx + 6.0, foot_y + 3.0 - arch_lift),
+                                );
+                                pb.cubic_bezier_to(
+                                    pt(origin, cx + 8.0, neck_y),
+                                    pt(origin, cx + bw + 2.0, foot_y - 14.0 - arch_lift * 0.6),
+                                    pt(origin, cx + 12.0, neck_y + 16.0 - arch_lift * 0.4),
+                                );
+                                pb.close();
+                                if let Ok(path) = pb.build() {
+                                    window.paint_path(path, cat_black);
+                                }
+                            }
+
+                            // Active paw gestures: Groom (#16), NudgeDownload (#10), BatParticle (#17), PickGame tap (#24)
+                            let raised_paw = match snap.action {
+                                CatAction::Groom { t: gt, .. } => Some((
+                                    cx + f * (10.0 + (gt * 9.0).sin() * 3.0),
+                                    neck_y - 6.0 + (gt * 9.0).cos() * 4.5,
+                                )),
+                                CatAction::NudgeDownload { t: nt } => Some((
+                                    cx + f * (20.0 + (nt * 10.0).sin().abs() * 10.0),
+                                    foot_y - 16.0 + (nt * 10.0).cos() * 4.0,
+                                )),
+                                CatAction::BatParticle { t: bt, .. } => Some((
+                                    cx + f * (18.0 + (bt * 16.0).sin() * 6.0),
+                                    neck_y - 18.0 + (bt * 16.0).cos() * 6.0,
+                                )),
+                                CatAction::PickGame { arrived: true, tap_t, .. } => Some((
+                                    cx + f * 18.0,
+                                    foot_y - 4.0 - (tap_t * 14.0).sin().abs() * 10.0,
+                                )),
+                                _ => None,
+                            };
+                            if let Some((px_p, py_p)) = raised_paw {
+                                let mut paw = PathBuilder::stroke(px(4.2));
+                                paw.move_to(pt(origin, cx + f * 7.0, neck_y + 12.0));
+                                paw.line_to(pt(origin, px_p, py_p));
+                                if let Ok(p) = paw.build() {
+                                    window.paint_path(p, cat_black);
+                                }
+                                fill_ellipse_rot(window, origin, px_p, py_p, 3.0, 2.5, 1.0, 0.0, cat_black);
+                            }
+
+                            // Head tilt (curious + music + pet)
+                            let curious_tilt = (t * 0.72).sin() * 0.11 + (t * 0.31 + 1.1).cos() * 0.05;
+                            let music_tilt = music * (t * 5.25).sin() * 0.14;
+                            let pet_tilt = pet * (t * 5.0).sin() * 0.16;
+                            let tilt = (curious_tilt + music_tilt + pet_tilt) * (1.0 - panic * 0.7);
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * 1.5,
+                                neck_y - 10.0 + breath * 0.4 + panic * 4.0,
+                                tilt.cos(),
+                                tilt.sin(),
+                                t,
+                                pet,
+                                panic,
+                                music,
+                                yawn,
+                                false,
+                                snap.in_roulette,
+                                cat_black,
+                            );
+                        }
                     }
-                }
-            } else {
-                // Blend real-time mouse tracking with lively autonomous curious glances
-                let mouse = window.mouse_position();
-                let eye_center = pt(origin, sx, sy, hx, hy + eye_ly);
-                let dx = f32::from(mouse.x - eye_center.x);
-                let dy = f32::from(mouse.y - eye_center.y);
-                let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-                let mouse_weight = smoothstep(420.0, 140.0, dist);
-                let m_look_x = (dx / dist) * 2.6 * (dist / 90.0).min(1.0);
-                let m_look_y = (dy / dist) * 1.9 * (dist / 90.0).min(1.0);
-
-                // Autonomous curious glance pattern (glances right at library, up at nav, back center)
-                let idle_look_x = (t * 0.65).sin() * 2.2 + (t * 1.35).cos() * 0.6;
-                let idle_look_y = (t * 0.48 + 0.7).sin() * 1.4 - stretch * 0.2;
-
-                let look_x = lerp(idle_look_x, m_look_x, mouse_weight);
-                let look_y = lerp(idle_look_y, m_look_y, mouse_weight);
-
-                let eye_color: Hsla = if panic > 0.2 {
-                    rgb(0xfde047).into()
-                } else {
-                    rgb(0xf0f2fa).into()
-                };
-                let eye_rx = lerp(6.2, 7.2, panic);
-                let eye_ry = lerp(6.8, 7.8, panic) * (1.0 - blink * 0.92).max(0.08);
-                let pupil_rx = lerp(2.8 + music * 0.6, 1.9, panic);
-                let pupil_ry = (eye_ry * 0.70).max(0.4);
-
-                for side in [-1.0_f32, 1.0_f32] {
-                    let ex_local = side * eye_lx;
-                    let ex_world = hx + ex_local * ca - eye_ly * sa;
-                    let ey_world = hy + ex_local * sa + eye_ly * ca;
-                    fill_ellipse_rot(
-                        window, origin, sx, sy, ex_world, ey_world, eye_rx, eye_ry, ca, sa,
-                        eye_color,
-                    );
-                    if eye_ry > 2.0 {
-                        let px_w = ex_world + look_x;
-                        let py_w = ey_world + look_y;
-                        fill_ellipse_rot(
-                            window, origin, sx, sy, px_w, py_w, pupil_rx, pupil_ry, ca, sa,
-                            cat_black,
-                        );
-                        // Tiny lively white sparkle catchlight
-                        fill_ellipse_rot(
-                            window,
-                            origin,
-                            sx,
-                            sy,
-                            px_w - 1.1,
-                            py_w - 1.3,
-                            0.95,
-                            0.95,
-                            1.0,
-                            0.0,
-                            rgba(0xffffffe8).into(),
-                        );
-                    }
-                }
-            }
-
-            // Tiny delicate nose
-            let nx = hx - 9.5 * sa;
-            let ny = hy + 9.5 * ca;
-            fill_ellipse_rot(
-                window,
-                origin,
-                sx,
-                sy,
-                nx,
-                ny,
-                1.7,
-                1.1,
-                ca,
-                sa,
-                rgba(0x98a0c2a8).into(),
-            );
-        },
-    )
-    .w(px(180.0))
-    .h(px(140.0))
+                },
+            )
+            .size_full(),
+        )
+        // Floating sleep z Z z (#14)
+        .when(is_sleeping, |el| {
+            let z1 = (t_z * 1.1) % 1.0;
+            let z2 = (t_z * 1.1 + 0.5) % 1.0;
+            el.child(
+                div()
+                    .absolute()
+                    .left(px(76.0 + z1 * 12.0))
+                    .top(px(48.0 - z1 * 34.0))
+                    .opacity((1.0 - z1) * 0.75)
+                    .text_xs()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(accent)
+                    .child("z"),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .left(px(84.0 + z2 * 14.0))
+                    .top(px(42.0 - z2 * 38.0))
+                    .opacity((1.0 - z2) * 0.85)
+                    .text_sm()
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(accent)
+                    .child("Z"),
+            )
+        })
+        // Floating petting sparkles/hearts (#22)
+        .children(hearts.into_iter().map(|h| {
+            div()
+                .absolute()
+                .left(px(62.0 + h.dx))
+                .top(px(96.0 + h.dy))
+                .opacity(h.life.clamp(0.0, 1.0))
+                .text_xs()
+                .text_color(accent)
+                .child("♥")
+        }))
 }

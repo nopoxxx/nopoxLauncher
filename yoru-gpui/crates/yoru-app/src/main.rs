@@ -18,7 +18,7 @@ use gpui::{
     MouseDownEvent, Render, ScrollDelta, ScrollEvent, ScrollHandle, SharedString, Window,
     WindowBackgroundAppearance, WindowBounds, WindowOptions,
 };
-use mascot::{render_math_cat, CatAnimState};
+use mascot::{render_world_cat, CatFrameContext, CatRenderSnap, CatWorldState};
 use modals::{ActiveModal, AddGameForm, GameConfigForm, RouletteState, SmartFilter};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -175,14 +175,10 @@ struct YoruApp {
     news_loaded_at: Option<Instant>,
     game_anticheat: Option<AntiCheatInfo>,
 
-    // Mathematical Cat Mascot State (continuous spring targets)
+    // Living 240Hz Mathematical Cat Mascot World State
     mascot_enabled: bool,
     mascot_bubbles: bool,
-    pet_t: f32,
-    panic_t: f32,
-    pet_until: Option<Instant>,
-    panic_until: Option<Instant>,
-    mascot_bubble: Option<(SharedString, Instant)>,
+    cat: CatWorldState,
     pet_count: usize,
 
     audio_bands: Vec<f32>,
@@ -265,12 +261,11 @@ impl YoruApp {
                         YoruEvent::GameStateChanged { game_id, state } => {
                             if state == "running" {
                                 app.running_ids.insert(game_id);
-                                app.pet_until = Some(Instant::now() + Duration::from_secs(3));
-                                app.set_bubble("Удачной катки!", 4);
+                                app.cat.trigger_celebrate("Удачной катки!");
                             } else {
                                 app.running_ids.remove(&game_id);
                                 if state == "crashed" {
-                                    app.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                                    app.cat.trigger_panic();
                                     app.set_bubble("Ой! Вылет < 15с", 5);
                                 }
                                 app.refresh_data();
@@ -281,7 +276,7 @@ impl YoruApp {
                         }
                         YoruEvent::MascotMood(m) => {
                             if m == "panic" {
-                                app.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                                app.cat.trigger_panic();
                                 app.set_bubble("Ш-ш-ш! Убито!", 4);
                             }
                         }
@@ -387,11 +382,7 @@ impl YoruApp {
             game_anticheat: None,
             mascot_enabled: true,
             mascot_bubbles: true,
-            pet_t: 0.0,
-            panic_t: 0.0,
-            pet_until: None,
-            panic_until: None,
-            mascot_bubble: None,
+            cat: CatWorldState::default(),
             pet_count: 0,
             audio_bands: vec![0.0; 24],
             audio_bands_target: vec![0.0; 24],
@@ -415,7 +406,7 @@ impl YoruApp {
     }
 
     fn set_bubble(&mut self, msg: impl Into<SharedString>, secs: u64) {
-        self.mascot_bubble = Some((msg.into(), Instant::now() + Duration::from_secs(secs)));
+        self.cat.say(msg, secs as f32);
     }
 
     fn trigger_page_transition(&mut self) {
@@ -616,16 +607,60 @@ impl YoruApp {
             self.settings_pill_w = set_w;
         }
 
-        // 6. Mathematical cat continuous morphing (pet_t, panic_t)
-        let want_pet = self
-            .pet_until
-            .map(|u| now < u)
-            .unwrap_or(false)
-            || !self.running_ids.is_empty();
-        let want_panic = self.panic_until.map(|u| now < u).unwrap_or(false);
-        let cat_alpha = 1.0 - (-dt * 8.5).exp();
-        self.pet_t += ((if want_pet { 1.0 } else { 0.0 }) - self.pet_t) * cat_alpha;
-        self.panic_t += ((if want_panic { 1.0 } else { 0.0 }) - self.panic_t) * cat_alpha;
+        // 6. Living 240Hz Mathematical Cat AI, Physics & Launcher Reactions
+        if self.mascot_enabled {
+            let vp = window.viewport_size();
+            let mouse = window.mouse_position();
+            let music_energy: f32 = if self.audio_bands.is_empty() {
+                0.0
+            } else {
+                self.audio_bands.iter().take(6).sum::<f32>() / 6.0
+            };
+            let in_downloads_active = self.section == NavSection::Downloads
+                && self
+                    .aria2_status
+                    .as_ref()
+                    .map(|s| s.downloads.iter().any(|d| d.status == "active"))
+                    .unwrap_or(false);
+            let in_roulette = matches!(self.active_modal, Some(ActiveModal::Roulette(_)));
+            let dvd_pos = self.dvd_screensaver.as_ref().map(|d| {
+                (
+                    d.x + 102.0,
+                    d.y + 153.0,
+                    d.corner_banner_secs > 1.8,
+                )
+            });
+            let has_toast = self
+                .status_toast
+                .as_ref()
+                .map(|(_, u)| now < *u)
+                .unwrap_or(false);
+            let has_particles =
+                vibe::resolve_season(&self.settings.seasonal_effect) != vibe::SeasonKind::Off;
+            let cat_ctx = CatFrameContext {
+                dt,
+                time_sec: self.started_at.elapsed().as_secs_f32(),
+                vp_w: f32::from(vp.width),
+                vp_h: f32::from(vp.height),
+                mouse_x: f32::from(mouse.x),
+                mouse_y: f32::from(mouse.y),
+                music_energy,
+                in_library: self.section == NavSection::Library && self.selected_game_id.is_none(),
+                in_downloads_active,
+                in_roulette,
+                dvd_pos,
+                has_toast,
+                has_particles,
+                idle_secs: now.duration_since(self.last_activity_at).as_secs_f32(),
+                accent: self.theme.primary,
+            };
+            self.cat.step(cat_ctx);
+            if let Some(pick_gid) = self.cat.pending_pick_open.take() {
+                if let Some(g) = self.games.iter().find(|x| x.id == pick_gid).cloned() {
+                    self.open_game(&g, cx);
+                }
+            }
+        }
 
         // 6.5. 240Hz smooth PipeWire audio wave interpolation (matches AudioWave.svelte: 1 - exp(-dt * 14))
         if self.audio_bands.len() != self.audio_bands_target.len() {
@@ -1311,8 +1346,7 @@ impl YoruApp {
         ) {
             Ok(_) => {
                 self.running_ids.insert(game.id.clone());
-                self.pet_until = Some(Instant::now() + Duration::from_secs(3));
-                self.set_bubble("Удачной катки!", 4);
+                self.cat.trigger_celebrate("Удачной катки!");
                 self.toast(format!("Запуск {}...", game.title));
 
                 // Open standalone compact 420x216 floating launch splash window on niri
@@ -1349,7 +1383,7 @@ impl YoruApp {
                 .detach();
             }
             Err(e) => {
-                self.panic_until = Some(Instant::now() + Duration::from_secs(5));
+                self.cat.trigger_panic();
                 self.set_bubble("Ошибка запуска!", 5);
                 self.toast(e);
             }
@@ -1419,7 +1453,7 @@ impl YoruApp {
         let db = self.db.clone();
         let tracker = self.tracker.clone();
         self.running_ids.remove(&game_id);
-        self.panic_until = Some(Instant::now() + Duration::from_secs(5));
+        self.cat.trigger_panic();
         self.set_bubble("Ш-ш-ш! Panic Kill!", 4);
         self.toast("Panic Kill выполнен");
         std::thread::spawn(move || {
@@ -1428,7 +1462,7 @@ impl YoruApp {
         cx.notify();
     }
 
-    fn pet_mascot(&mut self, cx: &mut Context<Self>) {
+    fn pet_mascot(&mut self, vp_w: f32, cx: &mut Context<Self>) {
         const LINES: &[&str] = &[
             "Мрр~",
             "Мяу 🌙",
@@ -1436,8 +1470,34 @@ impl YoruApp {
             "Тёплый GPU~",
             "Ночное лобби",
         ];
+        let now_s = self.started_at.elapsed().as_secs_f32();
+        if now_s - self.cat.last_click_t < 1.2 {
+            self.cat.click_streak = self.cat.click_streak.saturating_add(1);
+        } else {
+            self.cat.click_streak = 1;
+        }
+        self.cat.last_click_t = now_s;
         self.pet_count += 1;
-        self.pet_until = Some(Instant::now() + Duration::from_secs(3));
+        self.cat.on_pet_rub(45.0);
+
+        // #24: Clicking the cat 3 times -> cat picks a random installed game & taps it!
+        if self.cat.click_streak >= 3 {
+            self.cat.click_streak = 0;
+            let installed: Vec<_> = self
+                .games
+                .iter()
+                .filter(|g| g.targets.iter().any(|t| t.is_installed))
+                .collect();
+            if !installed.is_empty() {
+                let idx = (self.pet_count * 7 + (now_s * 100.0) as usize) % installed.len();
+                let picked = installed[idx];
+                self.section = NavSection::Library;
+                self.selected_game_id = None;
+                self.cat.trigger_pick_game(picked.id.clone(), picked.title.clone(), vp_w);
+                cx.notify();
+                return;
+            }
+        }
         self.set_bubble(LINES[self.pet_count % LINES.len()], 3);
         cx.notify();
     }
@@ -1466,8 +1526,7 @@ impl YoruApp {
             started_at: Instant::now(),
             duration_secs: 4.2,
         }));
-        self.pet_until = Some(Instant::now() + Duration::from_secs(4));
-        self.set_bubble("Крутим барабан!", 4);
+        self.cat.trigger_celebrate("Крутим барабан!");
         cx.notify();
     }
 
@@ -2014,62 +2073,6 @@ impl YoruApp {
                             .child("Panic Kill"),
                     ),
             );
-        }
-
-        // Pure Mathematical Black Silhouette Cat — NO card/box around it, floats freely at bottom!
-        if self.mascot_enabled {
-            let now = Instant::now();
-            let active_bubble = if self.mascot_bubbles {
-                self.mascot_bubble
-                    .as_ref()
-                    .filter(|(_, until)| now < *until)
-                    .map(|(txt, _)| txt.clone())
-            } else {
-                None
-            };
-            let music_energy: f32 = if self.audio_bands.is_empty() {
-                0.0
-            } else {
-                self.audio_bands.iter().take(6).sum::<f32>() / 6.0
-            };
-
-            let cat_state = CatAnimState {
-                time_sec: self.started_at.elapsed().as_secs_f32(),
-                pet_t: self.pet_t,
-                panic_t: self.panic_t,
-                music_energy,
-                accent: t.primary,
-            };
-
-            let mut cat_slot = div()
-                .id("yoru-math-cat")
-                .cursor_pointer()
-                .relative()
-                .flex()
-                .flex_col()
-                .items_center()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.pet_mascot(cx);
-                }));
-
-            if let Some(bubble) = active_bubble {
-                cat_slot = cat_slot.child(
-                    div()
-                        .px_3()
-                        .py_1()
-                        .mb(px(-6.0))
-                        .rounded_full()
-                        .bg(t.surface_high)
-                        .border_1()
-                        .border_color(t.primary_alpha(0.4))
-                        .text_xs()
-                        .text_color(t.text_primary)
-                        .child(bubble),
-                );
-            }
-
-            cat_slot = cat_slot.child(render_math_cat(cat_state));
-            bottom = bottom.child(cat_slot);
         }
 
         nav.child(bottom)
@@ -9099,6 +9102,94 @@ impl Render for YoruApp {
                     .text_color(t.text_primary)
                     .child(msg),
             );
+        }
+
+        // Living Full-Window Roaming Cat Overlay (click-through everywhere outside cat's own 124x104 box!)
+        if self.mascot_enabled {
+            let music_energy: f32 = if self.audio_bands.is_empty() {
+                0.0
+            } else {
+                self.audio_bands.iter().take(6).sum::<f32>() / 6.0
+            };
+            let snap = CatRenderSnap {
+                time_sec: self.started_at.elapsed().as_secs_f32(),
+                facing: self.cat.facing,
+                walk_cycle: self.cat.walk_cycle,
+                squash_x: self.cat.squash_x,
+                squash_y: self.cat.squash_y,
+                pet_t: self.cat.pet_t,
+                music_energy,
+                in_roulette: matches!(self.active_modal, Some(ActiveModal::Roulette(_))),
+                action: self.cat.action.clone(),
+                hearts: self.cat.hearts.clone(),
+                accent: t.primary,
+            };
+            let active_bubble = if self.mascot_bubbles {
+                self.cat.bubble.as_ref().map(|(txt, _)| txt.clone())
+            } else {
+                None
+            };
+            let mut cat_el = div()
+                .id("yoru-roaming-cat")
+                .absolute()
+                .left(px(self.cat.x - 62.0))
+                .top(px(self.cat.y - 96.0))
+                .cursor_grab()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                        let mx = f32::from(ev.position.x);
+                        let my = f32::from(ev.position.y);
+                        this.cat.start_grab(mx, my);
+                        let vp_w = f32::from(window.viewport_size().width);
+                        this.pet_mascot(vp_w, cx);
+                        cx.stop_propagation();
+                    }),
+                )
+                .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                    if !this.cat.grabbed {
+                        let mx = f32::from(ev.position.x);
+                        let my = f32::from(ev.position.y);
+                        let spd = ((mx - this.cat.last_mx).powi(2) + (my - this.cat.last_my).powi(2)).sqrt();
+                        if spd > 1.5 {
+                            this.cat.on_pet_rub(spd * 2.5);
+                            cx.notify();
+                        }
+                    }
+                }))
+                .child(render_world_cat(snap));
+
+            if let Some(bubble) = active_bubble {
+                cat_el = cat_el.child(
+                    div()
+                        .absolute()
+                        .top(px(-22.0))
+                        .left(px(8.0))
+                        .px_2p5()
+                        .py(px(3.0))
+                        .rounded_full()
+                        .bg(rgba(0x141724e8))
+                        .border_1()
+                        .border_color(t.primary_alpha(0.45))
+                        .text_xs()
+                        .text_color(t.text_primary)
+                        .whitespace_nowrap()
+                        .child(bubble),
+                );
+            }
+
+            root = root
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| {
+                        if this.cat.grabbed {
+                            let vp_h = f32::from(window.viewport_size().height);
+                            this.cat.end_grab(vp_h);
+                            cx.notify();
+                        }
+                    }),
+                )
+                .child(cat_el);
         }
 
         root
