@@ -1,11 +1,13 @@
-use gpui::{canvas, hsla, point, px, rgb, rgba, Bounds, Hsla, PathBuilder, Pixels, Point, Styled, Window};
+use gpui::{canvas, point, px, rgb, rgba, Bounds, Hsla, PathBuilder, Pixels, Point, Styled, Window};
 
-/// Pure mathematical GPU-painted black silhouette cat mascot (ZERO sprites, ZERO outline!).
-/// All curves are parametric Beziers evaluated every frame at native refresh rate (165-240 Hz).
+/// Pure mathematical GPU-painted black silhouette cat mascot (ZERO sprites, ZERO outline, ZERO backdrop).
+/// Sleek slender proportions with lively 240 Hz autonomous choreography:
+/// curious head tilts, independent ear flicks, sweeping S-curve tail, stretches, music groove,
+/// real-time cursor tracking + curious glances, double-blinks, purring & panic reactions.
 #[derive(Clone, Copy)]
 pub struct CatAnimState {
     pub time_sec: f32,
-    pub pet_t: f32,   // 0.0 -> 1.0 happy squint & purr
+    pub pet_t: f32,   // 0.0 -> 1.0 happy squint, bounce & purr
     pub panic_t: f32, // 0.0 -> 1.0 arched back, puffy tail, wide yellow eyes
     pub music_energy: f32,
     pub accent: Hsla,
@@ -15,11 +17,32 @@ fn pt(origin: Point<Pixels>, sx: f32, sy: f32, x: f32, y: f32) -> Point<Pixels> 
     point(origin.x + px(x * sx), origin.y + px(y * sy))
 }
 
+fn rpt(
+    origin: Point<Pixels>,
+    sx: f32,
+    sy: f32,
+    cx: f32,
+    cy: f32,
+    lx: f32,
+    ly: f32,
+    ca: f32,
+    sa: f32,
+) -> Point<Pixels> {
+    let x = cx + lx * ca - ly * sa;
+    let y = cy + lx * sa + ly * ca;
+    pt(origin, sx, sy, x, y)
+}
+
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
-fn fill_ellipse(
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let u = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
+    u * u * (3.0 - 2.0 * u)
+}
+
+fn fill_ellipse_rot(
     window: &mut Window,
     origin: Point<Pixels>,
     sx: f32,
@@ -28,6 +51,8 @@ fn fill_ellipse(
     cy: f32,
     rx: f32,
     ry: f32,
+    ca: f32,
+    sa: f32,
     color: Hsla,
 ) {
     if rx <= 0.1 || ry <= 0.1 {
@@ -35,26 +60,26 @@ fn fill_ellipse(
     }
     let k = 0.55228475;
     let mut pb = PathBuilder::fill();
-    pb.move_to(pt(origin, sx, sy, cx, cy - ry));
+    pb.move_to(rpt(origin, sx, sy, cx, cy, 0.0, -ry, ca, sa));
     pb.cubic_bezier_to(
-        pt(origin, sx, sy, cx + rx, cy),
-        pt(origin, sx, sy, cx + rx * k, cy - ry),
-        pt(origin, sx, sy, cx + rx, cy - ry * k),
+        rpt(origin, sx, sy, cx, cy, rx, 0.0, ca, sa),
+        rpt(origin, sx, sy, cx, cy, rx * k, -ry, ca, sa),
+        rpt(origin, sx, sy, cx, cy, rx, -ry * k, ca, sa),
     );
     pb.cubic_bezier_to(
-        pt(origin, sx, sy, cx, cy + ry),
-        pt(origin, sx, sy, cx + rx, cy + ry * k),
-        pt(origin, sx, sy, cx + rx * k, cy + ry),
+        rpt(origin, sx, sy, cx, cy, 0.0, ry, ca, sa),
+        rpt(origin, sx, sy, cx, cy, rx, ry * k, ca, sa),
+        rpt(origin, sx, sy, cx, cy, rx * k, ry, ca, sa),
     );
     pb.cubic_bezier_to(
-        pt(origin, sx, sy, cx - rx, cy),
-        pt(origin, sx, sy, cx - rx * k, cy + ry),
-        pt(origin, sx, sy, cx - rx, cy + ry * k),
+        rpt(origin, sx, sy, cx, cy, -rx, 0.0, ca, sa),
+        rpt(origin, sx, sy, cx, cy, -rx * k, ry, ca, sa),
+        rpt(origin, sx, sy, cx, cy, -rx, ry * k, ca, sa),
     );
     pb.cubic_bezier_to(
-        pt(origin, sx, sy, cx, cy - ry),
-        pt(origin, sx, sy, cx - rx, cy - ry * k),
-        pt(origin, sx, sy, cx - rx * k, cy - ry),
+        rpt(origin, sx, sy, cx, cy, 0.0, -ry, ca, sa),
+        rpt(origin, sx, sy, cx, cy, -rx, -ry * k, ca, sa),
+        rpt(origin, sx, sy, cx, cy, -rx * k, -ry, ca, sa),
     );
     pb.close();
     if let Ok(path) = pb.build() {
@@ -63,6 +88,7 @@ fn fill_ellipse(
 }
 
 pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
+    let _ = state.accent; // Pure black silhouette with zero background aura
     canvas(
         move |_bounds, _window, _cx| {},
         move |bounds: Bounds<Pixels>, _, window: &mut Window, _cx| {
@@ -73,59 +99,93 @@ pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
             let t = state.time_sec;
             let panic = state.panic_t.clamp(0.0, 1.0);
             let pet = state.pet_t.clamp(0.0, 1.0);
-            let music_bob = state.music_energy * (t * 9.0).sin() * 2.5;
-            let breath = (t * 1.75).sin() * 1.6 + music_bob;
-            let head_tilt = (t * 0.9).sin() * 1.4 + pet * (t * 5.0).sin() * 1.8;
+            let music = state.music_energy.clamp(0.0, 1.0);
 
-            // Natural blink cycle (~every 4.3s for 150ms)
-            let blink_phase = t % 4.3;
-            let blink = if blink_phase > 4.15 {
-                let u = (blink_phase - 4.15) / 0.15;
-                (u * std::f32::consts::PI).sin()
+            // Lively autonomous behaviors:
+            // 1. Periodic curious perch/stretch upward (~every 8.4s for ~1.8s)
+            let stretch_p = t % 8.4;
+            let stretch = if stretch_p > 6.6 {
+                let u = (stretch_p - 6.6) / 1.8;
+                (u * std::f32::consts::PI).sin() * 5.2
             } else {
                 0.0
             };
 
-            // Occasional subtle right-ear twitch (~every 6.5s)
-            let ear_phase = t % 6.5;
-            let ear_twitch = if ear_phase > 6.32 {
-                let u = (ear_phase - 6.32) / 0.18;
-                (u * std::f32::consts::PI).sin() * 4.5
+            // 2. Rhythmic breathing + music head-bob + playful pet bounce
+            let music_bob = music * (t * 10.5).sin() * 3.8;
+            let pet_bounce = pet * (t * 7.5).sin().abs() * 3.2;
+            let breath = (t * 2.2).sin() * 1.8 + music_bob - stretch - pet_bounce;
+
+            // 3. Expressive rotational head tilt (curious glances + music groove + pet nuzzle)
+            let curious_tilt = (t * 0.72).sin() * 0.11 + (t * 0.31 + 1.3).cos() * 0.06;
+            let music_tilt = music * (t * 5.25).sin() * 0.13;
+            let pet_tilt = pet * (t * 4.8).sin() * 0.16;
+            let tilt_rad = (curious_tilt + music_tilt + pet_tilt) * (1.0 - panic * 0.7);
+            let (ca, sa) = (tilt_rad.cos(), tilt_rad.sin());
+
+            // 4. Natural single + occasional double blink (~every 3.6s)
+            let bp = t % 3.6;
+            let blink1 = if bp > 3.44 {
+                ((bp - 3.44) / 0.16 * std::f32::consts::PI).sin()
             } else {
                 0.0
             };
-
-            // Soft ambient aura behind the lineless black silhouette (NO box, NO stroke!)
-            let aura_color = if panic > 0.2 {
-                hsla(352.0 / 360.0, 0.85, 0.62, 0.16 * panic)
+            let dp = t % 11.2;
+            let blink2 = if dp > 10.65 && dp < 10.81 {
+                ((dp - 10.65) / 0.16 * std::f32::consts::PI).sin()
             } else {
-                Hsla {
-                    a: 0.14 + pet * 0.08,
-                    ..state.accent
-                }
+                0.0
             };
-            fill_ellipse(window, origin, sx, sy, 86.0, 82.0, 56.0, 44.0, aura_color);
+            let blink = blink1.max(blink2);
+
+            // 5. Asynchronous independent ear flicks (left every 4.9s, right every 3.3s)
+            let l_ep = t % 4.9;
+            let left_ear_flick = if l_ep > 4.70 {
+                ((l_ep - 4.70) / 0.20 * std::f32::consts::PI).sin() * 6.0
+            } else {
+                0.0
+            };
+            let r_ep = t % 3.3;
+            let right_ear_flick = if r_ep > 3.12 {
+                ((r_ep - 3.12) / 0.18 * std::f32::consts::PI).sin() * 6.5
+            } else {
+                0.0
+            };
 
             let cat_black: Hsla = rgb(0x050609).into();
 
-            // 1. Live parametric Bezier tail (sways gently in idle, shoots straight up on Panic!)
-            let tail_sway = (t * 2.1).sin() * 10.0 * (1.0 - panic * 0.6);
-            let tail_tip_x = lerp(146.0 + tail_sway * 0.6, 148.0 + (t * 14.0).sin() * 2.0, panic);
-            let tail_tip_y = lerp(116.0 + (t * 2.1).cos() * 4.5, 34.0, panic);
-            let tail_thick = lerp(6.0, 11.5, panic);
+            // ── 1. Sleek, active sweeping S-curve Bezier tail ──
+            let tail_freq = 2.6 + music * 2.4 + pet * 1.6;
+            let tail_wag = (t * tail_freq).sin();
+            let tail_curl = (t * tail_freq * 0.5 + 0.8).cos();
+            let base_x = 104.0;
+            let base_y = 123.0;
+            let mid_x = lerp(128.0 + tail_wag * 9.0, 126.0, panic);
+            let mid_y = lerp(112.0 - stretch * 0.5 + tail_curl * 8.0, 78.0, panic);
+            let tip_x = lerp(
+                145.0 + tail_wag * 15.0 + tail_curl * 6.0,
+                136.0 + (t * 18.0).sin() * 2.5,
+                panic,
+            );
+            let tip_y = lerp(
+                84.0 - pet * 14.0 - music * 10.0 + (t * tail_freq).cos() * 14.0,
+                28.0,
+                panic,
+            );
+            let thick = lerp(4.2, 9.5, panic);
 
             {
                 let mut pb = PathBuilder::fill();
-                pb.move_to(pt(origin, sx, sy, 114.0, 120.0));
+                pb.move_to(pt(origin, sx, sy, base_x, base_y - 3.0));
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, tail_tip_x, tail_tip_y),
-                    pt(origin, sx, sy, lerp(142.0, 136.0, panic), lerp(118.0, 92.0, panic)),
-                    pt(origin, sx, sy, tail_tip_x + 12.0, tail_tip_y + 12.0),
+                    pt(origin, sx, sy, tip_x, tip_y),
+                    pt(origin, sx, sy, mid_x + 4.0, mid_y + 6.0),
+                    pt(origin, sx, sy, tip_x + 6.0, tip_y + 16.0),
                 );
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 112.0, 128.0),
-                    pt(origin, sx, sy, tail_tip_x - tail_thick, tail_tip_y + 6.0),
-                    pt(origin, sx, sy, lerp(136.0, 126.0, panic), lerp(130.0, 102.0, panic)),
+                    pt(origin, sx, sy, base_x - 2.0, base_y + 4.0),
+                    pt(origin, sx, sy, tip_x - thick, tip_y + 12.0),
+                    pt(origin, sx, sy, mid_x - thick, mid_y + 12.0),
                 );
                 pb.close();
                 if let Ok(path) = pb.build() {
@@ -133,28 +193,30 @@ pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
                 }
             }
 
-            // 2. Pure lineless silhouette body (smoothly arches upward when panic > 0)
-            let arch_lift = panic * 24.0;
+            // ── 2. Slender, graceful sitting cat silhouette body ──
+            let arch_lift = panic * 22.0;
+            let body_sway = (t * 0.95).sin() * 1.4 + music * (t * 5.25).sin() * 1.6;
+            let neck_y = 66.0 + breath * 0.55;
             {
                 let mut pb = PathBuilder::fill();
-                pb.move_to(pt(origin, sx, sy, 60.0, 68.0 + breath * 0.4));
-                // Left side down to front paws
+                // Sleek left shoulder -> slim front chest -> delicate front paw
+                pb.move_to(pt(origin, sx, sy, 75.0 + body_sway * 0.6, neck_y));
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 58.0, 128.0),
-                    pt(origin, sx, sy, 56.0, 94.0),
-                    pt(origin, sx, sy, 56.0, 114.0),
+                    pt(origin, sx, sy, 67.0, 128.0),
+                    pt(origin, sx, sy, 70.0 + body_sway * 0.4, 88.0),
+                    pt(origin, sx, sy, 65.0, 112.0),
                 );
-                // Bottom paws curve (lifts belly into arch on panic!)
+                // Neat base + subtle paws (arches up dramatically on Panic!)
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 118.0, 128.0),
-                    pt(origin, sx, sy, 74.0, 134.0 - arch_lift),
-                    pt(origin, sx, sy, 102.0, 134.0 - arch_lift),
+                    pt(origin, sx, sy, 107.0, 128.0),
+                    pt(origin, sx, sy, 78.0, 132.0 - arch_lift),
+                    pt(origin, sx, sy, 97.0, 132.0 - arch_lift),
                 );
-                // Back curve up to neck
+                // Graceful haunch curve back up to slender right neck
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, 102.0, 66.0 + breath * 0.4),
-                    pt(origin, sx, sy, 126.0, 98.0 - arch_lift * 0.7),
-                    pt(origin, sx, sy, 114.0, 74.0 - arch_lift * 0.6),
+                    pt(origin, sx, sy, 95.0 + body_sway * 0.6, neck_y),
+                    pt(origin, sx, sy, 114.0, 104.0 - arch_lift * 0.7),
+                    pt(origin, sx, sy, 102.0 + body_sway * 0.5, 80.0 - arch_lift * 0.5),
                 );
                 pb.close();
                 if let Ok(path) = pb.build() {
@@ -162,45 +224,59 @@ pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
                 }
             }
 
-            // 3. Pure lineless head + pointed ears (smoothly breathes & tilts)
-            let hx = 82.0 + head_tilt * 0.4 - panic * 10.0;
-            let hy = 56.0 + breath * 0.8 + panic * 6.0;
-            let ear_flat = pet * 4.5;
+            // ── 3. Sleek rotated head + tall alert pointed ears ──
+            let hx = 85.0 + body_sway - panic * 8.0;
+            let hy = 52.0 + breath * 0.85 + panic * 6.0;
+            let ear_flat = pet * 4.5 + panic * 3.0;
             {
                 let mut pb = PathBuilder::fill();
-                // Left cheek -> left ear tip -> crown -> right ear tip -> right cheek -> chin
-                pb.move_to(pt(origin, sx, sy, hx - 28.0, hy + 2.0));
+                // Left cheek -> tall sharp left ear -> crown -> tall sharp right ear -> right cheek -> chin
+                pb.move_to(rpt(origin, sx, sy, hx, hy, -20.5, 2.0, ca, sa));
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, hx - 26.0 - ear_flat * 0.5, hy - 34.0 + ear_flat),
-                    pt(origin, sx, sy, hx - 31.0, hy - 14.0),
-                    pt(origin, sx, sy, hx - 30.0, hy - 26.0),
+                    rpt(
+                        origin,
+                        sx,
+                        sy,
+                        hx,
+                        hy,
+                        -19.5 - ear_flat * 0.5 - left_ear_flick * 0.4,
+                        -33.0 + ear_flat + left_ear_flick,
+                        ca,
+                        sa,
+                    ),
+                    rpt(origin, sx, sy, hx, hy, -23.0, -12.0, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, -22.5, -24.0, ca, sa),
                 );
-                pb.line_to(pt(origin, sx, sy, hx - 10.0, hy - 18.0));
+                pb.line_to(rpt(origin, sx, sy, hx, hy, -7.5, -16.0, ca, sa));
                 pb.curve_to(
-                    pt(origin, sx, sy, hx + 10.0, hy - 18.0),
-                    pt(origin, sx, sy, hx, hy - 21.0),
+                    rpt(origin, sx, sy, hx, hy, 7.5, -16.0, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, 0.0, -18.5, ca, sa),
                 );
-                pb.line_to(pt(
+                pb.line_to(rpt(
                     origin,
                     sx,
                     sy,
-                    hx + 26.0 + ear_flat * 0.5 + ear_twitch * 0.4,
-                    hy - 34.0 + ear_flat + ear_twitch,
+                    hx,
+                    hy,
+                    19.5 + ear_flat * 0.5 + right_ear_flick * 0.4,
+                    -33.0 + ear_flat + right_ear_flick,
+                    ca,
+                    sa,
                 ));
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, hx + 28.0, hy + 2.0),
-                    pt(origin, sx, sy, hx + 30.0, hy - 26.0),
-                    pt(origin, sx, sy, hx + 31.0, hy - 14.0),
+                    rpt(origin, sx, sy, hx, hy, 20.5, 2.0, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, 22.5, -24.0, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, 23.0, -12.0, ca, sa),
                 );
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, hx, hy + 24.0),
-                    pt(origin, sx, sy, hx + 26.0, hy + 18.0),
-                    pt(origin, sx, sy, hx + 14.0, hy + 24.0),
+                    rpt(origin, sx, sy, hx, hy, 0.0, 19.5, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, 19.0, 14.5, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, 10.5, 19.5, ca, sa),
                 );
                 pb.cubic_bezier_to(
-                    pt(origin, sx, sy, hx - 28.0, hy + 2.0),
-                    pt(origin, sx, sy, hx - 14.0, hy + 24.0),
-                    pt(origin, sx, sy, hx - 26.0, hy + 18.0),
+                    rpt(origin, sx, sy, hx, hy, -20.5, 2.0, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, -10.5, 19.5, ca, sa),
+                    rpt(origin, sx, sy, hx, hy, -19.0, 14.5, ca, sa),
                 );
                 pb.close();
                 if let Ok(path) = pb.build() {
@@ -208,74 +284,101 @@ pub fn render_math_cat(state: CatAnimState) -> impl gpui::IntoElement {
                 }
             }
 
-            // 4. Expressive Eyes (track cursor in real time, blink naturally, squint on pet, glow yellow on panic!)
-            let left_eye_x = hx - 12.5;
-            let right_eye_x = hx + 12.5;
-            let eye_y = hy + 3.0;
+            // ── 4. Expressive glowing eyes (cursor tracking + curious glances + catchlights) ──
+            let eye_lx = 9.5;
+            let eye_ly = 2.0;
 
             if pet > 0.45 && panic < 0.2 {
-                // Happy ^ ^ curved eyes when petted!
-                let stroke_c: Hsla = rgb(0xeceef7).into();
-                for ex in [left_eye_x, right_eye_x] {
-                    let mut pb = PathBuilder::stroke(px(2.4 * sx));
-                    pb.move_to(pt(origin, sx, sy, ex - 6.5, eye_y + 2.0));
+                // Happy ^ ^ curved purring eyes!
+                let stroke_c: Hsla = rgb(0xf0f2fa).into();
+                for side in [-1.0_f32, 1.0_f32] {
+                    let ex = side * eye_lx;
+                    let mut pb = PathBuilder::stroke(px(2.1 * sx));
+                    pb.move_to(rpt(origin, sx, sy, hx, hy, ex - 5.2, eye_ly + 1.8, ca, sa));
                     pb.curve_to(
-                        pt(origin, sx, sy, ex + 6.5, eye_y + 2.0),
-                        pt(origin, sx, sy, ex, eye_y - 6.5),
+                        rpt(origin, sx, sy, hx, hy, ex + 5.2, eye_ly + 1.8, ca, sa),
+                        rpt(origin, sx, sy, hx, hy, ex, eye_ly - 5.2, ca, sa),
                     );
                     if let Ok(path) = pb.build() {
                         window.paint_path(path, stroke_c);
                     }
                 }
             } else {
-                // Real-time pupil tracking toward mouse cursor
+                // Blend real-time mouse tracking with lively autonomous curious glances
                 let mouse = window.mouse_position();
-                let eye_center_screen = pt(origin, sx, sy, hx, eye_y);
-                let dx = f32::from(mouse.x - eye_center_screen.x);
-                let dy = f32::from(mouse.y - eye_center_screen.y);
+                let eye_center = pt(origin, sx, sy, hx, hy + eye_ly);
+                let dx = f32::from(mouse.x - eye_center.x);
+                let dy = f32::from(mouse.y - eye_center.y);
                 let dist = (dx * dx + dy * dy).sqrt().max(1.0);
-                let look_x = (dx / dist) * 3.0 * (dist / 120.0).min(1.0);
-                let look_y = (dy / dist) * 2.2 * (dist / 120.0).min(1.0);
+                let mouse_weight = smoothstep(420.0, 140.0, dist);
+                let m_look_x = (dx / dist) * 2.6 * (dist / 90.0).min(1.0);
+                let m_look_y = (dy / dist) * 1.9 * (dist / 90.0).min(1.0);
+
+                // Autonomous curious glance pattern (glances right at library, up at nav, back center)
+                let idle_look_x = (t * 0.65).sin() * 2.2 + (t * 1.35).cos() * 0.6;
+                let idle_look_y = (t * 0.48 + 0.7).sin() * 1.4 - stretch * 0.2;
+
+                let look_x = lerp(idle_look_x, m_look_x, mouse_weight);
+                let look_y = lerp(idle_look_y, m_look_y, mouse_weight);
 
                 let eye_color: Hsla = if panic > 0.2 {
                     rgb(0xfde047).into()
                 } else {
-                    rgb(0xeceef7).into()
+                    rgb(0xf0f2fa).into()
                 };
-                let eye_rx = lerp(7.8, 8.8, panic);
-                let eye_ry = lerp(8.5, 9.6, panic) * (1.0 - blink * 0.92).max(0.08);
-                let pupil_rx = lerp(3.4, 2.5, panic);
-                let pupil_ry = (eye_ry * 0.68).max(0.4);
+                let eye_rx = lerp(6.2, 7.2, panic);
+                let eye_ry = lerp(6.8, 7.8, panic) * (1.0 - blink * 0.92).max(0.08);
+                let pupil_rx = lerp(2.8 + music * 0.6, 1.9, panic);
+                let pupil_ry = (eye_ry * 0.70).max(0.4);
 
-                for ex in [left_eye_x, right_eye_x] {
-                    fill_ellipse(window, origin, sx, sy, ex, eye_y, eye_rx, eye_ry, eye_color);
-                    if eye_ry > 2.2 {
-                        fill_ellipse(
+                for side in [-1.0_f32, 1.0_f32] {
+                    let ex_local = side * eye_lx;
+                    let ex_world = hx + ex_local * ca - eye_ly * sa;
+                    let ey_world = hy + ex_local * sa + eye_ly * ca;
+                    fill_ellipse_rot(
+                        window, origin, sx, sy, ex_world, ey_world, eye_rx, eye_ry, ca, sa,
+                        eye_color,
+                    );
+                    if eye_ry > 2.0 {
+                        let px_w = ex_world + look_x;
+                        let py_w = ey_world + look_y;
+                        fill_ellipse_rot(
+                            window, origin, sx, sy, px_w, py_w, pupil_rx, pupil_ry, ca, sa,
+                            cat_black,
+                        );
+                        // Tiny lively white sparkle catchlight
+                        fill_ellipse_rot(
                             window,
                             origin,
                             sx,
                             sy,
-                            ex + look_x,
-                            eye_y + look_y,
-                            pupil_rx,
-                            pupil_ry,
-                            cat_black,
+                            px_w - 1.1,
+                            py_w - 1.3,
+                            0.95,
+                            0.95,
+                            1.0,
+                            0.0,
+                            rgba(0xffffffe8).into(),
                         );
                     }
                 }
             }
 
-            // Tiny subtle nose
-            fill_ellipse(
+            // Tiny delicate nose
+            let nx = hx - 9.5 * sa;
+            let ny = hy + 9.5 * ca;
+            fill_ellipse_rot(
                 window,
                 origin,
                 sx,
                 sy,
-                hx,
-                hy + 12.0,
-                2.2,
-                1.4,
-                rgba(0x8890b2a8).into(),
+                nx,
+                ny,
+                1.7,
+                1.1,
+                ca,
+                sa,
+                rgba(0x98a0c2a8).into(),
             );
         },
     )

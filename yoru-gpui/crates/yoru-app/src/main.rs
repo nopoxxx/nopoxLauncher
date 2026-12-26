@@ -71,6 +71,7 @@ struct YoruApp {
     tracker: Arc<RunningTracker>,
     discord: Arc<DiscordRpc>,
     downloads: Arc<DownloadManager>,
+    #[allow(dead_code)]
     audio_viz: Arc<AudioVizManager>,
     events: EventBus,
     sprites: EmbeddedSprites,
@@ -163,6 +164,7 @@ struct YoruApp {
     dl_source_filter: Option<String>,
 
     // Tools & Game Detail Data
+    #[allow(dead_code)]
     disks_info: Vec<DiskLibraryInfo>,
     shader_caches: Vec<ShaderCacheEntry>,
     external_games: Vec<ExternalLauncherGame>,
@@ -216,7 +218,8 @@ impl YoruApp {
         db: Arc<Database>,
         tracker: Arc<RunningTracker>,
         discord: Arc<DiscordRpc>,
-        audio_viz: Arc<AudioVizManager>,
+        #[allow(dead_code)]
+    audio_viz: Arc<AudioVizManager>,
         events: EventBus,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -5874,6 +5877,7 @@ impl YoruApp {
             )
     }
 
+    #[allow(dead_code)]
     fn render_settings(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let inner = div()
@@ -6906,6 +6910,7 @@ impl YoruApp {
             .child(div().w_full().flex().justify_center().child(inner))
     }
 
+    #[allow(dead_code)]
     fn render_audio_wave(&self) -> impl IntoElement {
         let t = &self.theme;
         let mut bar_row = div()
@@ -9236,6 +9241,7 @@ fn detail_meta_card(
         )
 }
 
+#[allow(dead_code)]
 fn stat_card(t: &YoruTheme, label: &'static str, value: String) -> impl IntoElement {
     div()
         .flex_1()
