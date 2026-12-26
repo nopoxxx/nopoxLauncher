@@ -572,3 +572,183 @@ pub fn list_installed_protons() -> Vec<InstalledProton> {
     out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
     out
 }
+
+#[derive(Debug, Clone)]
+pub struct ProtonRelease {
+    pub tag_name: String,
+    pub published_at: String,
+    pub download_url: String,
+    pub size_bytes: u64,
+    pub installed: bool,
+}
+
+#[derive(serde::Deserialize)]
+struct GhRelease {
+    tag_name: String,
+    published_at: Option<String>,
+    assets: Vec<GhAsset>,
+}
+
+#[derive(serde::Deserialize)]
+struct GhAsset {
+    name: String,
+    browser_download_url: String,
+    size: u64,
+}
+
+fn is_supported_proton_archive(name: &str) -> bool {
+    let l = name.to_ascii_lowercase();
+    (l.ends_with(".tar.gz") || l.ends_with(".tar.xz") || l.ends_with(".tar.zst"))
+        && !l.contains("sha512")
+        && !l.contains("debug")
+}
+
+fn pick_best_proton_asset(flavor: &str, assets: Vec<GhAsset>) -> Option<GhAsset> {
+    let archives: Vec<GhAsset> = assets
+        .into_iter()
+        .filter(|a| is_supported_proton_archive(&a.name))
+        .collect();
+    if archives.is_empty() {
+        return None;
+    }
+    if flavor == "cachyos" {
+        if let Some(a) = archives.iter().find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.contains("slr") && l.contains("x86_64") && !l.contains("v3") && !l.contains("v4")
+        }) {
+            return Some(GhAsset {
+                name: a.name.clone(),
+                browser_download_url: a.browser_download_url.clone(),
+                size: a.size,
+            });
+        }
+        if let Some(a) = archives.iter().find(|a| {
+            let l = a.name.to_ascii_lowercase();
+            l.contains("slr") && !l.contains("arm64")
+        }) {
+            return Some(GhAsset {
+                name: a.name.clone(),
+                browser_download_url: a.browser_download_url.clone(),
+                size: a.size,
+            });
+        }
+    }
+    archives.into_iter().next()
+}
+
+pub async fn fetch_proton_releases(flavor: &str) -> Result<Vec<ProtonRelease>, String> {
+    let repo = match flavor {
+        "ge" => "GloriousEggroll/proton-ge-custom",
+        "cachyos" => "CachyOS/proton-cachyos",
+        "em" => "Etaash-mathamsetty/Proton",
+        "wine-ge" => "GloriousEggroll/wine-ge-custom",
+        other => return Err(format!("Неизвестный тип сборки Proton: {other}")),
+    };
+    let installed_names: Vec<String> = list_installed_protons()
+        .into_iter()
+        .map(|p| p.name.to_lowercase())
+        .collect();
+
+    let client = reqwest::Client::builder()
+        .user_agent("Yoru/1.0")
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=15");
+    let resp = client
+        .get(&url)
+        .send()
+        .await
+        .map_err(|e| format!("GitHub API error: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("GitHub API ({repo}) вернул статус {}", resp.status()));
+    }
+    let releases: Vec<GhRelease> = resp.json().await.map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for rel in releases {
+        let Some(asset) = pick_best_proton_asset(flavor, rel.assets) else {
+            continue;
+        };
+        let stem = asset
+            .name
+            .trim_end_matches(".tar.gz")
+            .trim_end_matches(".tar.xz")
+            .trim_end_matches(".tar.zst")
+            .to_lowercase();
+        let tag_l = rel.tag_name.to_lowercase();
+        let installed = installed_names.iter().any(|n| n == &tag_l || n == &stem);
+        out.push(ProtonRelease {
+            tag_name: rel.tag_name,
+            published_at: rel.published_at.unwrap_or_default(),
+            download_url: asset.browser_download_url,
+            size_bytes: asset.size,
+            installed,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn install_proton_release<F: Fn(u64, u64, &str)>(
+    tag_name: &str,
+    download_url: &str,
+    on_progress: F,
+) -> Result<String, String> {
+    use std::io::Write;
+    let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    let target_dir = home.join(".local/share/Steam/compatibilitytools.d");
+    std::fs::create_dir_all(&target_dir).map_err(|e| e.to_string())?;
+
+    let cache_dir = dirs::cache_dir()
+        .unwrap_or_else(|| PathBuf::from("/tmp"))
+        .join("yoru/proton-downloads");
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+
+    let ext = if download_url.ends_with(".tar.xz") {
+        "tar.xz"
+    } else if download_url.ends_with(".tar.zst") {
+        "tar.zst"
+    } else {
+        "tar.gz"
+    };
+    let archive_path = cache_dir.join(format!("{tag_name}.{ext}"));
+
+    let client = reqwest::Client::builder()
+        .user_agent("Yoru/1.0")
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut resp = client
+        .get(download_url)
+        .send()
+        .await
+        .map_err(|e| format!("Ошибка загрузки: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status()));
+    }
+    let total = resp.content_length().unwrap_or(0);
+    let mut file = std::fs::File::create(&archive_path).map_err(|e| e.to_string())?;
+    let mut downloaded = 0u64;
+    let mut last_cb = 0u64;
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        file.write_all(&chunk).map_err(|e| e.to_string())?;
+        downloaded += chunk.len() as u64;
+        if downloaded - last_cb >= 1_048_576 || downloaded == total {
+            last_cb = downloaded;
+            on_progress(downloaded, total, "downloading");
+        }
+    }
+    drop(file);
+
+    on_progress(total, total, "extracting");
+    let status = Command::new("tar")
+        .arg("-xf")
+        .arg(&archive_path)
+        .arg("-C")
+        .arg(&target_dir)
+        .status()
+        .map_err(|e| format!("Ошибка запуска tar: {e}"))?;
+    let _ = std::fs::remove_file(&archive_path);
+    if !status.success() {
+        return Err("tar не смог распаковать архив Proton".to_string());
+    }
+    Ok(target_dir.to_string_lossy().to_string())
+}

@@ -4,10 +4,93 @@ use gpui::{
     SharedString,
 };
 use yoru_core::importers::external;
-use yoru_core::runners::list_installed_protons;
+use yoru_core::runners::{
+    fetch_proton_releases, install_proton_release, list_installed_protons,
+};
 use yoru_core::{disks, mangohud, prefix_tools};
 
 impl YoruApp {
+    fn fetch_proton_list(&mut self, flavor: &'static str, cx: &mut Context<Self>) {
+        self.proton_flavor = flavor;
+        self.proton_loading = true;
+        self.proton_releases.clear();
+        let bg = cx.background_executor().clone();
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let res = bg
+                .spawn(async move {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    rt.block_on(fetch_proton_releases(flavor))
+                })
+                .await;
+            let _ = view.update(cx, |app, cx| {
+                app.proton_loading = false;
+                match res {
+                    Ok(list) => {
+                        let n = list.len();
+                        app.proton_releases = list;
+                        app.toast(format!("Загружено релизов: {n}"));
+                    }
+                    Err(e) => app.toast(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn start_install_proton(
+        &mut self,
+        tag: String,
+        url: String,
+        cx: &mut Context<Self>,
+    ) {
+        let prog = self.proton_dl_progress.clone();
+        if let Ok(mut g) = prog.lock() {
+            *g = Some((tag.clone(), 0, 0, "downloading".to_string()));
+        }
+        let flavor = self.proton_flavor;
+        let bg = cx.background_executor().clone();
+        let tag_toast = tag.clone();
+        self.toast(format!("Скачиваем {tag_toast}..."));
+        cx.notify();
+        cx.spawn(async move |view, cx| {
+            let prog_cb = prog.clone();
+            let tag_inner = tag.clone();
+            let res = bg
+                .spawn(async move {
+                    let rt = tokio::runtime::Builder::new_current_thread()
+                        .enable_all()
+                        .build()
+                        .map_err(|e| e.to_string())?;
+                    rt.block_on(install_proton_release(&tag_inner, &url, |dl, tot, st| {
+                        if let Ok(mut g) = prog_cb.lock() {
+                            *g = Some((tag_inner.clone(), dl, tot, st.to_string()));
+                        }
+                    }))
+                })
+                .await;
+            if let Ok(mut g) = prog.lock() {
+                *g = None;
+            }
+            let _ = view.update(cx, |app, cx| {
+                app.installed_protons = list_installed_protons();
+                match res {
+                    Ok(_) => {
+                        app.toast(format!("{tag} установлен!"));
+                        app.fetch_proton_list(flavor, cx);
+                    }
+                    Err(e) => app.toast(e),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let glass_pill_bg = rgba(0x12141ecc);
@@ -129,6 +212,55 @@ impl YoruApp {
 
         match self.active_tool_tab {
             "proton" => {
+                // Active Proton Download Progress Bar (if installing)
+                let dl_snap = self.proton_dl_progress.lock().ok().and_then(|g| g.clone());
+                if let Some((tag, dl_b, tot_b, stage)) = dl_snap {
+                    let pct = if stage == "extracting" {
+                        1.0
+                    } else if tot_b > 0 {
+                        (dl_b as f32 / tot_b as f32).clamp(0.02, 1.0)
+                    } else {
+                        0.15
+                    };
+                    let status_txt = if stage == "extracting" {
+                        format!("{tag} — Распаковка в compatibilitytools.d...")
+                    } else {
+                        format!(
+                            "{tag} — {:.0}% ({} / {})",
+                            pct * 100.0,
+                            format_bytes(dl_b as i64),
+                            format_bytes(tot_b as i64)
+                        )
+                    };
+                    page = page.child(
+                        div()
+                            .p_4()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.primary_alpha(0.55))
+                            .flex()
+                            .flex_col()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(t.text_primary)
+                                    .child(status_txt),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .h(px(8.0))
+                                    .rounded_full()
+                                    .bg(rgba(0x00000066))
+                                    .overflow_hidden()
+                                    .child(div().h_full().w(relative(pct)).bg(t.primary)),
+                            ),
+                    );
+                }
+
                 // Card 1: Installed Protons (2-col grid of dark cards matching ToolsView.svelte)
                 let mut rows = div().flex().flex_col().gap_3();
                 for pair in self.installed_protons.chunks(2) {
@@ -277,11 +409,127 @@ impl YoruApp {
                     ("em", "Proton-EM", "Etaash-mathamsetty/Proton"),
                     ("wine-ge", "Wine-GE", "GloriousEggroll/wine-ge-custom"),
                 ];
-                let (_, cur_lbl, cur_repo) = flavors
+                let (cur_id, cur_lbl, cur_repo) = flavors
                     .iter()
                     .find(|(id, _, _)| *id == self.proton_flavor)
                     .copied()
                     .unwrap_or(flavors[0]);
+                let is_installing = self
+                    .proton_dl_progress
+                    .lock()
+                    .ok()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+
+                let mut rel_list = div().flex().flex_col().gap_2();
+                if self.proton_loading {
+                    rel_list = rel_list.child(
+                        div()
+                            .py_3()
+                            .text_xs()
+                            .text_color(t.text_secondary)
+                            .child(format!("Загружаем релизы {cur_lbl} с GitHub...")),
+                    );
+                } else {
+                    for rel in &self.proton_releases {
+                        let tag_dl = rel.tag_name.clone();
+                        let url_dl = rel.download_url.clone();
+                        let date_s = rel.published_at.get(0..10).unwrap_or("");
+                        rel_list = rel_list.child(
+                            div()
+                                .p_3p5()
+                                .rounded_xl()
+                                .bg(rgba(0x00000040))
+                                .border_1()
+                                .border_color(rgba(0xffffff18))
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_4()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_0p5()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                                .text_color(t.text_primary)
+                                                .child(rel.tag_name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child(format!(
+                                                    "{date_s}  •  {}",
+                                                    format_bytes(rel.size_bytes as i64)
+                                                )),
+                                        ),
+                                )
+                                .child(if rel.installed {
+                                    div()
+                                        .px_3()
+                                        .py_1p5()
+                                        .rounded_xl()
+                                        .bg(t.emerald_alpha(0.2))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(t.emerald)
+                                        .child(
+                                            svg()
+                                                .path("icons/check.svg")
+                                                .size(px(13.0))
+                                                .text_color(t.emerald),
+                                        )
+                                        .child("Установлено")
+                                        .into_any_element()
+                                } else {
+                                    div()
+                                        .id(SharedString::from(format!("inst-pr-{}", rel.tag_name)))
+                                        .px_3p5()
+                                        .py_2()
+                                        .rounded_xl()
+                                        .cursor_pointer()
+                                        .bg(glass_pill_bg)
+                                        .border_1()
+                                        .border_color(t.border_subtle)
+                                        .hover(|s| s.border_color(t.primary))
+                                        .opacity(if is_installing { 0.45 } else { 1.0 })
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .text_xs()
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(t.text_primary)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if is_installing {
+                                                return;
+                                            }
+                                            this.start_install_proton(
+                                                tag_dl.clone(),
+                                                url_dl.clone(),
+                                                cx,
+                                            );
+                                        }))
+                                        .child(
+                                            svg()
+                                                .path("icons/download.svg")
+                                                .size(px(13.0))
+                                                .text_color(t.primary),
+                                        )
+                                        .child("Установить")
+                                        .into_any_element()
+                                }),
+                        );
+                    }
+                }
 
                 page = page.child(
                     div()
@@ -333,11 +581,7 @@ impl YoruApp {
                                         .font_weight(gpui::FontWeight::BOLD)
                                         .text_color(t.on_primary)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            crate::open_external_url(&format!(
-                                                "https://github.com/{cur_repo}/releases"
-                                            ));
-                                            this.toast(format!("Открыты релизы {cur_lbl} на GitHub"));
-                                            cx.notify();
+                                            this.fetch_proton_list(cur_id, cx);
                                         }))
                                         .child(
                                             svg()
@@ -345,7 +589,11 @@ impl YoruApp {
                                                 .size(px(13.0))
                                                 .text_color(t.on_primary),
                                         )
-                                        .child("Загрузить список релизов"),
+                                        .child(if self.proton_loading {
+                                            "Загрузка..."
+                                        } else {
+                                            "Загрузить список релизов"
+                                        }),
                                 ),
                         )
                         .child(
@@ -380,12 +628,14 @@ impl YoruApp {
                                             t.text_secondary
                                         })
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.proton_flavor = id;
-                                            cx.notify();
+                                            this.fetch_proton_list(id, cx);
                                         }))
                                         .child(lbl)
                                 })),
-                        ),
+                        )
+                        .when(self.proton_loading || !self.proton_releases.is_empty(), |el| {
+                            el.child(rel_list)
+                        }),
                 );
             }
 

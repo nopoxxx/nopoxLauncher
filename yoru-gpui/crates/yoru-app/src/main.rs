@@ -29,7 +29,7 @@ use yoru_core::disks;
 use yoru_core::downloads::DownloadManager;
 use yoru_core::events::{EventBus, YoruEvent};
 use yoru_core::git_sync;
-use yoru_core::importers::{external, prism, steam};
+use yoru_core::importers::{prism, steam};
 use yoru_core::mangohud;
 use yoru_core::models::{
     AchievementItem, AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource,
@@ -39,7 +39,8 @@ use yoru_core::models::{
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{
-    launch_game_target, list_installed_protons, panic_kill_game, InstalledProton, RunningTracker,
+    launch_game_target, list_installed_protons, panic_kill_game, InstalledProton, ProtonRelease,
+    RunningTracker,
 };
 use yoru_core::theme_sync;
 
@@ -162,6 +163,9 @@ struct YoruApp {
     // Stage 3: Tools & Settings Parity
     active_tool_tab: &'static str,
     proton_flavor: &'static str,
+    proton_releases: Vec<ProtonRelease>,
+    proton_loading: bool,
+    proton_dl_progress: Arc<std::sync::Mutex<Option<(String, u64, u64, String)>>>,
     global_stats: Option<GlobalStats>,
     mangohud_cfg: MangoHudConfig,
     storage_breakdown: Option<StorageBreakdown>,
@@ -338,6 +342,9 @@ impl YoruApp {
             status_toast: None,
             active_tool_tab: "proton",
             proton_flavor: "ge",
+            proton_releases: Vec::new(),
+            proton_loading: false,
+            proton_dl_progress: Arc::new(std::sync::Mutex::new(None)),
             global_stats,
             mangohud_cfg,
             storage_breakdown: None,
@@ -2676,7 +2683,8 @@ impl YoruApp {
                                             }),
                                     ),
                             )
-                            .child(
+                            .child({
+                                let gid_art = game.id.clone();
                                 div()
                                     .id("detail-art")
                                     .p_2p5()
@@ -2686,17 +2694,40 @@ impl YoruApp {
                                     .border_1()
                                     .border_color(t.border_subtle)
                                     .hover(|s| s.border_color(t.primary))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toast("Выбор постера / баннера (скоро в v1.0.0)");
-                                        cx.notify();
+                                    .on_click(cx.listener(move |_, _, _, cx| {
+                                        let gid = gid_art.clone();
+                                        let bg = cx.background_executor().clone();
+                                        cx.spawn(async move |view, cx| {
+                                            let picked = bg
+                                                .spawn(async {
+                                                    modals::pick_file_native(
+                                                        "Выберите постер (PNG / JPG / WebP)",
+                                                    )
+                                                })
+                                                .await;
+                                            if let Some(path) = picked {
+                                                let _ = view.update(cx, |app, cx| {
+                                                    let _ = app.db.update_game_art(
+                                                        &gid,
+                                                        Some(path),
+                                                        None,
+                                                        None,
+                                                    );
+                                                    app.refresh_data();
+                                                    app.toast("Обложка игры обновлена!");
+                                                    cx.notify();
+                                                });
+                                            }
+                                        })
+                                        .detach();
                                     }))
                                     .child(
                                         svg()
                                             .path("icons/image.svg")
                                             .size(px(15.0))
                                             .text_color(t.text_primary),
-                                    ),
-                            )
+                                    )
+                            })
                             .child(
                                 div()
                                     .id("detail-hide")
