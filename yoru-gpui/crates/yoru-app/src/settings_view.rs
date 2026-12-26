@@ -481,7 +481,7 @@ impl YoruApp {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::BOLD)
                                     .text_color(t.text_primary)
-                                    .child("Атмосфера, Вайб и Маскот"),
+                                    .child("Атмосфера и Вайб"),
                             )
                             .child(
                                 div()
@@ -508,31 +508,6 @@ impl YoruApp {
                                             this.settings.audio_wave_enabled =
                                                 !this.settings.audio_wave_enabled;
                                             let _ = this.db.save_settings(&this.settings);
-                                            cx.notify();
-                                        }),
-                                    ))),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap_3()
-                                    .child(div().flex_1().child(ui::checkbox_row(
-                                        t,
-                                        "set-cat",
-                                        "Маскот-котик Yoru",
-                                        self.mascot_enabled,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.mascot_enabled = !this.mascot_enabled;
-                                            cx.notify();
-                                        }),
-                                    )))
-                                    .child(div().flex_1().child(ui::checkbox_row(
-                                        t,
-                                        "set-cat-bub",
-                                        "Реплики котика",
-                                        self.mascot_bubbles,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.mascot_bubbles = !this.mascot_bubbles;
                                             cx.notify();
                                         }),
                                     ))),

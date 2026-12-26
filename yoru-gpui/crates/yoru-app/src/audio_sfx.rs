@@ -99,7 +99,7 @@ fn run_audio_loop(state: &'static Mutex<MixerState>) {
             "1",
             "--format",
             "s16",
-            "--latency=0.02",
+            "--latency=0.015",
             "-",
         ])
         .stdin(Stdio::piped())
@@ -113,7 +113,7 @@ fn run_audio_loop(state: &'static Mutex<MixerState>) {
                     "--rate=44100",
                     "--channels=1",
                     "--format=s16le",
-                    "--latency-msec=20",
+                    "--latency-msec=15",
                 ])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::null())
@@ -131,8 +131,18 @@ fn run_audio_loop(state: &'static Mutex<MixerState>) {
 
     let mut pcm_bytes = vec![0u8; CHUNK_SAMPLES * 2];
     let dt = 1.0 / SAMPLE_RATE;
+    // Pace writes strictly in real time so the 64KB Linux kernel pipe NEVER queues ~750ms of silence!
+    let chunk_dur = Duration::from_secs_f64(CHUNK_SAMPLES as f64 / SAMPLE_RATE as f64);
+    let mut next_tick = Instant::now();
 
     loop {
+        let now = Instant::now();
+        if next_tick > now {
+            std::thread::sleep(next_tick - now);
+        } else if now.duration_since(next_tick) > Duration::from_millis(40) {
+            next_tick = now;
+        }
+        next_tick += chunk_dur;
         if let Ok(mut st) = state.lock() {
             // Smoothly evolve ambient chord every 9.5s
             st.ambient_chord_t += CHUNK_SAMPLES as f32 * dt;
