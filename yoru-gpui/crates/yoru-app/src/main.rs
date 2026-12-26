@@ -130,6 +130,13 @@ struct YoruApp {
     show_sort_menu: bool,
     sort_anim_t: f32,
     gamescope_anim_t: f32,
+    add_mode_anim_t: f32,
+    add_proton_t: f32,
+    add_dl_t: f32,
+    subtab_anim_t: f32,
+    mangohud_pos_anim_t: f32,
+    wrapped_anim_t: f32,
+    ctx_menu_anim_t: f32,
     smart_filter: SmartFilter,
 
     // Downloads Screen Data (aria2c + SQLite FTS5)
@@ -326,6 +333,13 @@ impl YoruApp {
             show_sort_menu: false,
             sort_anim_t: 0.0,
             gamescope_anim_t: 0.0,
+            add_mode_anim_t: 1.0,
+            add_proton_t: 1.0,
+            add_dl_t: 0.0,
+            subtab_anim_t: 1.0,
+            mangohud_pos_anim_t: 0.0,
+            wrapped_anim_t: 0.0,
+            ctx_menu_anim_t: 0.0,
             smart_filter: SmartFilter::default(),
             aria2_status: None,
             dl_sources,
@@ -463,6 +477,49 @@ impl YoruApp {
             if now.duration_since(closed_at).as_secs_f32() >= 0.22 {
                 self.closing_modal = None;
             }
+        }
+
+        // 5.5. Universal 240Hz UI smoothness (AddGame modal modes, sub-tabs, popovers, Wrapped, RMB menu)
+        if self.add_mode_anim_t < 1.0 {
+            self.add_mode_anim_t = (self.add_mode_anim_t + dt * 5.2).min(1.0);
+        }
+        if self.subtab_anim_t < 1.0 {
+            self.subtab_anim_t = (self.subtab_anim_t + dt * 4.8).min(1.0);
+        }
+        let active_or_closing = self
+            .active_modal
+            .as_ref()
+            .or_else(|| self.closing_modal.as_ref().map(|(m, _)| m));
+        let add_pr_tgt = match active_or_closing {
+            Some(ActiveModal::AddGame(f)) if f.runner_type == "umu" => 1.0,
+            _ => 0.0,
+        };
+        self.add_proton_t += (add_pr_tgt - self.add_proton_t) * ui_alpha;
+        if (self.add_proton_t - add_pr_tgt).abs() < 0.002 {
+            self.add_proton_t = add_pr_tgt;
+        }
+        let add_dl_tgt = match active_or_closing {
+            Some(ActiveModal::AddGame(f)) if f.runner_type == "download" => 1.0,
+            _ => 0.0,
+        };
+        self.add_dl_t += (add_dl_tgt - self.add_dl_t) * ui_alpha;
+        if (self.add_dl_t - add_dl_tgt).abs() < 0.002 {
+            self.add_dl_t = add_dl_tgt;
+        }
+        let mh_pos_tgt = if self.mangohud_pos_open { 1.0 } else { 0.0 };
+        self.mangohud_pos_anim_t += (mh_pos_tgt - self.mangohud_pos_anim_t) * ui_alpha;
+        if (self.mangohud_pos_anim_t - mh_pos_tgt).abs() < 0.002 {
+            self.mangohud_pos_anim_t = mh_pos_tgt;
+        }
+        let wr_tgt = if self.wrapped_open { 1.0 } else { 0.0 };
+        self.wrapped_anim_t += (wr_tgt - self.wrapped_anim_t) * ui_alpha;
+        if (self.wrapped_anim_t - wr_tgt).abs() < 0.002 {
+            self.wrapped_anim_t = wr_tgt;
+        }
+        let ctx_tgt = if self.ctx_menu.is_some() { 1.0 } else { 0.0 };
+        self.ctx_menu_anim_t += (ctx_tgt - self.ctx_menu_anim_t) * (1.0 - (-dt * 16.0).exp());
+        if (self.ctx_menu_anim_t - ctx_tgt).abs() < 0.002 {
+            self.ctx_menu_anim_t = ctx_tgt;
         }
 
         // 6. Mathematical cat continuous morphing (pet_t, panic_t)
@@ -604,8 +661,16 @@ impl YoruApp {
     }
 
     fn open_modal(&mut self, modal: ActiveModal) {
-        if let ActiveModal::GameConfig(ref f) = modal {
-            self.gamescope_anim_t = if f.gamescope_enabled { 1.0 } else { 0.0 };
+        match modal {
+            ActiveModal::GameConfig(ref f) => {
+                self.gamescope_anim_t = if f.gamescope_enabled { 1.0 } else { 0.0 };
+            }
+            ActiveModal::AddGame(ref f) => {
+                self.add_mode_anim_t = 1.0;
+                self.add_proton_t = if f.runner_type == "umu" { 1.0 } else { 0.0 };
+                self.add_dl_t = if f.runner_type == "download" { 1.0 } else { 0.0 };
+            }
+            _ => {}
         }
         self.closing_modal = None;
         self.active_modal = Some(modal);
@@ -1393,6 +1458,7 @@ impl YoruApp {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.ctx_menu_anim_t = 0.0;
                     this.ctx_menu = Some((
                         game_ctx_id.clone(),
                         f32::from(ev.position.x),
@@ -4947,13 +5013,16 @@ impl YoruApp {
                                     })
                                     .hover(|s| s.text_color(t.text_primary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.dl_tab = id;
-                                        this.scroll_target_y = 0.0;
-                                        this.scroll_current_y = 0.0;
-                                        if id == "queue" {
-                                            this.refresh_aria2(cx);
+                                        if this.dl_tab != id {
+                                            this.dl_tab = id;
+                                            this.subtab_anim_t = 0.0;
+                                            this.scroll_target_y = 0.0;
+                                            this.scroll_current_y = 0.0;
+                                            if id == "queue" {
+                                                this.refresh_aria2(cx);
+                                            }
+                                            cx.notify();
                                         }
-                                        cx.notify();
                                     }))
                                     .child(
                                         svg()
@@ -5700,6 +5769,9 @@ impl YoruApp {
             }
         }
 
+        let st_ease = 1.0 - (1.0 - self.subtab_anim_t.clamp(0.0, 1.0)).powi(3);
+        let st_slide = (1.0 - st_ease) * 10.0;
+
         div()
             .flex_1()
             .h_full()
@@ -5716,6 +5788,8 @@ impl YoruApp {
                     .on_scroll(cx.listener(Self::handle_library_wheel))
                     .px_8()
                     .py_6()
+                    .pt(px(24.0 + st_slide))
+                    .opacity(st_ease)
                     .child(div().w_full().flex().justify_center().child(content)),
             )
     }
@@ -7056,7 +7130,10 @@ impl YoruApp {
                                             if let Some(ActiveModal::AddGame(ref mut f)) =
                                                 this.active_modal
                                             {
-                                                f.runner_type = rid.to_string();
+                                                if f.runner_type != rid {
+                                                    f.runner_type = rid.to_string();
+                                                    this.add_mode_anim_t = 0.0;
+                                                }
                                                 if rid == "download" {
                                                     f.focused_field = 3;
                                                 } else if f.focused_field == 3 {
@@ -7068,11 +7145,13 @@ impl YoruApp {
                                         .child(lbl)
                                 }),
                             )
-                            .when(form.runner_type != "download", |el| {
+                            .when(self.add_dl_t < 0.98, |el| {
+                                let gm_op = (1.0 - self.add_dl_t).clamp(0.0, 1.0);
                                 el.child(
                                     div()
                                         .id("add-gamemode")
                                         .ml_auto()
+                                        .opacity(gm_op)
                                         .px_3()
                                         .py_1p5()
                                         .rounded_xl()
@@ -7106,190 +7185,224 @@ impl YoruApp {
                                 )
                             }),
                     )
-                    .when(form.runner_type == "download", |el| {
+                    .when(self.add_dl_t > 0.01, |el| {
+                        let dl_t = self.add_dl_t.clamp(0.0, 1.0);
                         el.child(
                             div()
-                                .flex()
-                                .items_end()
-                                .gap_2()
-                                .child(div().flex_1().child(modal_input_row(
-                                    t,
-                                    "add-f-dl-uri",
-                                    "Magnet-ссылка, URL или .torrent (Ctrl+V)",
-                                    &form.download_uri,
-                                    "magnet:?xt=urn:btih:... или путь к .torrent",
-                                    form.focused_field == 3,
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(ActiveModal::AddGame(ref mut f)) =
-                                            this.active_modal
-                                        {
-                                            f.focused_field = 3;
-                                        }
-                                        cx.notify();
-                                    }),
-                                )))
-                                .child(
-                                    div()
-                                        .id("add-pick-torrent")
-                                        .px_3()
-                                        .py_2p5()
-                                        .rounded_xl()
-                                        .cursor_pointer()
-                                        .bg(t.surface_high)
-                                        .border_1()
-                                        .border_color(t.border_subtle)
-                                        .hover(|s| s.border_color(t.primary))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            let bg = cx.background_executor().clone();
-                                            cx.spawn(async move |view, cx| {
-                                                let picked = bg
-                                                    .spawn(async {
-                                                        modals::pick_file_native(
-                                                            "Выберите .torrent файл",
-                                                        )
-                                                    })
-                                                    .await;
-                                                if let Some(path) = picked {
-                                                    let _ = view.update(cx, |app, cx| {
-                                                        if let Some(ActiveModal::AddGame(
-                                                            ref mut f,
-                                                        )) = app.active_modal
-                                                        {
-                                                            f.download_uri = path;
-                                                            f.focused_field = 3;
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                        }))
-                                        .child("Выбрать .torrent"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(t.text_secondary)
-                                .child("После запуска загрузки откроется вкладка «Загрузки»."),
-                        )
-                    })
-                    .when(form.runner_type != "download", |el| {
-                        el.child(modal_input_row(
-                            t,
-                            "add-f-title",
-                            "Название игры",
-                            &form.title,
-                            "Введите название игры...",
-                            form.focused_field == 0,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
-                                    f.focused_field = 0;
-                                }
-                                cx.notify();
-                            }),
-                        ))
-                        .child(
-                            div()
-                                .flex()
-                                .items_end()
-                                .gap_2()
-                                .child(div().flex_1().child(modal_input_row(
-                                    t,
-                                    "add-f-exe",
-                                    "Путь к .exe или бинарнику (Ctrl+V или выбрать)",
-                                    &form.exe_path,
-                                    "/mnt/Games/Game/game.exe",
-                                    form.focused_field == 1,
-                                    cx.listener(|this, _, _, cx| {
-                                        if let Some(ActiveModal::AddGame(ref mut f)) =
-                                            this.active_modal
-                                        {
-                                            f.focused_field = 1;
-                                        }
-                                        cx.notify();
-                                    }),
-                                )))
-                                .child(
-                                    div()
-                                        .id("add-pick-exe")
-                                        .px_3()
-                                        .py_2p5()
-                                        .rounded_xl()
-                                        .cursor_pointer()
-                                        .bg(t.surface_high)
-                                        .border_1()
-                                        .border_color(t.border_subtle)
-                                        .hover(|s| s.border_color(t.primary))
-                                        .text_xs()
-                                        .text_color(t.text_primary)
-                                        .on_click(cx.listener(|_, _, _, cx| {
-                                            let bg = cx.background_executor().clone();
-                                            cx.spawn(async move |view, cx| {
-                                                let picked = bg
-                                                    .spawn(async {
-                                                        modals::pick_file_native(
-                                                            "Выберите исполняемый файл игры",
-                                                        )
-                                                    })
-                                                    .await;
-                                                if let Some(path) = picked {
-                                                    let _ = view.update(cx, |app, cx| {
-                                                        if let Some(ActiveModal::AddGame(
-                                                            ref mut f,
-                                                        )) = app.active_modal
-                                                        {
-                                                            f.exe_path = path.clone();
-                                                            if f.title.trim().is_empty() {
-                                                                if let Some(stem) =
-                                                                    std::path::Path::new(&path)
-                                                                        .file_stem()
-                                                                        .and_then(|s| s.to_str())
-                                                                {
-                                                                    f.title = stem.to_string();
-                                                                }
-                                                            }
-                                                        }
-                                                        cx.notify();
-                                                    });
-                                                }
-                                            })
-                                            .detach();
-                                        }))
-                                        .child("Обзор..."),
-                                ),
-                        )
-                    })
-                    .when(form.runner_type == "umu", |el| {
-                        el.child(
-                            div()
+                                .max_h(px(108.0 * dl_t))
+                                .opacity(dl_t)
+                                .overflow_hidden()
                                 .flex()
                                 .flex_col()
-                                .gap_1p5()
+                                .gap_3()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .gap_2()
+                                        .child(div().flex_1().child(modal_input_row(
+                                            t,
+                                            "add-f-dl-uri",
+                                            "Magnet-ссылка, URL или .torrent (Ctrl+V)",
+                                            &form.download_uri,
+                                            "magnet:?xt=urn:btih:... или путь к .torrent",
+                                            form.focused_field == 3,
+                                            cx.listener(|this, _, _, cx| {
+                                                if let Some(ActiveModal::AddGame(ref mut f)) =
+                                                    this.active_modal
+                                                {
+                                                    f.focused_field = 3;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )))
+                                        .child(
+                                            div()
+                                                .id("add-pick-torrent")
+                                                .px_3()
+                                                .py_2p5()
+                                                .rounded_xl()
+                                                .cursor_pointer()
+                                                .bg(t.surface_high)
+                                                .border_1()
+                                                .border_color(t.border_subtle)
+                                                .hover(|s| s.border_color(t.primary))
+                                                .text_xs()
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    let bg = cx.background_executor().clone();
+                                                    cx.spawn(async move |view, cx| {
+                                                        let picked = bg
+                                                            .spawn(async {
+                                                                modals::pick_file_native(
+                                                                    "Выберите .torrent файл",
+                                                                )
+                                                            })
+                                                            .await;
+                                                        if let Some(path) = picked {
+                                                            let _ = view.update(cx, |app, cx| {
+                                                                if let Some(ActiveModal::AddGame(
+                                                                    ref mut f,
+                                                                )) = app.active_modal
+                                                                {
+                                                                    f.download_uri = path;
+                                                                    f.focused_field = 3;
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }))
+                                                .child("Выбрать .torrent"),
+                                        ),
+                                )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(t.text_secondary)
-                                        .child("Версия Proton:"),
-                                )
-                                .child(protons_row),
+                                        .child("После запуска загрузки откроется вкладка «Загрузки»."),
+                                ),
                         )
-                        .child(modal_input_row(
-                            t,
-                            "add-f-pfx",
-                            "Wine префикс (необязательно — создастся автоматически)",
-                            &form.wine_prefix,
-                            "Автоматический префикс",
-                            form.focused_field == 2,
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(ActiveModal::AddGame(ref mut f)) = this.active_modal {
-                                    f.focused_field = 2;
-                                }
-                                cx.notify();
-                            }),
-                        ))
+                    })
+                    .when(self.add_dl_t < 0.99, |el| {
+                        let loc_t = (1.0 - self.add_dl_t).clamp(0.0, 1.0);
+                        el.child(
+                            div()
+                                .max_h(px(164.0 * loc_t))
+                                .opacity(loc_t)
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .gap_4()
+                                .child(modal_input_row(
+                                    t,
+                                    "add-f-title",
+                                    "Название игры",
+                                    &form.title,
+                                    "Введите название игры...",
+                                    form.focused_field == 0,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::AddGame(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.focused_field = 0;
+                                        }
+                                        cx.notify();
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_end()
+                                        .gap_2()
+                                        .child(div().flex_1().child(modal_input_row(
+                                            t,
+                                            "add-f-exe",
+                                            "Путь к .exe или бинарнику (Ctrl+V или выбрать)",
+                                            &form.exe_path,
+                                            "/mnt/Games/Game/game.exe",
+                                            form.focused_field == 1,
+                                            cx.listener(|this, _, _, cx| {
+                                                if let Some(ActiveModal::AddGame(ref mut f)) =
+                                                    this.active_modal
+                                                {
+                                                    f.focused_field = 1;
+                                                }
+                                                cx.notify();
+                                            }),
+                                        )))
+                                        .child(
+                                            div()
+                                                .id("add-pick-exe")
+                                                .px_3()
+                                                .py_2p5()
+                                                .rounded_xl()
+                                                .cursor_pointer()
+                                                .bg(t.surface_high)
+                                                .border_1()
+                                                .border_color(t.border_subtle)
+                                                .hover(|s| s.border_color(t.primary))
+                                                .text_xs()
+                                                .text_color(t.text_primary)
+                                                .on_click(cx.listener(|_, _, _, cx| {
+                                                    let bg = cx.background_executor().clone();
+                                                    cx.spawn(async move |view, cx| {
+                                                        let picked = bg
+                                                            .spawn(async {
+                                                                modals::pick_file_native(
+                                                                    "Выберите исполняемый файл игры",
+                                                                )
+                                                            })
+                                                            .await;
+                                                        if let Some(path) = picked {
+                                                            let _ = view.update(cx, |app, cx| {
+                                                                if let Some(ActiveModal::AddGame(
+                                                                    ref mut f,
+                                                                )) = app.active_modal
+                                                                {
+                                                                    f.exe_path = path.clone();
+                                                                    if f.title.trim().is_empty() {
+                                                                        if let Some(stem) =
+                                                                            std::path::Path::new(&path)
+                                                                                .file_stem()
+                                                                                .and_then(|s| s.to_str())
+                                                                        {
+                                                                            f.title = stem.to_string();
+                                                                        }
+                                                                    }
+                                                                }
+                                                                cx.notify();
+                                                            });
+                                                        }
+                                                    })
+                                                    .detach();
+                                                }))
+                                                .child("Обзор..."),
+                                        ),
+                                ),
+                        )
+                    })
+                    .when(self.add_proton_t > 0.01, |el| {
+                        let pr_t = self.add_proton_t.clamp(0.0, 1.0);
+                        el.child(
+                            div()
+                                .max_h(px(195.0 * pr_t))
+                                .opacity(pr_t)
+                                .overflow_hidden()
+                                .flex()
+                                .flex_col()
+                                .gap_3p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(t.text_secondary)
+                                                .child("Версия Proton:"),
+                                        )
+                                        .child(protons_row),
+                                )
+                                .child(modal_input_row(
+                                    t,
+                                    "add-f-pfx",
+                                    "Wine префикс (необязательно — создастся автоматически)",
+                                    &form.wine_prefix,
+                                    "Автоматический префикс",
+                                    form.focused_field == 2,
+                                    cx.listener(|this, _, _, cx| {
+                                        if let Some(ActiveModal::AddGame(ref mut f)) =
+                                            this.active_modal
+                                        {
+                                            f.focused_field = 2;
+                                        }
+                                        cx.notify();
+                                    }),
+                                )),
+                        )
                     })
                     .child(
                         div()
@@ -8598,8 +8711,10 @@ impl Render for YoruApp {
                 },
             );
 
-        // Yoru Wrapped summary modal (shown when opened at month-end / year-end)
-        if self.wrapped_open {
+        // Yoru Wrapped summary modal (240Hz smooth open/close)
+        if self.wrapped_open || self.wrapped_anim_t > 0.01 {
+            let wt = self.wrapped_anim_t.clamp(0.0, 1.0);
+            let w_slide = (1.0 - wt) * 14.0;
             let total_sec: i64 = self.games.iter().map(|g| g.total_playtime_sec).sum();
             let mut top5: Vec<_> = self.games.iter().filter(|g| g.total_playtime_sec > 0).collect();
             top5.sort_by(|a, b| b.total_playtime_sec.cmp(&a.total_playtime_sec));
@@ -8618,6 +8733,7 @@ impl Render for YoruApp {
                     .id("wrapped-backdrop")
                     .absolute()
                     .inset_0()
+                    .opacity(wt)
                     .bg(rgba(0x05060ccc))
                     .flex()
                     .items_center()
@@ -8629,6 +8745,7 @@ impl Render for YoruApp {
                     .child(
                         div()
                             .w(px(520.0))
+                            .mt(px(w_slide))
                             .p_6()
                             .rounded_2xl()
                             .bg(t.surface_container)
@@ -8777,10 +8894,12 @@ impl Render for YoruApp {
                 let vp = window.viewport_size();
                 let max_x = (f32::from(vp.width) - 224.0).max(20.0);
                 let max_y = (f32::from(vp.height) - 260.0).max(20.0);
+                let ctx_t = self.ctx_menu_anim_t.clamp(0.0, 1.0);
                 let mut menu_box = div()
                     .absolute()
                     .left(px(mx.clamp(8.0, max_x)))
-                    .top(px(my.clamp(8.0, max_y)))
+                    .top(px(my.clamp(8.0, max_y) - (1.0 - ctx_t) * 6.0))
+                    .opacity(ctx_t)
                     .w(px(212.0))
                     .p_2()
                     .rounded_2xl()

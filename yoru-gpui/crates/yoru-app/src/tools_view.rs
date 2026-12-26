@@ -169,7 +169,11 @@ impl YoruApp {
                             })
                             .hover(|s| s.text_color(t.text_primary))
                             .on_click(cx.listener(move |this, _, _, cx| {
-                                this.active_tool_tab = id;
+                                if this.active_tool_tab != id {
+                                    this.active_tool_tab = id;
+                                    this.subtab_anim_t = 0.0;
+                                    this.mangohud_pos_open = false;
+                                }
                                 this.scroll_target_y = 0.0;
                                 this.scroll_current_y = 0.0;
                                 if id == "storage" && this.storage_breakdown.is_none() {
@@ -198,6 +202,9 @@ impl YoruApp {
                     })),
             );
 
+        let st_ease = 1.0 - (1.0 - self.subtab_anim_t.clamp(0.0, 1.0)).powi(3);
+        let st_slide = (1.0 - st_ease) * 10.0;
+
         let mut page = div()
             .w_full()
             .max_w(px(if self.active_tool_tab == "mangohud" {
@@ -205,6 +212,8 @@ impl YoruApp {
             } else {
                 1024.0
             }))
+            .pt(px(st_slide))
+            .opacity(st_ease)
             .flex()
             .flex_col()
             .gap_6()
@@ -888,13 +897,15 @@ impl YoruApp {
                                                             }),
                                                     ),
                                             )
-                                            .when(self.mangohud_pos_open, |el| {
+                                            .when(self.mangohud_pos_open || self.mangohud_pos_anim_t > 0.02, |el| {
+                                                let pt = self.mangohud_pos_anim_t.clamp(0.0, 1.0);
                                                 el.child(
                                                     div()
                                                         .absolute()
-                                                        .top(px(62.0))
+                                                        .top(px(62.0 - (1.0 - pt) * 6.0))
                                                         .left_0()
                                                         .right_0()
+                                                        .opacity(pt)
                                                         .p_1()
                                                         .rounded_xl()
                                                         .bg(t.surface_container)
