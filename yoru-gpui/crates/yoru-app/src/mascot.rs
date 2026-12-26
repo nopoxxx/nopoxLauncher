@@ -549,10 +549,10 @@ impl CatWorldState {
                 } else {
                     self.facing
                 };
-                if prep < 0.36 {
+                if prep < 0.65 {
                     prep += dt;
-                    self.squash_x = 1.14;
-                    self.squash_y = 0.86;
+                    self.squash_x = 1.18;
+                    self.squash_y = 0.80;
                     self.action = CatAction::Jump {
                         start_x,
                         start_y,
@@ -563,7 +563,7 @@ impl CatWorldState {
                         perched,
                     };
                 } else {
-                    progress += dt * 1.55;
+                    progress += dt * 1.85;
                     if progress >= 1.0 {
                         self.x = target_x;
                         self.y = target_y;
@@ -571,7 +571,7 @@ impl CatWorldState {
                         self.squash_x = 1.22;
                         self.squash_y = 0.80;
                         self.action = CatAction::Sit;
-                        self.state_timer = 4.2 + self.rand01() * 4.0;
+                        self.state_timer = 7.0 + self.rand01() * 6.0;
                     } else {
                         let u = progress;
                         let arc = (u * std::f32::consts::PI).sin() * 92.0;
@@ -747,7 +747,7 @@ impl CatWorldState {
                     self.facing
                 };
                 if !arrived {
-                    if prep < 0.16 {
+                    if prep < 0.30 {
                         prep += dt;
                         self.squash_x = 1.18;
                         self.squash_y = 0.82;
@@ -836,8 +836,11 @@ impl CatWorldState {
     }
 
     fn pick_next_behavior(&mut self, ctx: CatFrameContext, min_x: f32, max_x: f32, floor_y: f32) {
-        // If currently perched high (on a card or topbar), 50% chance to jump smoothly back down!
-        if self.perched && self.rand01() < 0.55 {
+        // Calm natural cooldown between behaviors (5.5..9.5s)
+        self.state_timer = 5.5 + self.rand01() * 4.0;
+
+        // If currently perched high (on a card or topbar), 38% chance to jump smoothly back down
+        if self.perched && self.rand01() < 0.38 {
             let tx = (self.x + (self.rand01() - 0.5) * 260.0).clamp(min_x, max_x);
             self.action = CatAction::Jump {
                 start_x: self.x,
@@ -852,7 +855,7 @@ impl CatWorldState {
         }
 
         let r = self.rand01();
-        if r < 0.26 {
+        if r < 0.32 {
             // #1 Free walk along bottom edge
             let tx = (min_x + self.rand01() * (max_x - min_x)).clamp(min_x, max_x);
             let after = match (self.rand01() * 5.0) as u32 {
@@ -864,11 +867,11 @@ impl CatWorldState {
             self.action = CatAction::Walk {
                 target_x: tx,
                 target_y: floor_y,
-                speed: 88.0 + self.rand01() * 44.0,
+                speed: 86.0 + self.rand01() * 38.0,
                 after,
             };
         } else if r < 0.44 && ctx.in_library && !ctx.card_perches.is_empty() {
-            // #2 Jump onto an ACTUAL visible game card top edge (never empty air!)
+            // #2 Occasional jump onto an ACTUAL visible game card top edge
             let idx = (self.rand01() * ctx.card_perches.len() as f32) as usize % ctx.card_perches.len();
             let (_, _, tx, ty) = ctx.card_perches[idx];
             self.action = CatAction::Jump {
@@ -880,8 +883,8 @@ impl CatWorldState {
                 progress: 0.0,
                 perched: true,
             };
-        } else if r < 0.52 && ctx.in_library && ctx.vp_w > 600.0 {
-            // #3 Climb/jump onto the top search bar (real search bar X: 300..660)!
+        } else if r < 0.49 && ctx.in_library && ctx.vp_w > 600.0 {
+            // #3 Rare climb onto top search bar
             let tx = (310.0 + self.rand01() * 340.0).clamp(300.0, max_x - 100.0);
             self.action = CatAction::Jump {
                 start_x: self.x,
@@ -892,43 +895,43 @@ impl CatWorldState {
                 progress: 0.0,
                 perched: true,
             };
-        } else if r < 0.62 {
+        } else if r < 0.60 {
             // #4 Walk to sidebar edge and peek!
             self.action = CatAction::Walk {
                 target_x: 244.0,
                 target_y: floor_y,
-                speed: 96.0,
+                speed: 92.0,
                 after: PostWalk::Peek,
             };
         } else if r < 0.72 {
-            // #15 Cat stretch!
+            // #15 Graceful cat stretch!
             self.action = CatAction::Stretch {
                 t: 0.0,
-                duration: 2.3,
+                duration: 2.5,
             };
-        } else if r < 0.82 {
+        } else if r < 0.84 {
             // #16 Groom face with paw!
             self.action = CatAction::Groom {
                 t: 0.0,
-                duration: 2.8,
+                duration: 3.0,
             };
-        } else if r < 0.89 && ctx.has_particles {
+        } else if r < 0.90 && ctx.has_particles {
             // #17 Jump and bat at seasonal snowflake / petal / firefly / leaf!
             self.action = CatAction::BatParticle {
                 t: 0.0,
                 duration: 0.85,
             };
-        } else if r < 0.95 {
+        } else if r < 0.96 {
             // #19 Cute yawn!
             self.action = CatAction::Yawn {
                 t: 0.0,
-                duration: 1.7,
+                duration: 1.8,
             };
         } else {
             // #18 Chase own tail!
             self.action = CatAction::ChaseTail {
                 t: 0.0,
-                duration: 2.1,
+                duration: 2.0,
             };
         }
     }
@@ -1309,10 +1312,71 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                             fill_ellipse_rot(window, origin, cx + 12.0, foot_y - 3.0, 4.0, 2.8, 1.0, 0.0, cat_black);
                         }
 
-                        // ── MID-AIR ATHLETIC LEAP (Jump & PickGame) ──
+                        // ── PRE-JUMP CROUCH & BUTT-WIGGLE PREPARATION! ──
                         CatAction::Jump { prep, progress, .. }
                         | CatAction::PickGame { prep, progress, arrived: false, .. }
-                            if prep >= 0.16 && progress > 0.0 && progress < 1.0 =>
+                            if progress <= 0.001 =>
+                        {
+                            let wiggle = (prep * 28.0).sin() * 3.8;
+                            let rump_y = foot_y - 16.0;
+                            // Low twitching tail behind crouched cat
+                            paint_smooth_tail(
+                                window,
+                                origin,
+                                (cx - f * 16.0 + wiggle * 0.5, rump_y + 2.0),
+                                (cx - f * 28.0 + wiggle, rump_y + 6.0),
+                                (cx - f * 34.0 - wiggle, rump_y - 4.0),
+                                (cx - f * 32.0 + wiggle * 1.4, rump_y - 14.0),
+                                4.3,
+                                cat_black,
+                            );
+                            // Crouched hind haunch (wiggling!) + low chest
+                            fill_ellipse_rot(
+                                window,
+                                origin,
+                                cx - f * 8.0 + wiggle * 0.4,
+                                rump_y,
+                                13.5,
+                                10.5,
+                                1.0,
+                                0.0,
+                                cat_black,
+                            );
+                            fill_ellipse_rot(
+                                window,
+                                origin,
+                                cx + f * 6.0,
+                                foot_y - 12.0,
+                                12.5,
+                                8.5,
+                                1.0,
+                                0.0,
+                                cat_black,
+                            );
+                            // Tucked ready front paws
+                            fill_ellipse_rot(window, origin, cx + f * 15.0, foot_y - 3.0, 5.0, 3.0, 1.0, 0.0, cat_black);
+                            paint_head_and_eyes(
+                                window,
+                                origin,
+                                cx + f * 14.0,
+                                foot_y - 24.0,
+                                0.99,
+                                -f * 0.10, // looking slightly up at jump target!
+                                t,
+                                0.0,
+                                0.0,
+                                music,
+                                0.0,
+                                false,
+                                false,
+                                cat_black,
+                            );
+                        }
+
+                        // ── MID-AIR ATHLETIC LEAP (Jump & PickGame) ──
+                        CatAction::Jump { progress, .. }
+                        | CatAction::PickGame { progress, arrived: false, .. }
+                            if progress > 0.001 && progress < 1.0 =>
                         {
                             let pitch = f * ((0.5 - progress) * -0.55); // noses up on ascent, down on descent
                             let (pc, ps) = (pitch.cos(), pitch.sin());
@@ -1434,56 +1498,62 @@ pub fn render_world_cat(snap: CatRenderSnap) -> impl gpui::IntoElement {
                             );
                         }
 
-                        // ── CAT STRETCH (#15) ──
+                        // ── GRACEFUL FELINE BOW-STRETCH (#15) ──
                         CatAction::Stretch { t: st, duration } => {
                             let u = (st / duration * std::f32::consts::PI).sin();
-                            // Tail straight up!
+                            let hip_x = cx - f * 14.0;
+                            let hip_y = foot_y - 24.0 - u * 4.0;
+                            let chest_x = cx + f * (6.0 + u * 4.0);
+                            let chest_y = foot_y - 13.0 + u * 2.0;
+
+                            // Tall joyful tail straight up!
                             paint_smooth_tail(
                                 window,
                                 origin,
-                                (cx - f * 16.0, foot_y - 18.0 - u * 6.0),
-                                (cx - f * 22.0, foot_y - 34.0 - u * 8.0),
-                                (cx - f * 16.0, foot_y - 48.0 - u * 6.0),
-                                (cx - f * 12.0, foot_y - 54.0 - u * 5.0),
-                                4.4,
+                                (hip_x - f * 3.0, hip_y - 2.0),
+                                (hip_x - f * 12.0, hip_y - 18.0 - u * 6.0),
+                                (hip_x - f * 6.0, hip_y - 34.0 - u * 6.0),
+                                (hip_x - f * 2.0, hip_y - 40.0 - u * 4.0),
+                                4.3,
                                 cat_black,
                             );
-                            // Extended front paws on floor
-                            let mut front = PathBuilder::stroke(px(4.4));
-                            front.move_to(pt(origin, cx + f * 8.0, foot_y - 10.0 + u * 4.0));
-                            front.line_to(pt(origin, cx + f * (22.0 + u * 8.0), foot_y - 2.0));
-                            if let Ok(p) = front.build() {
-                                window.paint_path(p, cat_black);
-                            }
-                            // Hind legs tall
+                            // Hind legs planted firmly on floor
                             let mut hind = PathBuilder::stroke(px(4.8));
-                            hind.move_to(pt(origin, cx - f * 14.0, foot_y - 18.0 - u * 6.0));
-                            hind.line_to(pt(origin, cx - f * 16.0, foot_y - 1.0));
+                            hind.move_to(pt(origin, hip_x, hip_y + 2.0));
+                            hind.line_to(pt(origin, hip_x - f * 2.0, foot_y - 1.0));
                             if let Ok(p) = hind.build() {
                                 window.paint_path(p, cat_black);
                             }
-                            // Sloped stretched back
-                            let ang = f * (0.28 * u);
-                            fill_ellipse_rot(
-                                window,
-                                origin,
-                                cx - f * 2.0,
-                                foot_y - 14.0 - u * 2.0,
-                                20.0 + u * 4.0,
-                                8.2,
-                                ang.cos(),
-                                ang.sin(),
-                                cat_black,
+                            // Long extended front paws reaching forward
+                            let mut front = PathBuilder::stroke(px(4.2));
+                            front.move_to(pt(origin, chest_x, chest_y + 2.0));
+                            front.line_to(pt(origin, chest_x + f * (18.0 + u * 8.0), foot_y - 2.0));
+                            if let Ok(p) = front.build() {
+                                window.paint_path(p, cat_black);
+                            }
+                            // Smooth curved S-spine silhouette from high hips down to stretched chest
+                            let mut spine = PathBuilder::stroke(px(14.0));
+                            spine.move_to(pt(origin, hip_x, hip_y));
+                            spine.cubic_bezier_to(
+                                pt(origin, chest_x, chest_y),
+                                pt(origin, lerp(hip_x, chest_x, 0.4), hip_y + 6.0),
+                                pt(origin, lerp(hip_x, chest_x, 0.7), chest_y + 3.0),
                             );
+                            if let Ok(p) = spine.build() {
+                                window.paint_path(p, cat_black);
+                            }
+                            // Rounded hip cap
+                            fill_ellipse_rot(window, origin, hip_x, hip_y, 8.5, 8.5, 1.0, 0.0, cat_black);
+                            // Head lifted comfortably above stretched front paws with happy squint!
                             paint_head_and_eyes(
                                 window,
                                 origin,
-                                cx + f * (16.0 + u * 4.0),
-                                foot_y - 18.0 + u * 5.0,
-                                1.0,
-                                0.0,
+                                chest_x + f * 9.0,
+                                chest_y - 11.0,
+                                0.99,
+                                -f * 0.08,
                                 t,
-                                0.7 * u,
+                                0.75 * u,
                                 0.0,
                                 music,
                                 0.0,
