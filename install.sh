@@ -1,28 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-BIN_SRC="$SCRIPT_DIR/nopox-launcher"
-if [[ ! -f "$BIN_SRC" && -f "$SCRIPT_DIR/src-tauri/target/release/nopox-launcher" ]]; then
-  BIN_SRC="$SCRIPT_DIR/src-tauri/target/release/nopox-launcher"
-fi
-ICON_SRC="$SCRIPT_DIR/icon.png"
-if [[ ! -f "$ICON_SRC" && -f "$SCRIPT_DIR/src-tauri/icons/icon.png" ]]; then
-  ICON_SRC="$SCRIPT_DIR/src-tauri/icons/icon.png"
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BIN_SRC="$ROOT_DIR/yoru-gpui/target/release/yoru"
+
+if [ ! -f "$BIN_SRC" ]; then
+  echo "Building Yoru release binary..."
+  cargo build --release --manifest-path "$ROOT_DIR/yoru-gpui/Cargo.toml" -p yoru
 fi
 
-mkdir -p "$HOME/.local/bin" \
-         "$HOME/.local/share/icons/hicolor/256x256/apps" \
-         "$HOME/.local/share/applications"
-
-install -m 755 "$BIN_SRC" "$HOME/.local/bin/nopox-launcher"
-install -m 644 "$ICON_SRC" "$HOME/.local/share/icons/hicolor/256x256/apps/nopox-launcher.png"
-sed "s|^Exec=.*|Exec=$HOME/.local/bin/nopox-launcher|" "$SCRIPT_DIR/nopox-launcher.desktop" \
-  > "$HOME/.local/share/applications/nopox-launcher.desktop"
+install -Dm755 "$BIN_SRC" "$HOME/.local/bin/yoru"
+install -Dm644 "$ROOT_DIR/yoru-gpui/assets/yoru-logo.png" "$HOME/.local/share/icons/hicolor/512x512/apps/yoru.png"
+install -Dm644 "$ROOT_DIR/yoru-gpui/assets/yoru-logo.svg" "$HOME/.local/share/icons/hicolor/scalable/apps/yoru.svg"
+install -Dm644 "$ROOT_DIR/yoru.desktop" "$HOME/.local/share/applications/yoru.desktop"
 
 if command -v update-desktop-database >/dev/null 2>&1; then
-  update-desktop-database "$HOME/.local/share/applications" || true
+  update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 fi
 
-echo "Installed nopoxLauncher to $HOME/.local/bin/nopox-launcher"
-echo "Desktop entry: $HOME/.local/share/applications/nopox-launcher.desktop"
+echo "Yoru installed to ~/.local/bin/yoru"

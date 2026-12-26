@@ -1,53 +1,44 @@
-# Maintainer: nopox <nopox@users.noreply.github.com>
-pkgname=nopox-launcher
-pkgver=0.2.5
+# Maintainer: nopox <nopoxxx@users.noreply.github.com>
+pkgname=yoru
+pkgver=1.0.0
 pkgrel=1
-pkgdesc="Unified dark-glass Linux game launcher for Wayland / niri + iNiR (Steam, Proton/umu, PrismLauncher, aria2c)"
+pkgdesc="Yoru — native Rust GPU game launcher for Linux (GPUI / Vulkan / Wayland)"
 arch=('x86_64')
-url="https://github.com/nopoxxx/nopoxLauncher"
+url="https://github.com/nopoxxx/yoru"
 license=('MIT')
 depends=(
-  'gtk3'
-  'webkit2gtk-4.1'
+  'vulkan-icd-loader'
+  'wayland'
+  'libxkbcommon'
+  'fontconfig'
+  'pipewire'
   'sqlite'
-  'openssl'
-  'libayatana-appindicator'
-)
-makedepends=(
-  'cargo'
-  'nodejs'
-  'pnpm'
 )
 optdepends=(
-  'aria2: built-in torrent & download manager'
-  'gamemode: CPU performance governor when launching games'
-  'gamescope: microcompositor (FSR, HDR, VRR, resolution scaling)'
-  'mangohud: in-game performance overlay'
-  'umu-launcher: run Windows games with GE-Proton / Proton-CachyOS'
-  'winetricks: 1-click DLL & runtime installation via Crash Doctor'
-  'ludusavi: versioned save game backups'
-  'grim: automatic screenshots when unlocking achievements'
-  'wl-clipboard: copy screenshots directly to Wayland clipboard'
-  'prismlauncher: Minecraft modpack integration'
-  '7zip: automatic archive extraction (.zip/.7z)'
-  'unrar: automatic archive extraction (.rar)'
+  'umu-launcher: run Windows games via Proton outside Steam'
+  'gamemode: automatic performance governor for games'
+  'gamescope: micro-compositor for FSR, HDR and resolution scaling'
+  'mangohud: Vulkan/OpenGL performance HUD overlay'
+  'aria2: background downloads and torrent queue'
+  'prismlauncher: native Minecraft instance integration'
+  'ludusavi: automated save game backups'
 )
-options=('!lto')
-source=()
-sha256sums=()
+makedepends=('cargo' 'rust')
+provides=('nopox-launcher')
+replaces=('nopox-launcher')
+source=("$pkgname-$pkgver.tar.gz::https://github.com/nopoxxx/yoru/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
 
 build() {
-  cd "$startdir"
-  pnpm install --frozen-lockfile
-  pnpm build
-  cd src-tauri
-  cargo build --release --locked
+  cd "$srcdir/$pkgname-$pkgver/yoru-gpui"
+  cargo build --release --locked -p yoru
 }
 
 package() {
-  cd "$startdir"
-  install -Dm755 "src-tauri/target/release/nopox-launcher" "$pkgdir/usr/bin/nopox-launcher"
-  install -Dm644 "src-tauri/icons/icon.png" "$pkgdir/usr/share/icons/hicolor/256x256/apps/nopox-launcher.png"
-  sed 's|^Exec=.*|Exec=/usr/bin/nopox-launcher|' "nopox-launcher.desktop" \
-    | install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/nopox-launcher.desktop"
+  cd "$srcdir/$pkgname-$pkgver"
+  install -Dm755 "yoru-gpui/target/release/yoru" "$pkgdir/usr/bin/yoru"
+  install -Dm644 "yoru.desktop" "$pkgdir/usr/share/applications/yoru.desktop"
+  install -Dm644 "yoru-gpui/assets/yoru-logo.png" "$pkgdir/usr/share/icons/hicolor/512x512/apps/yoru.png"
+  install -Dm644 "yoru-gpui/assets/yoru-logo.svg" "$pkgdir/usr/share/icons/hicolor/scalable/apps/yoru.svg"
+  install -Dm644 "LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
