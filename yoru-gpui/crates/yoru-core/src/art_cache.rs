@@ -451,3 +451,140 @@ pub fn prefetch_detail_art(game: Game, events: EventBus) {
         });
     });
 }
+
+static AWACY_CACHE: std::sync::OnceLock<std::sync::Mutex<Option<Vec<serde_json::Value>>>> =
+    std::sync::OnceLock::new();
+
+/// Fetches and caches AreWeAntiCheatYet database (memory + 24h local file)
+/// and looks up compatibility status by Steam AppID or normalized title.
+pub fn fetch_anticheat_info(
+    title: &str,
+    steam_app_id: Option<&str>,
+) -> Option<crate::models::AntiCheatInfo> {
+    let mem_lock = AWACY_CACHE.get_or_init(|| std::sync::Mutex::new(None));
+    let mut list_opt = mem_lock.lock().ok().and_then(|g| g.clone());
+
+    let yoru_cache = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("yoru")
+        .join("awacy_cache.json");
+    let legacy_cache = dirs::data_local_dir()
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("nopox-launcher")
+        .join("awacy_cache.json");
+
+    if list_opt.is_none() {
+        for cache_path in [&yoru_cache, &legacy_cache] {
+            let disk_fresh = std::fs::metadata(cache_path)
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|mt| mt.elapsed().ok())
+                .map(|e| e < std::time::Duration::from_secs(86400 * 3))
+                .unwrap_or(false);
+            if disk_fresh {
+                if let Ok(raw) = std::fs::read_to_string(cache_path) {
+                    if let Ok(parsed) = serde_json::from_str::<Vec<serde_json::Value>>(&raw) {
+                        list_opt = Some(parsed);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    if list_opt.is_none() {
+        if let Ok(rt) = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            let fetched = rt.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .ok()?;
+                let url = "https://raw.githubusercontent.com/AreWeAntiCheatYet/AreWeAntiCheatYet/HEAD/games.json";
+                let resp = client.get(url).send().await.ok()?;
+                if !resp.status().is_success() {
+                    return None;
+                }
+                let text = resp.text().await.ok()?;
+                let parsed = serde_json::from_str::<Vec<serde_json::Value>>(&text).ok()?;
+                if let Some(parent) = yoru_cache.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let _ = std::fs::write(&yoru_cache, &text);
+                Some(parsed)
+            });
+            list_opt = fetched;
+        }
+    }
+
+    let entries = list_opt?;
+    if let Ok(mut guard) = mem_lock.lock() {
+        if guard.is_none() {
+            *guard = Some(entries.clone());
+        }
+    }
+
+    let app_id_clean = steam_app_id.map(str::trim).filter(|s| !s.is_empty());
+    let norm_title: String = title
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .collect();
+
+    let found = entries
+        .iter()
+        .find(|item| {
+            if let Some(aid) = app_id_clean {
+                if let Some(sid) = item
+                    .get("storeIds")
+                    .and_then(|s| s.get("steam"))
+                    .and_then(|v| v.as_str())
+                {
+                    if sid.trim() == aid {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
+        .or_else(|| {
+            if norm_title.len() < 3 {
+                return None;
+            }
+            entries.iter().find(|item| {
+                let Some(name) = item.get("name").and_then(|v| v.as_str()) else {
+                    return false;
+                };
+                let norm: String = name
+                    .to_lowercase()
+                    .chars()
+                    .filter(|c| c.is_alphanumeric())
+                    .collect();
+                norm == norm_title
+            })
+        })?;
+
+    Some(crate::models::AntiCheatInfo {
+        status: found
+            .get("status")
+            .and_then(|v| v.as_str())
+            .unwrap_or("Unknown")
+            .to_string(),
+        anticheats: found
+            .get("anticheats")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(str::to_string))
+                    .collect()
+            })
+            .unwrap_or_default(),
+        reference: found
+            .get("reference")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(str::to_string),
+    })
+}

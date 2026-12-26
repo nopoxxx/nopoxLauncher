@@ -32,11 +32,12 @@ use yoru_core::events::{EventBus, YoruEvent};
 use yoru_core::git_sync;
 use yoru_core::importers::{prism, steam};
 use yoru_core::mangohud;
+use chrono::Datelike;
 use yoru_core::models::{
-    AchievementItem, AppSettings, Aria2Status, Collection, DiskLibraryInfo, DownloadSource,
-    ExternalLauncherGame, Game, GitSyncStatus, GlobalStats, HydraDownloadEntry, InirPalette,
-    MangoHudConfig, PlaySession, PrismInstance, SaveBackupEntry, ShaderCacheEntry, SteamNewsItem,
-    StorageBreakdown,
+    AchievementItem, AntiCheatInfo, AppSettings, Aria2Status, Collection, DiskLibraryInfo,
+    DownloadSource, ExternalLauncherGame, Game, GitSyncStatus, GlobalStats, HydraDownloadEntry,
+    InirPalette, MangoHudConfig, PlaySession, PrismInstance, SaveBackupEntry, ShaderCacheEntry,
+    SteamNewsItem, StorageBreakdown,
 };
 use yoru_core::prefix_tools;
 use yoru_core::runners::{
@@ -147,6 +148,7 @@ struct YoruApp {
     game_sessions: Vec<PlaySession>,
     game_news: Vec<SteamNewsItem>,
     news_loaded_at: Option<Instant>,
+    game_anticheat: Option<AntiCheatInfo>,
 
     // Mathematical Cat Mascot State (continuous spring targets)
     mascot_enabled: bool,
@@ -172,6 +174,8 @@ struct YoruApp {
     proton_dl_progress: Arc<std::sync::Mutex<Option<(String, u64, u64, String)>>>,
     global_stats: Option<GlobalStats>,
     mangohud_cfg: MangoHudConfig,
+    mangohud_pos_open: bool,
+    wrapped_open: bool,
     storage_breakdown: Option<StorageBreakdown>,
     git_status: GitSyncStatus,
     settings_focus: Option<usize>,
@@ -334,6 +338,7 @@ impl YoruApp {
             game_sessions: Vec::new(),
             game_news: Vec::new(),
             news_loaded_at: None,
+            game_anticheat: None,
             mascot_enabled: true,
             mascot_bubbles: true,
             pet_t: 0.0,
@@ -354,6 +359,8 @@ impl YoruApp {
             proton_dl_progress: Arc::new(std::sync::Mutex::new(None)),
             global_stats,
             mangohud_cfg,
+            mangohud_pos_open: false,
+            wrapped_open: false,
             storage_breakdown: None,
             git_status,
             settings_focus: None,
@@ -953,9 +960,32 @@ impl YoruApp {
             .unwrap_or_default();
         self.game_news.clear();
         self.news_loaded_at = None;
+        self.game_anticheat = None;
         self.apply_ambient_for_game(Some(game));
         self.trigger_page_transition();
         art_cache::prefetch_detail_art(game.clone(), self.events.clone());
+
+        // Async AreWeAntiCheatYet lookup (memory + 24h local cache)
+        {
+            let gid_ac = game.id.clone();
+            let title_ac = game.title.clone();
+            let aid_ac = game.steam_app_id.clone();
+            let bg_ac = cx.background_executor().clone();
+            cx.spawn(async move |view, cx| {
+                let info = bg_ac
+                    .spawn(async move {
+                        art_cache::fetch_anticheat_info(&title_ac, aid_ac.as_deref())
+                    })
+                    .await;
+                let _ = view.update(cx, |app, cx| {
+                    if app.selected_game_id.as_deref() == Some(gid_ac.as_str()) {
+                        app.game_anticheat = info;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
 
         if let Some(aid) = game.steam_app_id.clone().filter(|s| !s.trim().is_empty()) {
             let gid_expected = game.id.clone();
@@ -3158,6 +3188,75 @@ impl YoruApp {
                         .child(tier_label),
                 );
 
+            if let Some(ref ac) = self.game_anticheat {
+                let (ac_status_ru, ac_col, ac_bg, ac_border) = match ac.status.to_lowercase().as_str()
+                {
+                    "supported" => (
+                        "Поддерживается",
+                        rgb(0x6ee7b7),
+                        rgba(0x10b98126),
+                        rgba(0x10b98166),
+                    ),
+                    "running" => (
+                        "Работает",
+                        rgb(0x86efac),
+                        rgba(0x22c55e24),
+                        rgba(0x22c55e60),
+                    ),
+                    "planned" => (
+                        "Планируется",
+                        rgb(0x93c5fd),
+                        rgba(0x3b82f626),
+                        rgba(0x3b82f666),
+                    ),
+                    "denied" => (
+                        "Заблокирован",
+                        rgb(0xfca5a5),
+                        rgba(0xef444426),
+                        rgba(0xef444466),
+                    ),
+                    "broken" => (
+                        "Не работает",
+                        rgb(0xfdba74),
+                        rgba(0xf9731626),
+                        rgba(0xf9731666),
+                    ),
+                    _ => (
+                        ac.status.as_str(),
+                        rgb(0x9ea5bd),
+                        rgba(0xffffff0f),
+                        rgba(0xffffff24),
+                    ),
+                };
+                let ac_name = if ac.anticheats.is_empty() {
+                    "Античит".to_string()
+                } else {
+                    ac.anticheats.join(", ")
+                };
+                link_row = link_row.child(
+                    div()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_xl()
+                        .bg(ac_bg)
+                        .border_1()
+                        .border_color(ac_border)
+                        .flex()
+                        .items_center()
+                        .gap_1p5()
+                        .text_xs()
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(ac_col)
+                        .child(
+                            svg()
+                                .path("icons/shield-check.svg")
+                                .size(px(14.0))
+                                .text_color(ac_col),
+                        )
+                        .child(format!("{ac_name}: {ac_status_ru}")),
+                );
+            }
+
             for (lbl, url) in links {
                 link_row = link_row.child(
                     div()
@@ -3237,60 +3336,6 @@ impl YoruApp {
                         .child(desc.clone()),
                 );
             }
-        }
-
-        // 5. Compact Tags Row (exact v0.2.5)
-        {
-            let mut tags_row = div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .mr_1()
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child(
-                            svg()
-                                .path("icons/tag.svg")
-                                .size(px(13.0))
-                                .text_color(t.text_secondary),
-                        )
-                        .child("Теги:"),
-                );
-            for tg in &game.tags {
-                tags_row = tags_row.child(
-                    div()
-                        .px_2p5()
-                        .py_1()
-                        .rounded_lg()
-                        .bg(glass_pill_bg)
-                        .border_1()
-                        .border_color(t.border_subtle)
-                        .text_xs()
-                        .text_color(t.text_primary)
-                        .child(tg.clone()),
-                );
-            }
-            if game.tags.is_empty() {
-                tags_row = tags_row.child(
-                    div()
-                        .px_2p5()
-                        .py_1()
-                        .rounded_lg()
-                        .bg(rgba(0x00000040))
-                        .border_1()
-                        .border_color(rgba(0xffffff1a))
-                        .text_xs()
-                        .text_color(t.text_secondary)
-                        .child("Добавить тег..."),
-                );
-            }
-            body = body.child(tags_row);
         }
 
         // 6. 2-Column Main Content (Left 2/3 | Right 1/3 — exact v0.2.5 grid-cols-3)
@@ -4455,10 +4500,31 @@ impl YoruApp {
             }
         }
 
+        // Auto-show Yoru Wrapped only at end of month (last 3 days) or end of year (Dec 25..31)
+        let today = chrono::Local::now().date_naive();
+        let next_month = if today.month() == 12 {
+            chrono::NaiveDate::from_ymd_opt(today.year() + 1, 1, 1)
+        } else {
+            chrono::NaiveDate::from_ymd_opt(today.year(), today.month() + 1, 1)
+        };
+        let days_in_month = next_month
+            .and_then(|d| d.pred_opt())
+            .map(|d| d.day())
+            .unwrap_or(30);
+        let is_year_end = today.month() == 12 && today.day() >= 25;
+        let is_month_end = today.day() + 2 >= days_in_month;
+        let show_wrapped_btn = is_year_end || is_month_end;
+        let wrapped_label = if is_year_end {
+            format!("Yoru Wrapped {}", today.year())
+        } else {
+            "Итоги месяца".to_string()
+        };
+
         // Sticky Header + max-w-6xl Centered Scrollable Body (1:1 with StatsView.svelte)
         div()
             .flex_1()
             .h_full()
+            .relative()
             .flex()
             .flex_col()
             .overflow_hidden()
@@ -4491,7 +4557,36 @@ impl YoruApp {
                                     .text_color(t.text_primary)
                                     .child("Статистика и активность"),
                             ),
-                    ),
+                    )
+                    .when(show_wrapped_btn, |el| {
+                        el.child(
+                            div()
+                                .id("stats-wrapped-btn")
+                                .px_4()
+                                .py_2()
+                                .rounded_full()
+                                .cursor_pointer()
+                                .bg(t.primary)
+                                .hover(|s| s.opacity(0.9))
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_xs()
+                                .font_weight(gpui::FontWeight::BOLD)
+                                .text_color(t.on_primary)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.wrapped_open = true;
+                                    cx.notify();
+                                }))
+                                .child(
+                                    svg()
+                                        .path("icons/sparkles.svg")
+                                        .size(px(14.0))
+                                        .text_color(t.on_primary),
+                                )
+                                .child(wrapped_label.clone()),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -7811,18 +7906,178 @@ impl Render for YoruApp {
                             .pt(px(slide_y))
                             .opacity(ease)
                             .child(main_content),
-                    )
-                    .when(
-                        self.settings.audio_wave_enabled && self.running_ids.is_empty(),
-                        |el| {
-                            el.child(vibe::render_bezier_audio_wave(
-                                self.audio_bands.clone(),
-                                self.started_at.elapsed().as_secs_f32(),
-                                &self.theme,
-                            ))
-                        },
+                    ),
+            )
+            .when(
+                self.settings.audio_wave_enabled && self.running_ids.is_empty(),
+                |el| {
+                    el.child(vibe::render_bezier_audio_wave(
+                        self.audio_bands.clone(),
+                        self.started_at.elapsed().as_secs_f32(),
+                        &self.theme,
+                    ))
+                },
+            );
+
+        // Yoru Wrapped summary modal (shown when opened at month-end / year-end)
+        if self.wrapped_open {
+            let total_sec: i64 = self.games.iter().map(|g| g.total_playtime_sec).sum();
+            let mut top5: Vec<_> = self.games.iter().filter(|g| g.total_playtime_sec > 0).collect();
+            top5.sort_by(|a, b| b.total_playtime_sec.cmp(&a.total_playtime_sec));
+            let top5: Vec<(String, String)> = top5
+                .into_iter()
+                .take(5)
+                .map(|g| (g.title.clone(), format_playtime(g.total_playtime_sec)))
+                .collect();
+            let sess_cnt = self
+                .global_stats
+                .as_ref()
+                .map(|s| s.total_sessions)
+                .unwrap_or(0);
+            root = root.child(
+                div()
+                    .id("wrapped-backdrop")
+                    .absolute()
+                    .inset_0()
+                    .bg(rgba(0x05060ccc))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.wrapped_open = false;
+                        cx.notify();
+                    }))
+                    .child(
+                        div()
+                            .w(px(520.0))
+                            .p_6()
+                            .rounded_2xl()
+                            .bg(t.surface_container)
+                            .border_1()
+                            .border_color(t.primary_alpha(0.45))
+                            .flex()
+                            .flex_col()
+                            .gap_4()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .text_xl()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(t.text_primary)
+                                            .child(
+                                                svg()
+                                                    .path("icons/sparkles.svg")
+                                                    .size(px(20.0))
+                                                    .text_color(t.primary),
+                                            )
+                                            .child("Yoru Wrapped"),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("wrapped-close")
+                                            .px_3()
+                                            .py_1()
+                                            .rounded_lg()
+                                            .cursor_pointer()
+                                            .bg(rgba(0xffffff12))
+                                            .text_xs()
+                                            .text_color(t.text_secondary)
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.wrapped_open = false;
+                                                cx.notify();
+                                            }))
+                                            .child("Закрыть"),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_3()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .p_4()
+                                            .rounded_xl()
+                                            .bg(rgba(0x00000040))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().text_xs().text_color(t.text_secondary).child("Всего наиграно"))
+                                            .child(
+                                                div()
+                                                    .text_xl()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.primary)
+                                                    .child(format_playtime(total_sec)),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .p_4()
+                                            .rounded_xl()
+                                            .bg(rgba(0x00000040))
+                                            .flex()
+                                            .flex_col()
+                                            .gap_1()
+                                            .child(div().text_xs().text_color(t.text_secondary).child("Игр / Сессий"))
+                                            .child(
+                                                div()
+                                                    .text_xl()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.text_primary)
+                                                    .child(format!("{} / {}", self.games.len(), sess_cnt)),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .text_color(t.text_secondary)
+                                            .child("ТОП-5 ИГР"),
+                                    )
+                                    .children(top5.into_iter().enumerate().map(|(i, (title, pt))| {
+                                        div()
+                                            .px_3p5()
+                                            .py_2()
+                                            .rounded_xl()
+                                            .bg(rgba(0x00000038))
+                                            .flex()
+                                            .items_center()
+                                            .justify_between()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                                    .text_color(t.text_primary)
+                                                    .child(format!("{}. {title}", i + 1)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .font_weight(gpui::FontWeight::BOLD)
+                                                    .text_color(t.primary)
+                                                    .child(pt),
+                                            )
+                                    })),
+                            ),
                     ),
             );
+        }
 
         // Card Right-Click Context Menu
         if let Some((ref cid, mx, my)) = self.ctx_menu.clone() {

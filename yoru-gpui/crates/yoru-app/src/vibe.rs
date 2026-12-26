@@ -103,7 +103,27 @@ fn paint_snow(window: &mut Window, ox: f32, oy: f32, w: f32, h: f32, t: f32) {
         let y = (seed_y * h + t * speed) % (h + 20.0) - 10.0;
         let x = (seed_x * w + (t * sway_freq + i as f32).sin() * sway_amp).rem_euclid(w);
         let alpha = 0.16 + hash01(i, 7) * 0.34;
-        paint_disc(window, ox + x, oy + y, radius, hsla(0.60, 0.25, 0.95, alpha));
+        let cx = ox + x;
+        let cy = oy + y;
+        let color = hsla(0.60, 0.25, 0.95, alpha);
+
+        // Mix crisp 6-ray star snowflakes (*) with soft circular flakes (like nopoxLauncher)
+        if i % 3 == 0 {
+            let r = 3.8 + hash01(i, 8) * 3.4;
+            let base_ang = t * (0.25 + hash01(i, 9) * 0.35) + i as f32;
+            let mut pb = PathBuilder::stroke(px(1.15));
+            for arm in 0..3 {
+                let a = base_ang + arm as f32 * (std::f32::consts::PI / 3.0);
+                let (ca, sa) = (a.cos(), a.sin());
+                pb.move_to(point(px(cx - ca * r), px(cy - sa * r)));
+                pb.line_to(point(px(cx + ca * r), px(cy + sa * r)));
+            }
+            if let Ok(path) = pb.build() {
+                window.paint_path(path, color);
+            }
+        } else {
+            paint_disc(window, cx, cy, radius, color);
+        }
     }
 }
 

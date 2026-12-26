@@ -1,7 +1,7 @@
 use crate::{format_bytes, YoruApp};
 use gpui::{
-    div, linear_color_stop, linear_gradient, prelude::*, px, relative, rgb, rgba, svg, Context,
-    SharedString,
+    canvas, div, linear_color_stop, linear_gradient, point, prelude::*, px, relative, rgb, rgba,
+    svg, Context, PathBuilder, SharedString,
 };
 use yoru_core::importers::external;
 use yoru_core::runners::{
@@ -732,10 +732,46 @@ impl YoruApp {
                     ("bottom-left", "Bottom Left"),
                     ("bottom-right", "Bottom Right"),
                 ];
-                let fps_stops = [0_u32, 60, 120, 144, 165, 240];
-                let font_stops = [14_u32, 16, 18, 20, 24, 28, 32];
-                let alpha_stops = [0.0_f32, 0.25, 0.45, 0.65, 0.85, 1.0];
-                let corner_stops = [0_u32, 4, 8, 10, 14, 18];
+                let cur_pos_lbl = positions
+                    .iter()
+                    .find(|(id, _)| *id == m.position)
+                    .map(|(_, lbl)| *lbl)
+                    .unwrap_or("Top Left");
+                let fps_stops = [0_u32, 30, 60, 75, 90, 120, 144, 165, 240];
+                let font_stops = [14_u32, 16, 18, 20, 22, 24, 28, 32];
+                let alpha_stops = [0.0_f32, 0.15, 0.30, 0.45, 0.60, 0.75, 0.90, 1.0];
+                let corner_stops = [0_u32, 2, 4, 6, 8, 10, 14, 18];
+
+                let fps_idx = fps_stops
+                    .iter()
+                    .position(|&v| v == m.fps_limit)
+                    .unwrap_or(0);
+                let fps_pct = fps_idx as f32 / (fps_stops.len() - 1) as f32;
+                let font_idx = font_stops
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, &v)| v.abs_diff(m.font_size))
+                    .map(|(i, _)| i)
+                    .unwrap_or(3);
+                let font_pct = font_idx as f32 / (font_stops.len() - 1) as f32;
+                let alpha_idx = alpha_stops
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        ((*a - m.background_alpha).abs())
+                            .partial_cmp(&((*b - m.background_alpha).abs()))
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .map(|(i, _)| i)
+                    .unwrap_or(3);
+                let alpha_pct = alpha_idx as f32 / (alpha_stops.len() - 1) as f32;
+                let corner_idx = corner_stops
+                    .iter()
+                    .enumerate()
+                    .min_by_key(|(_, &v)| v.abs_diff(m.round_corners))
+                    .map(|(i, _)| i)
+                    .unwrap_or(5);
+                let corner_pct = corner_idx as f32 / (corner_stops.len() - 1) as f32;
 
                 let mh_left = div()
                     .flex_1()
@@ -797,14 +833,16 @@ impl YoruApp {
                             .border_color(rgba(0xffffff1a))
                             .flex()
                             .flex_col()
-                            .gap_3p5()
+                            .gap_4()
                             .child(
                                 div()
                                     .flex()
-                                    .gap_4()
+                                    .gap_5()
                                     .child(
+                                        // Dropdown Position selector (matching nopoxLauncher)
                                         div()
                                             .flex_1()
+                                            .relative()
                                             .flex()
                                             .flex_col()
                                             .gap_1p5()
@@ -814,42 +852,102 @@ impl YoruApp {
                                                     .text_color(t.text_secondary)
                                                     .child("Позиция на экране"),
                                             )
-                                            .child(div().flex().flex_wrap().gap_1p5().children(
-                                                positions.into_iter().map(|(id, lbl)| {
-                                                    let active = m.position == id;
+                                            .child(
+                                                div()
+                                                    .id("mh-pos-trigger")
+                                                    .px_3p5()
+                                                    .py_2()
+                                                    .rounded_xl()
+                                                    .cursor_pointer()
+                                                    .bg(rgba(0x00000040))
+                                                    .border_1()
+                                                    .border_color(if self.mangohud_pos_open {
+                                                        t.primary
+                                                    } else {
+                                                        rgba(0xffffff1a).into()
+                                                    })
+                                                    .hover(|s| s.border_color(t.primary))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_between()
+                                                    .text_xs()
+                                                    .text_color(t.text_primary)
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.mangohud_pos_open =
+                                                            !this.mangohud_pos_open;
+                                                        cx.notify();
+                                                    }))
+                                                    .child(cur_pos_lbl)
+                                                    .child(
+                                                        div()
+                                                            .text_color(t.text_secondary)
+                                                            .child(if self.mangohud_pos_open {
+                                                                "▴"
+                                                            } else {
+                                                                "▾"
+                                                            }),
+                                                    ),
+                                            )
+                                            .when(self.mangohud_pos_open, |el| {
+                                                el.child(
                                                     div()
-                                                        .id(SharedString::from(format!("mh-pos-{id}")))
-                                                        .px_2p5()
-                                                        .py_1()
-                                                        .rounded_lg()
-                                                        .cursor_pointer()
-                                                        .text_xs()
-                                                        .bg(if active {
-                                                            t.primary_alpha(0.24)
-                                                        } else {
-                                                            rgba(0x00000040).into()
-                                                        })
+                                                        .absolute()
+                                                        .top(px(62.0))
+                                                        .left_0()
+                                                        .right_0()
+                                                        .p_1()
+                                                        .rounded_xl()
+                                                        .bg(t.surface_container)
                                                         .border_1()
-                                                        .border_color(if active {
-                                                            t.primary
-                                                        } else {
-                                                            rgba(0xffffff18).into()
-                                                        })
-                                                        .text_color(t.text_primary)
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.mangohud_cfg.position = id.to_string();
-                                                            cx.notify();
-                                                        }))
-                                                        .child(lbl)
-                                                }),
-                                            )),
+                                                        .border_color(t.border_subtle)
+                                                        .shadow_lg()
+                                                        .flex()
+                                                        .flex_col()
+                                                        .gap_0p5()
+                                                        .children(positions.into_iter().map(
+                                                            |(id, lbl)| {
+                                                                let active = m.position == id;
+                                                                div()
+                                                                    .id(SharedString::from(
+                                                                        format!("mh-pos-{id}"),
+                                                                    ))
+                                                                    .px_3()
+                                                                    .py_1p5()
+                                                                    .rounded_lg()
+                                                                    .cursor_pointer()
+                                                                    .text_xs()
+                                                                    .bg(if active {
+                                                                        t.primary_alpha(0.24)
+                                                                    } else {
+                                                                        rgba(0x00000000).into()
+                                                                    })
+                                                                    .hover(|s| {
+                                                                        s.bg(rgba(0xffffff12))
+                                                                    })
+                                                                    .text_color(t.text_primary)
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            this.mangohud_cfg
+                                                                                .position =
+                                                                                id.to_string();
+                                                                            this.mangohud_pos_open =
+                                                                                false;
+                                                                            cx.notify();
+                                                                        },
+                                                                    ))
+                                                                    .child(lbl)
+                                                            },
+                                                        )),
+                                                )
+                                            }),
                                     )
                                     .child(
+                                        // Smooth continuous FPS Limit slider with round thumb
                                         div()
                                             .flex_1()
                                             .flex()
                                             .flex_col()
-                                            .gap_1p5()
+                                            .gap_2()
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -860,77 +958,161 @@ impl YoruApp {
                                                         format!("FPS Limit ({})", m.fps_limit)
                                                     }),
                                             )
-                                            .child(div().flex().items_center().gap_1().children(
-                                                fps_stops.into_iter().map(|lim| {
-                                                    let filled = lim <= m.fps_limit;
-                                                    let cur = lim == m.fps_limit;
-                                                    div()
-                                                        .id(SharedString::from(format!("mh-fps-{lim}")))
-                                                        .flex_1()
-                                                        .h(px(if cur { 14.0 } else { 8.0 }))
-                                                        .rounded_full()
-                                                        .cursor_pointer()
-                                                        .bg(if cur {
-                                                            t.primary
-                                                        } else if filled && m.fps_limit > 0 {
-                                                            t.primary_alpha(0.5)
-                                                        } else {
-                                                            t.surface_high
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.mangohud_cfg.fps_limit = lim;
-                                                            cx.notify();
-                                                        }))
-                                                }),
-                                            )),
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .h(px(22.0))
+                                                    .w_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(rgba(0xffffff1c)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .w(relative(fps_pct))
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(t.primary),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(relative(fps_pct))
+                                                            .ml(px(-8.0))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_full()
+                                                            .bg(rgb(0xf4f4f8))
+                                                            .shadow_md(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .flex()
+                                                            .children(fps_stops.into_iter().map(
+                                                                |lim| {
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!(
+                                                                                "mh-fps-{lim}"
+                                                                            ),
+                                                                        ))
+                                                                        .flex_1()
+                                                                        .h_full()
+                                                                        .cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                this.mangohud_cfg
+                                                                                    .fps_limit =
+                                                                                    lim;
+                                                                                cx.notify();
+                                                                            },
+                                                                        ))
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
                                     ),
                             )
                             .child(
                                 div()
                                     .flex()
-                                    .gap_4()
+                                    .gap_5()
                                     .child(
+                                        // Smooth Font Size slider with round thumb
                                         div()
                                             .flex_1()
                                             .flex()
                                             .flex_col()
-                                            .gap_1p5()
+                                            .gap_2()
                                             .child(
                                                 div()
                                                     .text_xs()
                                                     .text_color(t.text_secondary)
-                                                    .child(format!("Размер шрифта ({}px)", m.font_size)),
+                                                    .child(format!(
+                                                        "Размер шрифта ({}px)",
+                                                        m.font_size
+                                                    )),
                                             )
-                                            .child(div().flex().items_center().gap_1().children(
-                                                font_stops.into_iter().map(|fs| {
-                                                    let cur = fs == m.font_size;
-                                                    let filled = fs <= m.font_size;
-                                                    div()
-                                                        .id(SharedString::from(format!("mh-fs-{fs}")))
-                                                        .flex_1()
-                                                        .h(px(if cur { 14.0 } else { 8.0 }))
-                                                        .rounded_full()
-                                                        .cursor_pointer()
-                                                        .bg(if cur {
-                                                            t.primary
-                                                        } else if filled {
-                                                            t.primary_alpha(0.5)
-                                                        } else {
-                                                            t.surface_high
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.mangohud_cfg.font_size = fs;
-                                                            cx.notify();
-                                                        }))
-                                                }),
-                                            )),
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .h(px(22.0))
+                                                    .w_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(rgba(0xffffff1c)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .w(relative(font_pct))
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(t.primary),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(relative(font_pct))
+                                                            .ml(px(-8.0))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_full()
+                                                            .bg(rgb(0xf4f4f8))
+                                                            .shadow_md(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .flex()
+                                                            .children(font_stops.into_iter().map(
+                                                                |fs| {
+                                                                    div()
+                                                                        .id(SharedString::from(
+                                                                            format!("mh-fs-{fs}"),
+                                                                        ))
+                                                                        .flex_1()
+                                                                        .h_full()
+                                                                        .cursor_pointer()
+                                                                        .on_click(cx.listener(
+                                                                            move |this, _, _, cx| {
+                                                                                this.mangohud_cfg
+                                                                                    .font_size = fs;
+                                                                                cx.notify();
+                                                                            },
+                                                                        ))
+                                                                },
+                                                            )),
+                                                    ),
+                                            ),
                                     )
                                     .child(
+                                        // Smooth Background Alpha slider with round thumb
                                         div()
                                             .flex_1()
                                             .flex()
                                             .flex_col()
-                                            .gap_1p5()
+                                            .gap_2()
                                             .child(
                                                 div()
                                                     .text_xs()
@@ -940,66 +1122,152 @@ impl YoruApp {
                                                         m.background_alpha * 100.0
                                                     )),
                                             )
-                                            .child(div().flex().items_center().gap_1().children(
-                                                alpha_stops.into_iter().enumerate().map(|(i, a)| {
-                                                    let cur = (a - m.background_alpha).abs() < 0.08;
-                                                    let filled = a <= m.background_alpha + 0.05;
-                                                    div()
-                                                        .id(SharedString::from(format!("mh-al-{i}")))
-                                                        .flex_1()
-                                                        .h(px(if cur { 14.0 } else { 8.0 }))
-                                                        .rounded_full()
-                                                        .cursor_pointer()
-                                                        .bg(if cur {
-                                                            t.primary
-                                                        } else if filled {
-                                                            t.primary_alpha(0.5)
-                                                        } else {
-                                                            t.surface_high
-                                                        })
-                                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.mangohud_cfg.background_alpha = a;
-                                                            cx.notify();
-                                                        }))
-                                                }),
-                                            )),
+                                            .child(
+                                                div()
+                                                    .relative()
+                                                    .h(px(22.0))
+                                                    .w_full()
+                                                    .flex()
+                                                    .items_center()
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .right_0()
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(rgba(0xffffff1c)),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left_0()
+                                                            .w(relative(alpha_pct))
+                                                            .h(px(5.0))
+                                                            .rounded_full()
+                                                            .bg(t.primary),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .left(relative(alpha_pct))
+                                                            .ml(px(-8.0))
+                                                            .w(px(16.0))
+                                                            .h(px(16.0))
+                                                            .rounded_full()
+                                                            .bg(rgb(0xf4f4f8))
+                                                            .shadow_md(),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .absolute()
+                                                            .inset_0()
+                                                            .flex()
+                                                            .children(
+                                                                alpha_stops
+                                                                    .into_iter()
+                                                                    .enumerate()
+                                                                    .map(|(i, a)| {
+                                                                        div()
+                                                                            .id(SharedString::from(
+                                                                                format!(
+                                                                                    "mh-al-{i}"
+                                                                                ),
+                                                                            ))
+                                                                            .flex_1()
+                                                                            .h_full()
+                                                                            .cursor_pointer()
+                                                                            .on_click(cx.listener(
+                                                                                move |this,
+                                                                                      _,
+                                                                                      _,
+                                                                                      cx| {
+                                                                                    this.mangohud_cfg
+                                                                                        .background_alpha = a;
+                                                                                    cx.notify();
+                                                                                },
+                                                                            ))
+                                                                    }),
+                                                            ),
+                                                    ),
+                                            ),
                                     ),
                             )
                             .child(
+                                // Smooth Corner Radius slider with round thumb
                                 div()
                                     .w(relative(0.48))
                                     .flex()
                                     .flex_col()
-                                    .gap_1p5()
+                                    .gap_2()
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(t.text_secondary)
-                                            .child(format!("Скругление углов ({}px)", m.round_corners)),
+                                            .child(format!(
+                                                "Скругление углов ({}px)",
+                                                m.round_corners
+                                            )),
                                     )
-                                    .child(div().flex().items_center().gap_1().children(
-                                        corner_stops.into_iter().map(|rc| {
-                                            let cur = rc == m.round_corners;
-                                            let filled = rc <= m.round_corners;
-                                            div()
-                                                .id(SharedString::from(format!("mh-rc-{rc}")))
-                                                .flex_1()
-                                                .h(px(if cur { 14.0 } else { 8.0 }))
-                                                .rounded_full()
-                                                .cursor_pointer()
-                                                .bg(if cur {
-                                                    t.primary
-                                                } else if filled {
-                                                    t.primary_alpha(0.5)
-                                                } else {
-                                                    t.surface_high
-                                                })
-                                                .on_click(cx.listener(move |this, _, _, cx| {
-                                                    this.mangohud_cfg.round_corners = rc;
-                                                    cx.notify();
-                                                }))
-                                        }),
-                                    )),
+                                    .child(
+                                        div()
+                                            .relative()
+                                            .h(px(22.0))
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .right_0()
+                                                    .h(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(rgba(0xffffff1c)),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left_0()
+                                                    .w(relative(corner_pct))
+                                                    .h(px(5.0))
+                                                    .rounded_full()
+                                                    .bg(t.primary),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .left(relative(corner_pct))
+                                                    .ml(px(-8.0))
+                                                    .w(px(16.0))
+                                                    .h(px(16.0))
+                                                    .rounded_full()
+                                                    .bg(rgb(0xf4f4f8))
+                                                    .shadow_md(),
+                                            )
+                                            .child(
+                                                div()
+                                                    .absolute()
+                                                    .inset_0()
+                                                    .flex()
+                                                    .children(corner_stops.into_iter().map(|rc| {
+                                                        div()
+                                                            .id(SharedString::from(format!(
+                                                                "mh-rc-{rc}"
+                                                            )))
+                                                            .flex_1()
+                                                            .h_full()
+                                                            .cursor_pointer()
+                                                            .on_click(cx.listener(
+                                                                move |this, _, _, cx| {
+                                                                    this.mangohud_cfg
+                                                                        .round_corners = rc;
+                                                                    cx.notify();
+                                                                },
+                                                            ))
+                                                    })),
+                                            ),
+                                    ),
                             ),
                     );
 
@@ -1078,9 +1346,39 @@ impl YoruApp {
                         div()
                             .mt_1()
                             .w_full()
-                            .h(px(2.0))
-                            .rounded_full()
-                            .bg(rgb(0x34d399)),
+                            .h(px(16.0))
+                            .child(
+                                canvas(
+                                    |_, _, _| {},
+                                    move |bounds, _, window, _| {
+                                        let w: f32 = bounds.size.width.into();
+                                        let h: f32 = bounds.size.height.into();
+                                        if w <= 2.0 || h <= 2.0 {
+                                            return;
+                                        }
+                                        let ox: f32 = bounds.origin.x.into();
+                                        let oy: f32 = bounds.origin.y.into();
+                                        let samples: [f32; 16] = [
+                                            0.52, 0.48, 0.55, 0.44, 0.50, 0.58, 0.46, 0.51,
+                                            0.35, 0.48, 0.54, 0.49, 0.52, 0.46, 0.50, 0.48,
+                                        ];
+                                        let mut pb = PathBuilder::stroke(px(1.6));
+                                        for (i, &v) in samples.iter().enumerate() {
+                                            let x = ox + (i as f32 / (samples.len() - 1) as f32) * w;
+                                            let y = oy + v * h;
+                                            if i == 0 {
+                                                pb.move_to(point(px(x), px(y)));
+                                            } else {
+                                                pb.line_to(point(px(x), px(y)));
+                                            }
+                                        }
+                                        if let Ok(path) = pb.build() {
+                                            window.paint_path(path, rgb(0x34d399));
+                                        }
+                                    },
+                                )
+                                .size_full(),
+                            ),
                     );
                 }
 
