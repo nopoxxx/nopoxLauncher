@@ -6,6 +6,7 @@ mod splash;
 mod theme;
 mod tools_view;
 mod tray;
+mod ui;
 mod vibe;
 
 use assets::{EmbeddedSprites, YoruAssets};
@@ -137,6 +138,12 @@ struct YoruApp {
     mangohud_pos_anim_t: f32,
     wrapped_anim_t: f32,
     ctx_menu_anim_t: f32,
+    sidebar_pill_y: f32,
+    sidebar_pill_op: f32,
+    tools_pill_x: f32,
+    tools_pill_w: f32,
+    dl_pill_x: f32,
+    dl_pill_w: f32,
     pill_anim: std::cell::RefCell<HashMap<String, (f32, f32)>>,
     smart_filter: SmartFilter,
 
@@ -341,6 +348,12 @@ impl YoruApp {
             mangohud_pos_anim_t: 0.0,
             wrapped_anim_t: 0.0,
             ctx_menu_anim_t: 0.0,
+            sidebar_pill_y: 0.0,
+            sidebar_pill_op: 1.0,
+            tools_pill_x: 0.0,
+            tools_pill_w: 92.0,
+            dl_pill_x: 0.0,
+            dl_pill_w: 122.0,
             pill_anim: std::cell::RefCell::new(HashMap::new()),
             smart_filter: SmartFilter::default(),
             aria2_status: None,
@@ -533,6 +546,51 @@ impl YoruApp {
                     *cur += d * pill_alpha;
                 }
             }
+        }
+        // 240Hz physically sliding active indicators (Sidebar, Tools tabs, Downloads tabs)
+        let slide_alpha = 1.0 - (-dt * 16.0).exp();
+        let sb_tgt_y = match self.section {
+            NavSection::Library => 0.0,
+            NavSection::Stats => 42.0,
+            NavSection::Downloads => 84.0,
+            NavSection::Tools => 126.0,
+            NavSection::Settings => 168.0,
+        };
+        let sb_tgt_op = if self.selected_collection_id.is_none() { 1.0 } else { 0.0 };
+        self.sidebar_pill_y += (sb_tgt_y - self.sidebar_pill_y) * slide_alpha;
+        if (self.sidebar_pill_y - sb_tgt_y).abs() < 0.1 {
+            self.sidebar_pill_y = sb_tgt_y;
+        }
+        self.sidebar_pill_op += (sb_tgt_op - self.sidebar_pill_op) * slide_alpha;
+
+        let (tt_x, tt_w) = match self.active_tool_tab {
+            "mangohud" => (96.0, 116.0),
+            "shaders" => (216.0, 112.0),
+            "storage" => (332.0, 152.0),
+            "import" => (488.0, 158.0),
+            _ => (0.0, 92.0),
+        };
+        self.tools_pill_x += (tt_x - self.tools_pill_x) * slide_alpha;
+        self.tools_pill_w += (tt_w - self.tools_pill_w) * slide_alpha;
+        if (self.tools_pill_x - tt_x).abs() < 0.1 {
+            self.tools_pill_x = tt_x;
+        }
+        if (self.tools_pill_w - tt_w).abs() < 0.1 {
+            self.tools_pill_w = tt_w;
+        }
+
+        let (dl_x, dl_w) = if self.dl_tab == "catalog" {
+            (126.0, 112.0)
+        } else {
+            (0.0, 122.0)
+        };
+        self.dl_pill_x += (dl_x - self.dl_pill_x) * slide_alpha;
+        self.dl_pill_w += (dl_w - self.dl_pill_w) * slide_alpha;
+        if (self.dl_pill_x - dl_x).abs() < 0.1 {
+            self.dl_pill_x = dl_x;
+        }
+        if (self.dl_pill_w - dl_w).abs() < 0.1 {
+            self.dl_pill_w = dl_w;
         }
 
         // 6. Mathematical cat continuous morphing (pet_t, panic_t)
@@ -1673,28 +1731,32 @@ impl YoruApp {
             (NavSection::Settings, "icons/settings.svg", "Настройки", None),
         ];
 
-        let mut nav_list = div().flex().flex_col().gap_1();
+        let mut nav_list = div()
+            .relative()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(ui::sliding_indicator_v(
+                self.sidebar_pill_y,
+                38.0,
+                self.sidebar_pill_op,
+                t.primary_alpha(0.18),
+                t.primary_alpha(0.42),
+            ));
         for (sec, icon_path, label, badge) in nav_items {
             let active = self.section == sec && self.selected_collection_id.is_none();
             let pt = self.pill_t(&format!("nav-{label}"), active);
             let icon_color = lerp_color(t.text_secondary, t.primary, pt);
             let mut btn = div()
                 .id(SharedString::from(format!("nav-{label}")))
+                .h(px(38.0))
                 .px_3()
-                .py_2()
                 .rounded_xl()
                 .cursor_pointer()
                 .flex()
                 .items_center()
                 .justify_between()
                 .text_sm()
-                .bg(lerp_color(rgba(0x00000000).into(), t.primary_alpha(0.18), pt))
-                .border_1()
-                .border_color(lerp_color(
-                    rgba(0x00000000).into(),
-                    t.primary_alpha(0.42),
-                    pt,
-                ))
                 .text_color(lerp_color(t.text_secondary, t.text_primary, pt))
                 .hover(|s| s.bg(t.primary_alpha(0.12)).text_color(t.text_primary))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -4946,9 +5008,9 @@ impl YoruApp {
             .filter(|d| d.status == "active" || d.status == "waiting")
             .count();
 
-        let dl_tabs: [(&str, &str, &str); 2] = [
-            ("queue", "Очередь", "icons/download.svg"),
-            ("catalog", "Каталоги", "icons/search.svg"),
+        let dl_tabs: [(&str, &str, &str, f32); 2] = [
+            ("queue", "Очередь", "icons/download.svg", 122.0),
+            ("catalog", "Каталоги", "icons/search.svg", 112.0),
         ];
 
         // Sticky Header (matches Stats & Tools)
@@ -4988,6 +5050,7 @@ impl YoruApp {
                     .gap_2()
                     .child(
                         div()
+                            .relative()
                             .p_1()
                             .rounded_2xl()
                             .bg(t.surface_container)
@@ -4996,7 +5059,13 @@ impl YoruApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .children(dl_tabs.into_iter().map(|(id, lbl, icon)| {
+                            .child(ui::sliding_indicator_h(
+                                self.dl_pill_x,
+                                self.dl_pill_w,
+                                t.primary_alpha(0.25),
+                                t.primary_alpha(0.45),
+                            ))
+                            .children(dl_tabs.into_iter().map(|(id, lbl, icon, tab_w)| {
                                 let active = self.dl_tab == id;
                                 let pt = self.pill_t(&format!("dl-tab-{id}"), active);
                                 let badge = if id == "queue" && active_count > 0 {
@@ -5006,12 +5075,13 @@ impl YoruApp {
                                 };
                                 div()
                                     .id(SharedString::from(format!("dl-tab-{id}")))
-                                    .px_3p5()
+                                    .w(px(tab_w))
                                     .py_2()
                                     .rounded_xl()
                                     .cursor_pointer()
                                     .flex()
                                     .items_center()
+                                    .justify_center()
                                     .gap_2()
                                     .text_xs()
                                     .font_weight(if active {
@@ -5019,7 +5089,6 @@ impl YoruApp {
                                     } else {
                                         gpui::FontWeight::MEDIUM
                                     })
-                                    .bg(lerp_color(rgba(0x00000000).into(), t.primary_alpha(0.25), pt))
                                     .text_color(lerp_color(t.text_secondary, t.text_primary, pt))
                                     .hover(|s| s.text_color(t.text_primary))
                                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -5558,55 +5627,20 @@ impl YoruApp {
                     .flex()
                     .flex_col()
                     .gap_3()
-                    .child(
-                        div()
-                            .id("dl-fts-input")
-                            .px_3p5()
-                            .py_2p5()
-                            .rounded_xl()
-                            .cursor_text()
-                            .bg(rgba(0x00000045))
-                            .border_1()
-                            .border_color(if self.dl_search_focused {
-                                t.primary
-                            } else {
-                                t.border_subtle
-                            })
-                            .flex()
-                            .items_center()
-                            .gap_2p5()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.dl_search_focused = true;
-                                window.focus(&this.focus_handle, cx);
-                                cx.notify();
-                            }))
-                            .child(
-                                svg()
-                                    .path("icons/search.svg")
-                                    .size(px(15.0))
-                                    .text_color(t.text_secondary),
-                            )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(if self.dl_query.is_empty() {
-                                        t.text_secondary
-                                    } else {
-                                        t.text_primary
-                                    })
-                                    .child(if self.dl_query.is_empty() {
-                                        if self.dl_search_focused {
-                                            "Поиск игр в каталогах...|".to_string()
-                                        } else {
-                                            "Поиск игр в каталогах...".to_string()
-                                        }
-                                    } else if self.dl_search_focused {
-                                        format!("{}|", self.dl_query)
-                                    } else {
-                                        self.dl_query.clone()
-                                    }),
-                            ),
-                    );
+                    .child(ui::text_input(
+                        t,
+                        "dl-fts-input",
+                        &self.dl_query,
+                        "Поиск игр в каталогах...",
+                        self.dl_search_focused,
+                        false,
+                        Some("icons/search.svg"),
+                        cx.listener(|this, _, window, cx| {
+                            this.dl_search_focused = true;
+                            window.focus(&this.focus_handle, cx);
+                            cx.notify();
+                        }),
+                    ));
 
                 if self.dl_sources.len() > 1 {
                     let mut src_row = div().flex().flex_wrap().gap_1p5();
@@ -8531,41 +8565,7 @@ fn modal_input_row(
     focused: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
-    div()
-        .flex()
-        .flex_col()
-        .gap_1()
-        .child(div().text_xs().text_color(t.text_secondary).child(label))
-        .child(
-            div()
-                .id(id)
-                .px_3p5()
-                .py_2()
-                .rounded_xl()
-                .cursor_pointer()
-                .bg(t.surface_high)
-                .border_1()
-                .border_color(if focused { t.primary } else { t.border_subtle })
-                .text_xs()
-                .truncate()
-                .text_color(if value.is_empty() {
-                    t.text_secondary
-                } else {
-                    t.text_primary
-                })
-                .on_click(on_click)
-                .child(if value.is_empty() {
-                    if focused {
-                        "|".to_string()
-                    } else {
-                        placeholder.to_string()
-                    }
-                } else if focused {
-                    format!("{value}|")
-                } else {
-                    value.to_string()
-                }),
-        )
+    ui::labeled_input(t, id, label, value, placeholder, focused, false, on_click)
 }
 
 impl Render for YoruApp {

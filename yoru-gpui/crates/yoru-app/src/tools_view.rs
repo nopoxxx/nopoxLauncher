@@ -95,12 +95,12 @@ impl YoruApp {
         let t = &self.theme;
         let glass_pill_bg = rgba(0x12141ecc);
 
-        let tabs: [(&'static str, &'static str, &'static str); 5] = [
-            ("proton", "Proton", "icons/cpu.svg"),
-            ("mangohud", "MangoHud", "icons/gauge.svg"),
-            ("shaders", "Шейдеры", "icons/flame.svg"),
-            ("storage", "Место на диске", "icons/pie-chart.svg"),
-            ("import", "Синхр. и импорт", "icons/folder-input.svg"),
+        let tabs: [(&'static str, &'static str, &'static str, f32); 5] = [
+            ("proton", "Proton", "icons/cpu.svg", 92.0),
+            ("mangohud", "MangoHud", "icons/gauge.svg", 116.0),
+            ("shaders", "Шейдеры", "icons/flame.svg", 112.0),
+            ("storage", "Место на диске", "icons/pie-chart.svg", 152.0),
+            ("import", "Синхр. и импорт", "icons/folder-input.svg", 158.0),
         ];
 
         let header = div()
@@ -135,34 +135,36 @@ impl YoruApp {
             )
             .child(
                 div()
+                    .relative()
                     .p_1()
                     .rounded_2xl()
                     .bg(glass_pill_bg)
                     .border_1()
                     .border_color(t.border_subtle)
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap_1()
-                    .children(tabs.into_iter().map(|(id, lbl, icon)| {
+                    .child(crate::ui::sliding_indicator_h(
+                        self.tools_pill_x,
+                        self.tools_pill_w,
+                        t.primary_alpha(0.25),
+                        t.primary_alpha(0.45),
+                    ))
+                    .children(tabs.into_iter().map(|(id, lbl, icon, tab_w)| {
                         let active = self.active_tool_tab == id;
                         let pt = self.pill_t(&format!("tool-tab-{id}"), active);
                         div()
                             .id(SharedString::from(format!("tool-tab-{id}")))
-                            .px_3p5()
+                            .w(px(tab_w))
                             .py_2()
                             .rounded_xl()
                             .cursor_pointer()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap_2()
                             .text_xs()
                             .font_weight(gpui::FontWeight::MEDIUM)
-                            .bg(crate::lerp_color(
-                                rgba(0x00000000).into(),
-                                t.primary_alpha(0.25),
-                                pt,
-                            ))
                             .text_color(crate::lerp_color(t.text_secondary, t.text_primary, pt))
                             .hover(|s| s.text_color(t.text_primary))
                             .on_click(cx.listener(move |this, _, _, cx| {
