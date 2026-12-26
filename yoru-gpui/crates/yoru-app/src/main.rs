@@ -6,6 +6,7 @@ mod splash;
 mod theme;
 mod tools_view;
 mod tray;
+mod vibe;
 
 use assets::{EmbeddedSprites, YoruAssets};
 use gpui::{
@@ -159,6 +160,8 @@ struct YoruApp {
 
     audio_bands: Vec<f32>,
     status_toast: Option<(SharedString, Instant)>,
+    dvd_screensaver: Option<vibe::DvdScreensaverState>,
+    last_activity_at: Instant,
 
     // Stage 3: Tools & Settings Parity
     active_tool_tab: &'static str,
@@ -340,6 +343,8 @@ impl YoruApp {
             pet_count: 0,
             audio_bands: vec![0.0; 24],
             status_toast: None,
+            dvd_screensaver: None,
+            last_activity_at: now,
             active_tool_tab: "proton",
             proton_flavor: "ge",
             proton_releases: Vec::new(),
@@ -458,6 +463,17 @@ impl YoruApp {
         self.pet_t += ((if want_pet { 1.0 } else { 0.0 }) - self.pet_t) * cat_alpha;
         self.panic_t += ((if want_panic { 1.0 } else { 0.0 }) - self.panic_t) * cat_alpha;
 
+        // 7. DVD Screensaver physics (240Hz) & idle trigger
+        if let Some(ref mut dvd) = self.dvd_screensaver {
+            let vp = window.viewport_size();
+            dvd.step(dt, f32::from(vp.width), f32::from(vp.height));
+        } else if self.settings.dvd_screensaver_enabled && self.running_ids.is_empty() {
+            let idle_secs = (self.settings.dvd_idle_minutes.max(1) as u64) * 60;
+            if now.duration_since(self.last_activity_at) >= Duration::from_secs(idle_secs) {
+                self.dvd_screensaver = Some(vibe::DvdScreensaverState::from_games(&self.games));
+            }
+        }
+
         // Schedule next vsync frame while animations/cat are live
         let view = cx.entity().downgrade();
         window.on_next_frame(move |_window, cx| {
@@ -473,6 +489,7 @@ impl YoruApp {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.last_activity_at = Instant::now();
         let delta_y = match ev.delta {
             ScrollDelta::Pixels(p) => -f32::from(p.y),
             ScrollDelta::Lines(l) => -l.y * 54.0,
@@ -578,6 +595,12 @@ impl YoruApp {
     }
 
     fn handle_key_down(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        self.last_activity_at = Instant::now();
+        if self.dvd_screensaver.is_some() {
+            self.dvd_screensaver = None;
+            cx.notify();
+            return;
+        }
         let key = event.keystroke.key.as_str();
         // Modal keyboard handling takes priority
         if let Some(ref mut modal) = self.active_modal {
@@ -5362,6 +5385,27 @@ impl YoruApp {
                             )
                             .child(
                                 div()
+                                    .id("set-dvd-test")
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_xl()
+                                    .cursor_pointer()
+                                    .text_xs()
+                                    .bg(t.surface_high)
+                                    .border_1()
+                                    .border_color(t.border_subtle)
+                                    .hover(|s| s.border_color(t.primary))
+                                    .text_color(t.primary)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.dvd_screensaver = Some(
+                                            vibe::DvdScreensaverState::from_games(&this.games),
+                                        );
+                                        cx.notify();
+                                    }))
+                                    .child("Тест DVD"),
+                            )
+                            .child(
+                                div()
                                     .id("set-autobackup")
                                     .px_3p5()
                                     .py_2()
@@ -7670,6 +7714,7 @@ impl Render for YoruApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| {
+                    this.last_activity_at = Instant::now();
                     let mut changed = false;
                     if this.ctx_menu.is_some() {
                         this.ctx_menu = None;
@@ -7718,6 +7763,16 @@ impl Render for YoruApp {
                     ),
                 )
             })
+            // 240Hz GPU Vector Seasonal Particles (Snow / Sakura / Maple Leaves / Fireflies)
+            .when(self.running_ids.is_empty(), |el| {
+                let season = vibe::resolve_season(&self.settings.seasonal_effect);
+                if season != vibe::SeasonKind::Off {
+                    let t_sec = self.started_at.elapsed().as_secs_f32();
+                    el.child(vibe::render_seasonal_canvas(season, t_sec))
+                } else {
+                    el
+                }
+            })
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -7740,7 +7795,12 @@ impl Render for YoruApp {
                     )
                     .when(
                         self.settings.audio_wave_enabled && self.running_ids.is_empty(),
-                        |el| el.child(self.render_audio_wave()),
+                        |el| {
+                            el.child(vibe::render_bezier_audio_wave(
+                                self.audio_bands.clone(),
+                                &self.theme,
+                            ))
+                        },
                     ),
             );
 
@@ -7895,6 +7955,18 @@ impl Render for YoruApp {
 
         if let Some(modal_el) = self.render_active_modal(cx) {
             root = root.child(modal_el);
+        }
+
+        if let Some(ref dvd) = self.dvd_screensaver {
+            root = root.child(vibe::render_dvd_overlay(
+                dvd,
+                &self.theme,
+                cx.listener(|this, _, _, cx| {
+                    this.dvd_screensaver = None;
+                    this.last_activity_at = Instant::now();
+                    cx.notify();
+                }),
+            ));
         }
 
         if let Some(msg) = active_toast {
