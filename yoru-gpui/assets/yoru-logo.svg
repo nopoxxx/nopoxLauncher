@@ -1,8 +1,70 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200">
-  <path d="M 126 36 A 64 64 0 1 0 156 140 A 52 52 0 1 1 126 36 Z" fill="#b497ff"/>
-  <path d="M 78 134 C 74 114, 76 96, 82 88 C 89 94, 98 102, 104 106 C 110 105, 118 105, 124 106 C 130 102, 139 94, 146 88 C 152 96, 154 114, 150 134 C 146 156, 132 166, 114 166 C 96 166, 82 156, 78 134 Z" fill="#050609"/>
-  <ellipse cx="99" cy="132" rx="8.5" ry="9.5" fill="#eceef7"/>
-  <ellipse cx="100" cy="132" rx="3.8" ry="6.2" fill="#050609"/>
-  <ellipse cx="129" cy="132" rx="8.5" ry="9.5" fill="#eceef7"/>
-  <ellipse cx="128" cy="132" rx="3.8" ry="6.2" fill="#050609"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx="34%" cy="28%" r="82%">
+      <stop offset="0%" stop-color="#171a2e"/>
+      <stop offset="65%" stop-color="#0d0f1b"/>
+      <stop offset="100%" stop-color="#07080f"/>
+    </radialGradient>
+
+    <radialGradient id="corona" cx="50%" cy="50%" r="50%">
+      <stop offset="50%" stop-color="#c4a6ff" stop-opacity="0.50"/>
+      <stop offset="70%" stop-color="#8ab4f8" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#8ab4f8" stop-opacity="0"/>
+    </radialGradient>
+
+    <linearGradient id="ringGrad" x1="16%" y1="14%" x2="86%" y2="88%">
+      <stop offset="0%" stop-color="#faf2ff"/>
+      <stop offset="32%" stop-color="#c7a4ff"/>
+      <stop offset="72%" stop-color="#8ab4f8"/>
+      <stop offset="100%" stop-color="#6082ff" stop-opacity="0.55"/>
+    </linearGradient>
+
+    <radialGradient id="moonDark" cx="38%" cy="34%" r="70%">
+      <stop offset="0%" stop-color="#131627"/>
+      <stop offset="58%" stop-color="#0a0c16"/>
+      <stop offset="100%" stop-color="#05060c"/>
+    </radialGradient>
+
+    <radialGradient id="flare" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="1"/>
+      <stop offset="32%" stop-color="#e9dcff" stop-opacity="0.80"/>
+      <stop offset="68%" stop-color="#b497ff" stop-opacity="0.25"/>
+      <stop offset="100%" stop-color="#b497ff" stop-opacity="0"/>
+    </radialGradient>
+
+    <clipPath id="eclipseClip">
+      <circle cx="256" cy="256" r="136"/>
+    </clipPath>
+
+    <filter id="softGlow" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+    <filter id="crispGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="5.5" result="b"/>
+      <feMerge>
+        <feMergeNode in="b"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+  </defs>
+
+  <!-- Rounded obsidian app tile -->
+  <rect x="20" y="20" width="472" height="472" rx="116" fill="url(#bg)"/>
+  <rect x="21.5" y="21.5" width="469" height="469" rx="114.5" fill="none" stroke="#ffffff" stroke-opacity="0.09" stroke-width="3"/>
+
+  <!-- Outer soft eclipse corona -->
+  <circle cx="256" cy="256" r="196" fill="url(#corona)" filter="url(#softGlow)"/>
+
+  <!-- Radiant eclipsed disc -->
+  <circle cx="256" cy="256" r="138" fill="url(#ringGrad)" filter="url(#crispGlow)"/>
+
+  <!-- Eclipsing obsidian moon clipped cleanly inside the luminous outer rim -->
+  <circle cx="282" cy="278" r="132" fill="url(#moonDark)" clip-path="url(#eclipseClip)"/>
+
+  <!-- Seamless luminous outer eclipse ring -->
+  <circle cx="256" cy="256" r="138" fill="none" stroke="url(#ringGrad)" stroke-width="4" stroke-opacity="0.85"/>
+
+  <!-- Diamond-ring pinpoint flare on upper-left arc -->
+  <circle cx="164" cy="154" r="44" fill="url(#flare)"/>
+  <path d="M164 126 L168 150 L192 154 L168 158 L164 182 L160 158 L136 154 L160 150 Z" fill="#ffffff" fill-opacity="0.96"/>
 </svg>
